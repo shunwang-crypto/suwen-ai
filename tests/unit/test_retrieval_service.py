@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
+import httpx
 from eduagents_core.config import Settings
+from eduagents_core.retrieval.evidence import _pick, select_evidence
 from eduagents_core.retrieval.service import RetrievalService
 from eduagents_core.vectorstore.base import SearchHit
 
@@ -108,6 +113,46 @@ def make_service(settings: Settings, store: FakeStore, reranker: FakeReranker | 
     sparse = FakeSparseEncoder()
     service = RetrievalService(settings, FakeEmbedder(), sparse, store, reranker)
     return service, sparse, reranker
+
+
+async def test_quotation_is_attributed_to_its_actual_passage_and_must_be_verbatim():
+    answer = {"index": 1, "quote": "真实依据出现在第二段。", "support": "direct"}
+    passages = ["无关的第一段。", "在这里，真实依据出现在第二段。"]
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"message": {"content": json.dumps(answer)}}))
+    async with httpx.AsyncClient(base_url="http://test", transport=transport) as client:
+        assert await _pick(client, "local", "问题", passages) == (1, answer["quote"], "direct")
+        answer["quote"] = "模型自行补上的句子。"
+        assert await _pick(client, "local", "问题", passages) is None
+
+
+async def test_malformed_later_batch_preserves_an_already_verified_quote(monkeypatch):
+    responses = iter([json.dumps({"index": 4, "support": "direct", "quote": "原文给出了直接依据。"}), "{"])
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"message": {"content": next(responses)}}))
+    original = httpx.AsyncClient
+    monkeypatch.setattr("eduagents_core.retrieval.evidence.httpx.AsyncClient",
+                        lambda **options: original(transport=transport, **options))
+    chunks = [SimpleNamespace(heading_path="小节", text=f"其他段落 {i}") for i in range(12)]
+    chunks[3].text = "原文给出了直接依据。"
+    assert await select_evidence(make_settings(ollama_chat_model="local"), "问题", chunks) == [(3, "原文给出了直接依据。")]
+
+
+async def test_local_evidence_preserves_hybrid_leader_and_does_not_open_confidence_gate(monkeypatch):
+    async def select(_settings, _query, chunks):
+        return [(next(i for i, chunk in enumerate(chunks) if chunk.chunk_id == "C"), "text-C")]
+
+    monkeypatch.setattr("eduagents_core.retrieval.service.select_evidence", select)
+    settings = make_settings(ollama_chat_model="local", retrieval_local_evidence=True, retrieval_enable_rerank=False)
+    dense = [hit(key, 1) for key in "ABDC"]
+    store = FakeStore(dense, [hit(key, 1) for key in "BADC"])
+    service, _, _ = make_service(settings, store)
+    result = await service.retrieve("tenant", "kb", "问题", debug=True)
+    ids = [c.chunk_id for c in result.chunks]
+    assert ids == ["A", "C", "B"] and result.used_rerank and not result.confident
+    assert result.chunks[1].payload["matched_quote"] == "text-C"
+    assert [r["chunk_id"] for r in result.stages["reranked"]] == ids
+    store.sparse = dense
+    result = await service.retrieve("tenant", "kb", "问题")
+    assert not result.used_rerank and [c.chunk_id for c in result.chunks] == ["A", "B", "D"]
 
 
 async def test_sparse_off_uses_dense_order_only():

@@ -89,6 +89,43 @@ async def test_rejected_review_reaches_a_fresh_planner_and_is_reviewed_again():
                for req in model.requests if req.feature == "agent_planner")
 
 
+async def test_local_structured_handoffs_retain_rejection_and_confirm_the_exact_revision():
+    class LocalModel(TeamModel):
+        async def chat(self, req):
+            result = await super().chat(req)
+            if req.response_schema is None:
+                return result
+            fields = req.response_schema["properties"]
+            args = {}
+            if "summary" in fields:
+                args = {"summary": "起点尚待验证，先辨认对应边。", "source_ids": []}
+            if "units" in fields:
+                args = {"units": [{"topic": "全等", "baseline": "尝试标记一组对应边。", "learn": "画出两个全等三角形。",
+                                   "practice": "独立标记三对对应边。", "check": "三对对应边标记准确。", "resource_ref": None}]}
+            if "meets" in fields:
+                key = json.loads(req.messages[-1].content)["input"]["criterion"]
+                args = {"meets": True, "basis": "对照步骤通过。"}
+                if self.reject and key == "outcomes":
+                    self.reject -= 1
+                    args.update(meets=False, basis="在练习中给出独立作答的判定标准。")
+            return replace(result, text=json.dumps(args, ensure_ascii=False), tool_calls=())
+
+    model, store = LocalModel(reject=1), MemoryTaskStore()
+    task = AgentTask("plan", dependencies(model, ollama_chat_model="local"), store)
+    thread = "plan:offline:structured"
+    record = await task.run(thread, payload())
+    assert record.status == "awaiting_confirmation" and record.pending["review"]["approved"]
+    children = {v["name"]: v for v in record.state["team_tasks"].values()}
+    assert len({record.native_session_id, *(v["native_session_id"] for v in children.values())}) == 6
+    assert children["teaching-1"]["input_task_ids"] == [
+        children[n]["id"] for n in ("course-research", "teaching-0", "review-0")
+    ]
+    assert not children["review-0"]["artifact"]["approved"]
+    assert children["review-1"]["artifact"]["draft_digest"] == plan_digest(record.pending["plan"])
+    record = await task.run(thread, resume={"approved": True})
+    assert record.status == "completed" and len(record.state["team_tasks"]) == 6  # includes the user version
+
+
 async def test_team_stops_after_revision_limit_without_publishing_failed_plan():
     record = await AgentTask("plan", dependencies(TeamModel(reject=9), agent_collaboration_max_revisions=1)).run("plan:offline:bounded", payload())
     assert record.status == "failed" and record.pending is None
@@ -149,6 +186,7 @@ async def test_short_handoff_names_and_ids_use_the_same_persisted_artifacts():
         spec = {"role": "planner", "name": "draft", "instructions": "分析两份资料并制订计划"}
         unspecified = await team.delegate({"tasks": [spec]})
         assert not unspecified["accepted"]
+        assert all(task_id in unspecified["errors"][0] for task_id in ids)
         assert {item["name"] for item in unspecified["available_inputs"]} == {"research-a", "research-b"}
         duplicate = await team.delegate({"tasks": [{**spec, "input_task_ids": ["research-a", ids[0]]}]})
         assert not duplicate["accepted"]
@@ -315,6 +353,23 @@ async def test_coordinator_cannot_submit_a_review_for_another_draft_version():
     tools = PlanCoordinatorTools(team.deps, record, lambda _: None, team)
     assert not (await tools.submit_reviewed({"draft_task_id": "planner", "review_task_id": "review"}))["accepted"]
     assert record.status == "running" and record.pending is None
+
+
+async def test_out_of_scope_reviewed_material_is_rejected_before_replacing_root_state():
+    store, plan = MemoryTaskStore(), phased_plan()
+    record = TaskRecord(state={**payload(), "plan_mode": "course_bound", "kb_id": "owned",
+                               "resources": [], "evidences": []}, status="running")
+    team = AgentCollaboration(dependencies(TeamModel()), store, record, "root", lambda _: None)
+    digest = plan_digest(plan)
+    team.tasks.update(draft={"id": "draft", "role": "planner", "name": "p", "status": "completed",
+                             "artifact": {"digest": digest, "plan": plan, "evidences": [{"chunk_id": "other"}],
+                                          "resources": [{"type": "kb", "kb_id": "foreign", "chunk_id": "other"}]}},
+                      review={"id": "review", "role": "reviewer", "name": "r", "status": "completed",
+                              "artifact": {"draft_digest": digest, "approved": True}})
+    tools = PlanCoordinatorTools(team.deps, record, lambda _: None, team)
+    outcome = await tools.submit_reviewed({"draft_task_id": "draft", "review_task_id": "review"})
+    assert not outcome["accepted"] and record.pending is None
+    assert record.state["resources"] == record.state["evidences"] == []
 
 
 async def test_publishing_an_edited_plan_with_multiple_approvals_requires_a_selected_review():

@@ -194,6 +194,11 @@ class AgentTask:
                             getattr(tools, "repair_tool_call", None)
                             if self.deps.settings.ollama_chat_model else None
                         ),
+                        should_repair_tool_call=(
+                            getattr(tools, "should_repair_tool_call", None)
+                            if self.deps.settings.ollama_chat_model else None
+                        ),
+                        repair_max_tokens=getattr(tools, "repair_max_tokens", 1000),
                     )
                 if record.status == "running":
                     raise GatewayError("HARNESS_RESULT_REQUIRED", "AI 未提交经过校验的任务结果")

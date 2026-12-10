@@ -177,6 +177,38 @@ async def test_strict_gpu_checks_each_loaded_model_and_context(monkeypatch, tmp_
     assert settings.harness_context_window_tokens == 8192
 
 
+async def test_embedding_can_use_cpu_server_while_chat_requires_gpu(monkeypatch, tmp_path):
+    monkeypatch.setattr(ollama, "gettempdir", lambda: str(tmp_path))
+    settings = make_settings(
+        gateway_mode="live",
+        ollama_base_url="http://127.0.0.1:11434",
+        ollama_chat_model="local-chat",
+        ollama_require_gpu=True,
+        embedding_mode="ollama",
+        ollama_embedding_base_url="http://127.0.0.1:11435",
+        ollama_embedding_require_gpu=False,
+    )
+    requests = []
+
+    def respond(request):
+        requests.append((request.url.port, request.url.path))
+        if request.url.path == "/api/embed":
+            return httpx.Response(200, json={"embeddings": [[0.5] * 1024]})
+        if request.url.path == "/api/generate":
+            return httpx.Response(200, json={"model": "local-chat"})
+        return httpx.Response(200, json={"models": [
+            {"name": "local-chat", "size": 4096, "size_vram": 4096},
+        ]})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(respond), **kw)
+    )
+    assert set(await ollama.verify_ollama_gpu(settings)) == {"local-chat"}
+    assert len((await create_embedder(settings).embed(["样例"]))[0]) == 1024
+    assert requests == [(11434, "/api/generate"), (11434, "/api/ps"), (11435, "/api/embed")]
+
+
 @pytest.mark.parametrize("resident_after", [3, 4, None])
 async def test_strict_gpu_rechecks_inventory_before_one_bounded_rewarm(
     monkeypatch, tmp_path, resident_after,

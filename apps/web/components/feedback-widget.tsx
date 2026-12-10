@@ -1,8 +1,6 @@
 "use client";
 
-// 用户反馈悬浮入口（P2-1）：全局右下角「反馈」按钮 → 弹窗表单（分类 + 描述），
-// 自动附带当前页面路径与最近一次 API 响应的 X-Request-ID（报障可与后端日志串联）。
-// 主线接线（一行，app/layout.tsx 的 AuthProvider 内）：<FeedbackWidget />
+// 反馈表单附带当前页面路径与最近一次 API 响应的 X-Request-ID。
 
 import { useCallback, useState } from "react";
 import { usePathname } from "next/navigation";
@@ -97,7 +95,7 @@ function MyFeedbackList() {
   );
 }
 
-export function FeedbackWidget() {
+export function FeedbackWidget({ placement = "floating" }: { placement?: "floating" | "header" }) {
   const pathname = usePathname();
   const { status } = useAuth();
   const [open, setOpen] = useState(false);
@@ -131,12 +129,12 @@ export function FeedbackWidget() {
     }
   }, [category, content, busy]);
 
-  // 仅登录态展示（/login /register 与游客态不打扰）
-  if (status !== "authed") return null;
+  const inHeader = placement === "header";
+  const isChat = pathname === "/chat" || pathname.startsWith("/chat/");
+  if (status !== "authed" || (isChat && !inHeader)) return null;
 
   return (
-    <>
-      {/* 悬浮按钮：右下角，避开移动端底部安全区 */}
+    <div className={inHeader ? "relative" : undefined}>
       <button
         type="button"
         onClick={() => {
@@ -145,7 +143,11 @@ export function FeedbackWidget() {
           setError(null);
         }}
         aria-label="提交反馈"
-        className={`fixed right-4 z-40 flex h-10 w-10 items-center justify-center rounded-full bg-ink text-sm font-semibold text-white shadow-lg shadow-black/15 transition-colors hover:bg-black sm:bottom-5 sm:right-5 sm:h-auto sm:w-auto sm:gap-1.5 sm:px-4 sm:py-2.5 ${pathname === "/chat" ? "bottom-32" : "bottom-4"}`}
+        title={inHeader ? "提交反馈" : undefined}
+        aria-expanded={open}
+        className={inHeader
+          ? "flex h-9 w-9 items-center justify-center rounded-control text-ink-secondary transition-colors hover:bg-brand-50 hover:text-ink"
+          : "fixed bottom-4 right-4 z-40 flex h-10 w-10 items-center justify-center rounded-full bg-ink text-sm font-semibold text-white shadow-lg shadow-black/15 transition-colors hover:bg-black sm:bottom-5 sm:right-5 sm:h-auto sm:w-auto sm:gap-1.5 sm:px-4 sm:py-2.5"}
       >
         <svg
           viewBox="0 0 24 24"
@@ -159,11 +161,13 @@ export function FeedbackWidget() {
         >
           <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5Z" />
         </svg>
-        <span className="hidden sm:inline">反馈</span>
+        {!inHeader && <span className="hidden sm:inline">反馈</span>}
       </button>
 
       {open && (
-        <div className={`fixed right-4 z-40 w-[min(22rem,calc(100vw-2rem))] rounded-2xl border border-line bg-white p-4 shadow-xl sm:bottom-20 sm:right-5 sm:w-[min(22rem,calc(100vw-2.5rem))] ${pathname === "/chat" ? "bottom-44" : "bottom-16"}`}>
+        <div className={`z-40 w-[min(22rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-line bg-white p-4 shadow-xl motion-safe:animate-drawer-in ${inHeader
+          ? "fixed right-4 top-14 max-h-[calc(100dvh-4rem)] [--drawer-from-y:-6px] sm:absolute sm:right-0 sm:top-[calc(100%+0.5rem)]"
+          : "fixed bottom-16 right-4 max-h-[calc(100dvh-6rem)] [--drawer-from-y:6px] sm:bottom-20 sm:right-5 sm:w-[min(22rem,calc(100vw-2.5rem))]"}`}>
           <div className="mb-3 flex items-center justify-between">
             <div className="flex gap-1 rounded-xl bg-surface-muted p-1">
               {(
@@ -259,6 +263,6 @@ export function FeedbackWidget() {
           )}
         </div>
       )}
-    </>
+    </div>
   );
 }

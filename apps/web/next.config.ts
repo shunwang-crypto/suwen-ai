@@ -10,6 +10,11 @@ const nextConfig: NextConfig = {
   // Next 16 blocks dev HMR when the app is opened through 127.0.0.1.
   // Keep both local URLs documented by the project fully interactive.
   allowedDevOrigins: ["localhost", "127.0.0.1"],
+  experimental: {
+    // Tutor waits for the final JSON response. Allow the backend's maximum
+    // Harness deadline of 600 seconds and time to persist the result.
+    proxyTimeout: 660_000,
+  },
   rewrites() {
     return [
       {

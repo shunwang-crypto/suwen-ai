@@ -147,7 +147,7 @@ erDiagram
 
 文档状态由上传进入文本提取、可选扫描页识别、分块、索引、增强或失败；`partial_ready`
 表示至少一页成功且部分页明确失败。`recognition_meta_json` 只保存逐页方法、状态、计数和
-有界错误码，不保存全文、图片/Base64 或模型原始响应。Qdrant 只存可重建的向量投影，关系库
+有界错误码，不保存全文、图片/Base64 或模型原始响应。向量库只存可重建的索引投影，关系库
 是文档元数据和状态的权威来源。
 
 `KnowledgeComponent` 的 `source_kind` 区分真实语义增强的 `enrichment` 与 stub 摄取建立的
@@ -294,7 +294,7 @@ review 不从当前 card 猜测回填。两张事件表启用 FORCE RLS、用户
 对象存储保存知识库原件、题目资料、错题来源、聊天附件和导出包。数据库只保存对象 key 和
 元数据。下载必须经过授权 API，不向客户端暴露任意对象 key。
 
-`PendingCleanup` 是删除 outbox：数据库删除和清理任务同事务提交，Worker 重试删除 Qdrant、
+`PendingCleanup` 是删除 outbox：数据库删除和清理任务同事务提交，Worker 重试清理向量库、
 对象存储、Redis 和 checkpoint 外部状态。`done` 保留为旧行兼容字段；`last_attempt_at`、
 `next_attempt_at`、`completed_at` 和 `locked_at/locked_by` 记录可恢复租约；`locked_by` 保存每次
 claim 独有的随机 lease token，续租、成功和失败更新同时校验具体行 ID 与 token。失败信息只

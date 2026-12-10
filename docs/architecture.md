@@ -38,7 +38,7 @@
 ### 知识库（KnowledgeBase）
 
 知识库保存教材、讲义、笔记和网页等参考内容。`Document` 经 Worker 解析为 `Chunk`，再写入
-Qdrant；问答、引用定位、学习指南和知识点词表使用这条链路。个人库由用户拥有，机构库由
+向量库；问答、引用定位、学习指南和知识点词表使用这条链路。个人库由用户拥有，机构库由
 机构拥有并向成员提供只读访问，机构管理员可写。
 
 ### 题目资料（LearningResource）
@@ -114,12 +114,12 @@ BKT。Explain-back 只写 observation-only 反馈记录；对话反思和辅导�
 | ARQ Worker | 文档摄取、题目识别、导出、清理、报告等异步任务 | 本地开发时与 API 分进程启动；知识增强 claim 同时保存 `enrich_job_id` 与 `Document.version`，旧版本任务不能回写新分块/KC或提交终态 |
 | PostgreSQL | 关系数据、状态机、审计、RLS、多租户 | migration 使用独立高权限连接 |
 | Redis | 限流、预算、缓存、任务队列、虚拟时钟 | 不是长期事实存储 |
-| Qdrant | 文档向量与答案缓存向量 | 查询必须携带租户/知识库过滤 |
+| Milvus | 文档稠密向量、关键词稀疏向量和答案缓存向量 | HNSW 使用余弦相似度，稀疏倒排索引使用内积，查询携带租户和知识库过滤 |
 | 对象存储 | 知识库原件、题目资料、错题来源、聊天附件、导出包 | 下载统一经过授权 API |
 | ModelGateway | live/record/replay/stub、重试、熔断、降级与计量 | stub 结果不得当作真实质量证据 |
 
-本地开发使用 `make dev-infra` 启动 PostgreSQL、Redis 和 Qdrant；API、Worker 和 Web 分别
-在宿主机进程中运行。对象存储可按 `.env` 使用 MinIO 或本地实现。
+见[容器部署步骤](development.md#依赖服务)启动 PostgreSQL、Redis 和 Milvus。API、Worker 和
+Web 各自运行。对象存储可按 `.env` 使用 MinIO 或文件系统。已有 Qdrant 部署可以继续连接旧索引并逐步迁移。
 
 教育 Agent 使用 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 原生
 Python SDK 和运行时，固定版本 `0.2.2rc2`。DSH 拥有模型与工具循环、会话日志、恢复和

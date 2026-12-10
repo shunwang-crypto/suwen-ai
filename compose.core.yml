@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: eduagents
+      POSTGRES_USER: edu
+      POSTGRES_PASSWORD: ${SUWEN_POSTGRES_PASSWORD:?Set SUWEN_POSTGRES_PASSWORD}
+    ports:
+      - '127.0.0.1:${SUWEN_POSTGRES_PORT:-15432}:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    mem_limit: ${SUWEN_POSTGRES_MEMORY_LIMIT:-1g}
+    healthcheck:
+      test: [CMD, pg_isready, -h, '127.0.0.1', -U, edu, -d, eduagents]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${SUWEN_REDIS_PASSWORD:?Set SUWEN_REDIS_PASSWORD}
+    command:
+      - sh
+      - -ec
+      - exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"
+    ports:
+      - '127.0.0.1:${SUWEN_REDIS_PORT:-16379}:6379'
+    volumes:
+      - redis_data:/data
+    mem_limit: ${SUWEN_REDIS_MEMORY_LIMIT:-512m}
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping']
+      interval: 5s
+      timeout: 4s
+      retries: 15
+
+volumes:
+  postgres_data:
+  redis_data:

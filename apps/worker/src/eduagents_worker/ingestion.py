@@ -345,13 +345,13 @@ async def ingest_document(
     from eduagents_core.parsing.base import ParseError
     from eduagents_core.parsing.registry import get_parser
     from eduagents_core.storage import create_storage
+    from eduagents_core.vectorstore import create_vector_store
     from eduagents_core.vectorstore.base import VectorPoint
-    from eduagents_core.vectorstore.qdrant_store import QdrantStore
 
     from .vector_lock import document_vector_lock
 
     settings = get_settings()
-    qdrant = QdrantStore(settings)
+    vector_store = create_vector_store(settings)
     redis = ctx.get("redis")
     watch_field = f"{tenant_id}:{doc_id}"
     active_job_id = claimed_job_id or str(ctx.get("job_id") or "") or None
@@ -650,11 +650,18 @@ async def ingest_document(
                 expected_job_id=active_job_id,
             ):
                 raise _StaleIngestion(f"document {doc_id} generation changed")
-            await qdrant.ensure_ready()
+            await vector_store.ensure_ready()
             # Delete and upsert are one serialized replacement boundary.  An
             # older job must pass the version fence while holding this lock.
-            await qdrant.delete_by_doc(tenant_id, doc_id)
-            await qdrant.upsert(points)
+            await vector_store.delete_by_doc(tenant_id, doc_id)
+            try:
+                await vector_store.upsert(points)
+            except Exception:
+                try:
+                    await vector_store.delete_points([point.id for point in points])
+                except Exception:
+                    log.exception("partial_vector_ingest_cleanup_failed", doc_id=doc_id)
+                raise
             async with tenant_session(tenant_id) as session:
                 doc = await session.get(Document, uuid.UUID(doc_id), with_for_update=True)
                 meta = dict(doc.recognition_meta_json or {}) if doc is not None else {}
@@ -663,7 +670,7 @@ async def ingest_document(
                     or doc.version != document_version
                     or meta.get("ingest_job_id") != active_job_id
                 ):
-                    await qdrant.delete_points(
+                    await vector_store.delete_points(
                         [str(child_id) for child_id, _, _ in child_rows]
                     )
                     raise _StaleIngestion(f"document {doc_id} generation changed")
@@ -975,20 +982,19 @@ async def cleanup_document(
 ) -> str:
     """文档删除的物理清理: 向量 + 对象存储 (DB 行已由 API 层级联删除)。"""
     from eduagents_core.storage import create_storage
-    from eduagents_core.vectorstore.qdrant_store import QdrantStore
+    from eduagents_core.vectorstore import create_vector_store
 
     from .cleanup_progress import run_cleanup_step
 
     settings = get_settings()
-    store = QdrantStore(settings)
+    store = create_vector_store(settings)
     from .vector_lock import document_vector_lock
 
     async def _delete_vectors() -> None:
         async with document_vector_lock(ctx.get("redis"), tenant_id, doc_id):
-            await store.ensure_ready()
             await store.delete_by_doc(tenant_id, doc_id)
 
-    await run_cleanup_step(progress, "qdrant", _delete_vectors)
+    await run_cleanup_step(progress, settings.vector_store_backend, _delete_vectors)
     await run_cleanup_step(
         progress,
         "storage",
@@ -1000,18 +1006,17 @@ async def cleanup_document(
 
 async def cleanup_kb(ctx: dict, tenant_id: str, kb_id: str, *, progress=None) -> str:
     from eduagents_core.storage import create_storage
-    from eduagents_core.vectorstore.qdrant_store import QdrantStore
+    from eduagents_core.vectorstore import create_vector_store
 
     from .cleanup_progress import run_cleanup_step
 
     settings = get_settings()
-    store = QdrantStore(settings)
+    store = create_vector_store(settings)
 
     async def _delete_vectors() -> None:
-        await store.ensure_ready()
         await store.delete_by_kb(tenant_id, kb_id)
 
-    await run_cleanup_step(progress, "qdrant", _delete_vectors)
+    await run_cleanup_step(progress, settings.vector_store_backend, _delete_vectors)
     await run_cleanup_step(
         progress,
         "storage",

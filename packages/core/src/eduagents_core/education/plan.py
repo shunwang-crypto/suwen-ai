@@ -31,7 +31,7 @@ _WEB_TOP_K = 2  # 每 topic 取 web top2
 _DIAGNOSIS_LIMIT = 20  # 进 prompt 的掌握度条目上限 (目标相关优先, 防跨学科全量膨胀)
 _MAX_TASK_TITLE = 200
 _MAX_TASK_OBJECTIVE = 600
-_MAX_TASK_INSTRUCTION = 300
+_MAX_TASK_INSTRUCTION = 1200
 _MAX_TASK_CRITERIA = 600
 _MAX_INSTRUCTIONS = 5
 _MAX_TASKS_PER_DAY = 12
@@ -959,10 +959,9 @@ class PlanTools(EducationTools):
             )
         }
 
-    def resources(self):
+    def scope_resources(self, old):
         course_bound = self.state.get("plan_mode") == "course_bound"
         allowed_kbs = set(self.state.get("kb_ids") or [self.state.get("kb_id")])
-        old = self.state.get("resources") or []
         resources, remap = [], {}
         for index, resource in enumerate(old):
             if not isinstance(resource, dict):
@@ -980,10 +979,18 @@ class PlanTools(EducationTools):
             if allowed:
                 remap[index] = len(resources)
                 resources.append(resource)
+        return resources, remap
+
+    def resources(self, *, include_discovered=True):
+        resources, remap = self.scope_resources(self.state.get("resources") or [])
         for day in _iter_days(self.state.get("plan") or {"stages": []}):
             for task in day.get("tasks") or []:
                 task["resource_ref"] = remap.get(task.get("resource_ref"))
         self.state["resources"] = resources
+        if not include_discovered:
+            return resources
+        course_bound = self.state.get("plan_mode") == "course_bound"
+        allowed_kbs = set(self.state.get("kb_ids") or [self.state.get("kb_id")])
         known = {r.get("chunk_id") or r.get("url") for r in resources}
         for item in (self.state.get("evidences") or []) if course_bound else []:
             kb_id = item.get("kb_id") or self.state.get("kb_id")

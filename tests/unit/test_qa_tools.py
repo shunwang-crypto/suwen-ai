@@ -175,6 +175,84 @@ async def test_course_scope_limits_recovery_to_retrieved_material():
     assert parameters["properties"]["source_ids"]["items"]["enum"] == ["current-course"]
 
 
+@pytest.mark.parametrize("tool_name", ["submit_quoted_answer", "submit_answer"])
+async def test_local_answer_uses_original_question_and_only_verbatim_quotes(tool_name):
+    first = chunk("original", "这段教材直接说明了原因。")
+    first.payload["matched_quote"] = first.text
+    unrelated = chunk("other", "另一段正文。")
+    unrelated.payload["matched_quote"] = "这不是原文。"
+    retrieval = FakeRetrieval([rr([first, unrelated])])
+    deps = make_deps(FakeGateway({"qa_verify_quote_relevance": ['{"index":1}']}), retrieval)
+    deps.settings.retrieval_local_evidence = True
+    deps.settings.ollama_chat_model = "local"
+    record = TaskRecord(state=init_state("原问题", "kb") | {"requested_route": "kb"}, status="running")
+    tools = QuestionAnswerTools(deps, record, lambda _: None)
+    tools.prepare_turn()
+    result = await tools.search_kb({"queries": ["模型改写"]})
+    assert [call[2] for call in retrieval.calls] == ["原问题"]
+    assert result["sources"][0]["matched_quote"] == first.text
+    assert "matched_quote" not in result["sources"][1]
+    assert tools.should_repair_tool_call()
+    name, data, _ = tools.repair_tool_call()
+    assert name == "submit_quoted_answer" and data["quotes"] == {"original": first.text}
+    await tools.search_kb({"queries": ["补充概念"]})
+    assert [call[2] for call in retrieval.calls] == ["原问题", "补充概念"]
+    assert not (await tools.handlers[name]({"source_ids": ["other"]}))["accepted"]
+    args = {"source_ids": ["original"]}
+    if tool_name == "submit_answer":
+        args["answer"] = "模型颠倒了原句的因果关系。"
+    assert (await tools.handlers[tool_name](args))["accepted"]
+    assert record.state["answer"] == first.text + " [1]"
+
+
+async def test_rejected_claim_does_not_remove_other_verified_quotes():
+    first = chunk("a", "这一段只提到其他主题。")
+    second = chunk("b", "这一段解释了用户所问的原因。")
+    for item in (first, second):
+        item.payload["matched_quote"] = item.text
+    deps = make_deps(FakeGateway({"qa_verify_quote_relevance": ['{"index":0}', '{"index":1}']}),
+                     FakeRetrieval([rr([first, second])]))
+    deps.settings.retrieval_local_evidence = True
+    deps.settings.ollama_chat_model = "local"
+    record = TaskRecord(state=init_state("为什么", "kb"), status="running")
+    tools = QuestionAnswerTools(deps, record, lambda _: None)
+    tools.prepare_turn()
+    await tools.search_kb({"queries": ["相关材料"]})
+    assert not (await tools.submit_quoted({"source_ids": ["a"]}))["accepted"]
+    name, data, _ = tools.repair_tool_call()
+    assert name == "submit_quoted_answer" and data["quotes"] == {"b": second.text}
+    assert (await tools.submit_quoted({"source_ids": ["b"]}))["accepted"]
+    assert record.state["source_ids"] == ["b"] and record.state["answer"] == second.text + " [1]"
+
+
+@pytest.mark.parametrize("scope", [{"kb_id": "course"}, {"kb_ids": ["course"]}])
+async def test_implicit_course_can_recover_a_refusal_after_search(scope):
+    tools, record, _ = qa_tools(
+        state=init_state("仅根据课程资料，考试是哪天？") | scope,
+        retrieval=FakeRetrieval([rr([chunk("outline", "本课程不提供考试安排。")])]),
+    )
+    assert tools.repair_tool_call()[0] == "search_knowledge_base"
+    await tools.handlers["search_knowledge_base"]({"queries": ["考试日期"]})
+    name, evidence, _ = tools.repair_tool_call()
+    assert name == "submit_answer" and [s["id"] for s in evidence["sources"]] == ["outline"]
+    result = await tools.handlers[name]({"answer": "资料没有说明日期", "source_ids": [], "insufficient_evidence": True})
+    assert result["accepted"] and record.state["refusal_reason"] == "insufficient_evidence"
+
+
+@pytest.mark.parametrize("marker", ["[来源 5]", "[5]"])
+async def test_invalid_citation_number_only_gets_replaced_after_support_verification(marker):
+    tools, record, _ = qa_tools(
+        state=init_state("导数", "kb") | {"requested_route": "kb"},
+        retrieval=FakeRetrieval([rr([chunk("c1", "导数是变化率")])]),
+        scripts={"qa_verify_support": [json.dumps({"supported": True})]},
+    )
+    await tools.search_kb({"queries": ["导数"]})
+    result = await tools.submit({"answer": "导数是变化率。" + marker, "source_ids": ["c1"]})
+    assert result["accepted"]
+    assert record.state["answer"] == "导数是变化率。\n\n[1]"
+    assert record.state["source_ids"] == ["c1"]
+
+
 @pytest.mark.parametrize("route", ["kb", "web", "direct"])
 async def test_answer_requires_actual_evidence_and_checked_sources(route):
     web = make_web_search(
@@ -304,7 +382,9 @@ async def test_reference_numbers_follow_submitted_source_order():
             {"url": "https://example.com/a", "title": "第一篇", "content": "甲的定义"},
             {"url": "https://example.com/b", "title": "第二篇", "content": "乙的定义"},
         ]),
-        scripts={"qa_verify_support": [json.dumps({"supported": True})]},
+        scripts={"qa_verify_citations": [json.dumps({"supported": True, "citations": [
+            {"label": 1, "quotes": ["乙的定义"]}, {"label": 2, "quotes": ["甲的定义"]},
+        ]})]},
     )
     await tools.search_web({"queries": ["定义"]})
     ids = ["https://example.com/b", "https://example.com/a"]
@@ -327,3 +407,32 @@ async def test_irrelevant_search_hits_allow_explicit_refusal_without_caching_sou
     assert record.state["refusal_reason"] == "insufficient_evidence"
     assert record.state["refused"] and record.state["source_ids"] == record.state["followups"] == []
     assert not tools.deps.gateway.requests
+
+
+@pytest.mark.parametrize("markers", [(" [3]", " [1]"), (" [来源 3]", " [来源 1]")])
+async def test_course_citations_use_verified_text_despite_swapped_numbers(markers):
+    passages = [chunk("method", "符号的位置决定读取方向。"), chunk("extra", "教材的作者简介。"),
+                chunk("definition", "第一个元素用下标零来访问。")]
+    bindings = [{"label": 3, "quotes": [passages[0].text]}, {"label": 1, "quotes": [passages[2].text]}]
+    tools, record, _ = qa_tools(
+        state=init_state("方向与下标", "kb"), retrieval=FakeRetrieval([rr(passages)]),
+        scripts={"qa_verify_citations": [json.dumps({"citations": bindings, "supported": True, "unsupported_claims": []})]},
+    )
+    await tools.search_kb({"queries": ["方向与下标"]})
+    prefix = "示例 `values[2]` 和 $v[5]$。"
+    a, b = markers
+    result = await tools.submit({"answer": prefix + f"位置决定方向{a}，下标从零开始{b}。", "source_ids": ["extra", "definition", "method"]})
+    assert result["accepted"]
+    assert record.state["answer"] == prefix + "位置决定方向 [1]，下标从零开始 [2]。"
+    assert record.state["source_ids"] == ["method", "definition"]
+
+
+@pytest.mark.parametrize("bindings", [[], [{"label": 1, "quotes": ["并非所选资料中的原句。"]}]])
+async def test_untraceable_citation_requires_resubmission(bindings):
+    tools, record, _ = qa_tools(
+        state=init_state("方向", "kb"), retrieval=FakeRetrieval([rr([chunk("x"), chunk("y")])]),
+        scripts={"qa_verify_citations": [json.dumps({"supported": True, "unsupported_claims": [], "citations": bindings})]},
+    )
+    await tools.search_kb({"queries": ["方向"]})
+    assert not (await tools.submit({"answer": "方向与结果有关 [1]", "source_ids": ["x", "y"]}))["accepted"]
+    assert record.status == "running"

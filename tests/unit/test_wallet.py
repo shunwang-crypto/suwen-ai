@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from eduagents_api.wallet import (
@@ -75,6 +76,27 @@ def test_custom_markup_and_grant_from_settings():
     ws = WalletService(_settings(billing_markup=2.5, signup_grant_cny=6.66))
     assert ws.charge_for(Decimal("1")) == Decimal("2.5000")
     assert ws.grant_cny == Decimal("6.6600")
+
+
+async def test_locally_unlimited_usage_skips_budget_and_wallet_enforcement(monkeypatch):
+    def unexpected_wallet_query(*args, **kwargs):
+        pytest.fail("本机无限用量模式不应查询或扣减钱包")
+
+    settings = _settings(app_env="dev", local_unlimited_usage=True)
+    assert settings.api_rate_limit_per_minute == 0
+    assert settings.user_daily_budget_cny == settings.global_daily_budget_cny == 0
+    assert settings.max_docs_per_user == settings.max_storage_mb_per_user == 0
+    assert settings.max_learning_resource_questions == 0
+    service = WalletService(settings)
+    monkeypatch.setattr("eduagents_api.wallet.tenant_session", unexpected_wallet_query)
+    monkeypatch.setattr(service, "_mark_service", unexpected_wallet_query)
+    user_id = uuid4()
+    await service.precheck_balance(str(user_id))
+    assert await service.consume(None, user_id, 0.5, "test-call", "qa") is None
+
+    production = _settings(app_env="prod", local_unlimited_usage=True, api_rate_limit_per_minute=120)
+    assert not production.usage_limits_disabled
+    assert production.api_rate_limit_per_minute == 120
 
 
 # ---------- InsufficientCredits ----------

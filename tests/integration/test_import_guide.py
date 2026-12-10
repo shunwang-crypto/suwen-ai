@@ -307,6 +307,10 @@ async def test_study_guide_generated_and_readable(allow_private_hosts, client, l
     ]
     assert generation["status"] == "queued"
     assert generation["job_id"] == queued["job_id"]
+    status = await client.get(f"/api/kb/{kb_id}/study-guide/status", headers=headers)
+    assert status.status_code == 200 and status.json() == generation
+    docs = await client.get(f"/api/kb/{kb_id}/documents/status", headers=headers)
+    assert docs.status_code == 200 and docs.json()[0]["id"] == doc_id
 
     # 排队或执行期间重复点击返回同一任务，不再次入队、也不重复计费。
     duplicate = await client.post(f"/api/kb/{kb_id}/study-guide/rebuild", headers=headers)

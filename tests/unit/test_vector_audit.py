@@ -99,7 +99,7 @@ async def test_audit_caches_aggregate_and_deduplicates_alert(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(vector_audit, "QdrantStore", _Store)
+    monkeypatch.setattr(vector_audit, "create_vector_store", _Store)
     monkeypatch.setattr(vector_audit, "reconcile_vectors", lambda *_args: report)
 
     async def _reconcile(*_args):

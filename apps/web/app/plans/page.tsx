@@ -29,6 +29,7 @@ import { FlowTimeline, type FlowItem } from "@/components/flow-timeline";
 import { PlanDetailPanel } from "@/components/plans/plan-detail-panel";
 import { AgentActivity, PlanReviewCard } from "@/components/plans/agent-activity";
 import { ApiError, apiJson } from "@/lib/api";
+import { isRetryablePollError, pollDelay } from "@/lib/polling";
 import { useAuth } from "@/lib/auth-context";
 import {
   PLAN_GOAL_EXAMPLES,
@@ -318,10 +319,19 @@ function PlansView() {
   useEffect(() => {
     if (!activeThread) return;
     let disposed = false;
+    let failures = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
     const poll = async () => {
+      let delay = 2_500;
+      if (abortRef.current || document.hidden) {
+        timer = setTimeout(() => void poll(), delay);
+        return;
+      }
       try {
-        const value = await apiJson<{ status: string; events: GraphTraceData[]; pending?: Omit<GraphInterruptData, "thread_id" | "resume_url"> | null }>(`/api/threads/${encodeURIComponent(activeThread)}/agents`);
+        const value = await apiJson<{ status: string; events: GraphTraceData[]; pending?: Omit<GraphInterruptData, "thread_id" | "resume_url"> | null }>(`/api/threads/${encodeURIComponent(activeThread)}/agents`, { signal: controller.signal });
         if (disposed) return;
+        failures = 0;
         setTaskStatus(value.status);
         if (!abortRef.current) {
           setTimeline(value.events.map((data) => ({ kind: "trace", data })));
@@ -345,12 +355,22 @@ function PlansView() {
             reloadPlans();
           }
         }
-        if (["completed", "failed", "cancelled", "awaiting_confirmation"].includes(value.status)) clearInterval(timer);
-      } catch { /* A missing historical task has no collaboration activity. */ }
+        if (["completed", "failed", "cancelled", "awaiting_confirmation"].includes(value.status)) return;
+      } catch (error) {
+        if (disposed) return;
+        if (!isRetryablePollError(error)) {
+          if (phase === "streaming" || phase === "resuming") {
+            setFlowError(error instanceof ApiError ? error.message : "任务状态读取失败，请重新打开计划");
+            setPhase("idle");
+          }
+          return;
+        }
+        delay = pollDelay(error, ++failures);
+      }
+      if (!disposed) timer = setTimeout(() => void poll(), delay);
     };
-    const timer = setInterval(() => void poll(), 2000);
     void poll();
-    return () => { disposed = true; clearInterval(timer); };
+    return () => { disposed = true; controller.abort(); clearTimeout(timer); };
   }, [activeThread, reloadPlans, userId, phase]);
 
   const stopTask = async () => {

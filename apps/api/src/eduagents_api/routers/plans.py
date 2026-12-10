@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import json
 import uuid
 from collections import defaultdict
-from datetime import UTC, datetime
 from typing import Literal
 
-from eduagents_core.gateway import BudgetExceeded, GatewayError
 from eduagents_core.kc.dag import add_edge_safe, topological_order, validate_acyclic
 from eduagents_core.kc.types import PrereqEdge, normalize_kc_name
 from eduagents_core.logging import get_logger
@@ -24,8 +21,6 @@ from ..budget import CN_TZ
 from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited
 from ..models import (
-    ChatSession,
-    ErrorItem,
     KcEdge,
     KnowledgeBase,
     KnowledgeComponent,
@@ -35,11 +30,9 @@ from ..models import (
     PlanAdjustment,
     PlanConcept,
     PlanResource,
-    Question,
 )
 from ..plan_adjust import (
     PlanTaskAttributionError,
-    active_plan,
     adjust_plan,
     adjustment_evidence,
     adjustment_status,
@@ -53,15 +46,13 @@ from ..plan_adjust import (
     set_task_status,
     task_identity,
     task_status,
-    validate_plan_task_attribution,
 )
 from ..profile_summary import (
     ProfileContext,
     build_profile_context,
-    problem_mastery_band,
     weak_point_kcs,
 )
-from ..services import _plan_resource_public, apply_tutor_summary
+from ..services import _plan_resource_public
 from .threads import stream_task_run
 
 log = get_logger("plans")
@@ -111,26 +102,6 @@ class TaskToggle(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     status: Literal["pending", "done", "skipped"]
-
-
-class TutorTurn(BaseModel):
-    problem: str = Field(default="", max_length=4000)
-    message: str = Field(min_length=1, max_length=4000)
-    thread_local_id: uuid.UUID | None = None
-    tutor_draft_id: uuid.UUID | None = None
-    plan_id: uuid.UUID | None = None
-    task_id: str | None = Field(default=None, max_length=96)
-
-    @field_validator("task_id")
-    @classmethod
-    def _normalize_task_id(cls, value: str | None) -> str | None:
-        return value.strip() if value else None
-
-    @model_validator(mode="after")
-    def _plan_attribution_pair(self) -> TutorTurn:
-        if (self.plan_id is None) != (self.task_id is None):
-            raise ValueError("plan_id 与 task_id 必须同时提供")
-        return self
 
 
 def _diagnosis_from_rows(rows: list[tuple[str, float, int]]) -> dict[str, dict[str, str]]:
@@ -1082,319 +1053,3 @@ async def list_adjustments(
             }
             for r in rows
         ]
-
-
-tutor_router = APIRouter(prefix="/api/tutor", tags=["tutor"])
-
-_TUTOR_GATEWAY_ERRORS = {
-    "HARNESS_TIMEOUT": 504,
-    "HARNESS_STEP_LIMIT": 502,
-    "HARNESS_PHASE_LIMIT": 409,
-    "HARNESS_TOOL_DENIED": 502,
-    "HARNESS_PROTOCOL_ERROR": 502,
-    "HARNESS_RESULT_REQUIRED": 502,
-    "HARNESS_NOT_PAUSED": 409,
-    "HARNESS_CONFIRMATION_REQUIRED": 409,
-    "MODEL_ROUTE_UNAVAILABLE": 503,
-    "MODEL_REQUEST_INVALID": 422,
-    "MODEL_BALANCE_INSUFFICIENT": 502,
-    "MODEL_STREAM_INTERRUPTED": 502,
-}
-
-
-@tutor_router.get("/entrypoints")
-async def tutor_entrypoints(request: Request, ctx: AuthContext = Depends(api_rate_limited)):
-    """Return safe IDs for context-aware Tutor entry cards."""
-    now_dt = await timectl.now(request.app.state.redis)
-    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
-        plan = await active_plan(session, uuid.UUID(str(ctx.tenant_id)), uuid.UUID(str(ctx.user_id)))
-        today_task = None
-        if plan is not None:
-            snapshot = plan_schedule_snapshot(
-                plan.created_at.astimezone(CN_TZ).date(),
-                plan.structure_json,
-                now_dt.astimezone(CN_TZ).date(),
-            )
-            due_keys = set(snapshot["today_tasks"]) | set(snapshot["overdue_tasks"])
-            for _stage_idx, _day_idx, _task_idx, _stage, _day, task in iter_tasks(
-                plan.structure_json
-            ):
-                current_task_id = task_identity(task)
-                if current_task_id in due_keys and task_status(task) == "pending":
-                    today_task = {
-                        "status": "ready",
-                        "plan_id": str(plan.id),
-                        "task_id": current_task_id,
-                    }
-                    break
-        if today_task is None:
-            today_task = {
-                "status": "empty",
-                "reason": "NO_PENDING_TODAY_TASK",
-            }
-        error_ids = [
-            str(error_id)
-            for error_id in (
-                await session.scalars(
-                    select(ErrorItem.id)
-                    .join(Question, Question.id == ErrorItem.question_id)
-                    .where(
-                        ErrorItem.user_id == ctx.user_id,
-                        ErrorItem.verification_status == "verified",
-                        ErrorItem.state.in_(("new", "reviewing")),
-                    )
-                    .order_by(ErrorItem.created_at.desc(), ErrorItem.id.desc())
-                    .limit(20)
-                )
-            ).all()
-        ]
-    errors = (
-        {"status": "ready", "error_ids": error_ids}
-        if error_ids
-        else {"status": "empty", "reason": "NO_AVAILABLE_ERRORS", "error_ids": []}
-    )
-    return {"today_task": today_task, "errors": errors}
-
-
-@tutor_router.get("/{thread_local_id}")
-async def get_tutor_session(
-    thread_local_id: uuid.UUID,
-    request: Request,
-    ctx: AuthContext = Depends(api_rate_limited),
-):
-    """从 Harness checkpoint 恢复当前用户的一次辅导现场。"""
-    runtime = getattr(request.app.state, "harness", None)
-    if runtime is None:
-        raise HTTPException(status_code=503, detail="GRAPHS_UNAVAILABLE")
-    thread_id = runtime.thread_id("tutor", str(ctx.user_id), str(thread_local_id))
-    record = await runtime.load_task(thread_id)
-    values = dict(record.state)
-    if not values:
-        raise HTTPException(status_code=404, detail="NOT_FOUND")
-
-    reply_levels = iter(
-        int(event.get("hint_level") or 0)
-        for event in values.get("trace") or []
-        if event.get("node") == "respond" and event.get("event") == "replied"
-    )
-    messages = []
-    for message in values.get("messages") or []:
-        role = message.get("role")
-        content = message.get("content")
-        if role not in {"user", "assistant"} or not isinstance(content, str):
-            continue
-        item = {"role": role, "content": content}
-        if role == "assistant":
-            item["hint_level"] = (int(message["hint_level"]) if "hint_level" in message else
-                                  next(reply_levels, int(values.get("hint_level") or 0)))
-        messages.append(item)
-    return {
-        "thread_local_id": str(thread_local_id),
-        "problem": values.get("problem", ""),
-        "messages": messages,
-        "hint_level": int(values.get("hint_level") or 0),
-        "stuck_type": values.get("stuck_type", ""),
-        "session_summary": values.get("session_summary", ""),
-        "pending": record.pending is not None,
-    }
-
-
-@tutor_router.post("")
-async def tutor_turn(
-    body: TutorTurn, request: Request, ctx: AuthContext = Depends(api_rate_limited)
-):
-    """苏格拉底辅导单轮 (F4): 同 thread 多轮推进三层提示状态机。"""
-    runtime = getattr(request.app.state, "harness", None)
-    if runtime is None:
-        raise HTTPException(status_code=503, detail="GRAPHS_UNAVAILABLE")
-    local_id = str(body.thread_local_id or uuid.uuid4())
-    problem = body.problem
-    draft_id = ""
-    attachment_id = ""
-    problem_page_no = None
-    if body.tutor_draft_id is not None:
-        from ..models import TutorProblemDraft
-
-        async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
-            draft = await session.scalar(
-                select(TutorProblemDraft).where(
-                    TutorProblemDraft.id == body.tutor_draft_id,
-                    TutorProblemDraft.user_id == ctx.user_id,
-                    TutorProblemDraft.tenant_id == ctx.tenant_id,
-                )
-            )
-            if draft is None:
-                raise HTTPException(status_code=404, detail="TUTOR_DRAFT_NOT_FOUND")
-            if draft.status != "confirmed" or not draft.confirmed_problem_text:
-                raise HTTPException(status_code=409, detail="TUTOR_DRAFT_NOT_READY")
-            if draft.thread_local_id != local_id:
-                raise HTTPException(status_code=409, detail="TUTOR_THREAD_MISMATCH")
-            problem = draft.confirmed_problem_text
-            draft_id = str(draft.id)
-            attachment_id = str(draft.resource_id or "")
-            problem_page_no = draft.confirmed_page_no
-    thread_id = runtime.thread_id("tutor", str(ctx.user_id), local_id)
-    record = await runtime.load_task(thread_id)
-    existing = dict(record.state)
-    if not problem.strip():
-        problem = existing.get("problem") or ""
-    memory_source_at = existing.get("_memory_source_at")
-    if memory_source_at is None:
-        if existing:
-            async with tenant_session(ctx.tenant_id) as session:
-                source_session = await session.get(ChatSession, uuid.UUID(local_id))
-                memory_source_at = source_session.created_at.isoformat() if source_session else None
-        else:
-            memory_source_at = datetime.now(UTC).isoformat()
-    stored_plan_id = str(existing.get("plan_id") or "")
-    stored_task_id = str(existing.get("task_id") or "")
-    requested_plan_id = str(body.plan_id or "")
-    requested_task_id = body.task_id or ""
-    if existing and not stored_plan_id and requested_plan_id:
-        raise HTTPException(status_code=409, detail="TUTOR_PLAN_TASK_LATE_BIND")
-    if stored_plan_id and requested_plan_id and (
-        stored_plan_id != requested_plan_id or stored_task_id != requested_task_id
-    ):
-        raise HTTPException(status_code=409, detail="TUTOR_PLAN_TASK_MISMATCH")
-    plan_id = stored_plan_id or requested_plan_id
-    task_id = stored_task_id or requested_task_id
-    if plan_id:
-        async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
-            try:
-                await validate_plan_task_attribution(
-                    session,
-                    tenant_id=ctx.tenant_id,
-                    user_id=ctx.user_id,
-                    plan_id=uuid.UUID(plan_id),
-                    task_id=task_id,
-                    source_type="tutor_summary",
-                )
-            except (ValueError, PlanTaskAttributionError) as exc:
-                code = getattr(exc, "code", "PLAN_TASK_NOT_FOUND")
-                status = 404 if code == "PLAN_TASK_NOT_FOUND" else 409
-                raise HTTPException(status_code=status, detail=code) from None
-    # 画像注入 (G9, P2-7 脱敏口径同问答): 读画像失败一律降级为"无画像"继续辅导
-    profile = ProfileContext()
-    band = ""
-    try:
-        profile = await build_profile_context(
-            ctx.tenant_id,
-            ctx.user_id,
-            redis=getattr(request.app.state, "redis", None),
-            role="tutor",
-            org_ids=ctx.org_ids,
-        )
-    except Exception:  # noqa: BLE001
-        log.exception("tutor_profile_summary_failed")
-    try:
-        band = await problem_mastery_band(
-            ctx.tenant_id,
-            ctx.user_id,
-            problem,
-            org_ids=ctx.org_ids,
-        )
-    except Exception:  # noqa: BLE001
-        # 与画像同样的降级口径: 算不出档位就按无画像走原有起始层级, 不拖垮辅导主链路
-        log.exception("tutor_mastery_band_failed")
-    payload = {
-        "tenant_id": str(ctx.tenant_id),
-        "user_id": str(ctx.user_id),
-        "request_id": getattr(request.state, "request_id", ""),
-        "problem": problem,
-        "_memory_source_at": memory_source_at,
-        "tutor_draft_id": draft_id,
-        "attachment_id": attachment_id,
-        "problem_page_no": problem_page_no,
-        "messages": [{"role": "user", "content": body.message}],
-        # 画像摘要进 respond 的 system prompt; 薄弱 KC 名供开场关联卡点 (仅 KC 名, 无数值)
-        "profile_summary": profile.summary,
-        "profile_weak_points": profile.weak_points,
-        # 掌握度档只决定起始 hint_level, 不进 prompt (P2-7: 数值与档位都不出境)
-        "mastery_band": band,
-    }
-    if plan_id:
-        payload["plan_id"] = plan_id
-        payload["task_id"] = task_id
-    try:
-        record = await runtime.run_task("tutor", thread_id, payload)
-    except BudgetExceeded:
-        raise
-    except GatewayError as exc:
-        if exc.code == "HARNESS_OWNER_MISMATCH":
-            raise HTTPException(status_code=404, detail="NOT_FOUND") from None
-        status = _TUTOR_GATEWAY_ERRORS.get(exc.code)
-        code = exc.code if status is not None else "GENERATION_FAILED"
-        log.warning("tutor_turn_gateway_failed", code=code)
-        raise HTTPException(status_code=status or 502, detail=code) from None
-    state = record.state
-    # F4→F8 联动: 仅当本轮走了 summarize (trace 末项) 才把小结写入画像 —
-    # trace/session_summary 会随 checkpointer 跨轮保留, 不能只看非空, 否则同 thread 续聊会重复计分。
-    learner_insights: list[dict] = []
-    plan_task_completion = None
-    summary_raw = state.get("session_summary", "")
-    trace = state.get("trace") or []
-    if summary_raw and trace and trace[-1].get("node") == "summarize":
-        try:
-            summary = json.loads(summary_raw)
-        except ValueError:
-            summary = None
-        if isinstance(summary, dict):
-            learner_insights = await apply_tutor_summary(
-                ctx, summary, session_id=local_id,
-                observed_at=datetime.fromisoformat(memory_source_at) if memory_source_at else None,
-                memory_revision=(state.get("_memory_context") or {}).get("revision"),
-            )
-        if plan_id and task_id:
-            try:
-                async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
-                    plan_task_completion = await complete_plan_task(
-                        session,
-                        tenant_id=ctx.tenant_id,
-                        user_id=ctx.user_id,
-                        plan_id=uuid.UUID(plan_id),
-                        task_id=task_id,
-                        source_type="tutor_summary",
-                        source_id=local_id,
-                    )
-            except (ValueError, PlanTaskAttributionError) as exc:
-                code = getattr(exc, "code", "PLAN_TASK_NOT_FOUND")
-                log.warning(
-                    "tutor_plan_task_completion_failed",
-                    plan_id=plan_id,
-                    task_id=task_id,
-                    code=code,
-                )
-                plan_task_completion = {"completed": False, "error_code": code}
-    # 会话列表混排（UI 重构阶段 6 方案 A）：辅导首轮落一行 kind='tutor' 的
-    # ChatSession（id=thread_local_id，与 checkpoint 同键），后续轮次仅刷新
-    # updated_at 维持排序；标题只在创建时写入，用户重命名不被覆盖。
-    title = " ".join((problem or body.message or "辅导解题").split())[:60] or "辅导解题"
-    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
-        row = await session.scalar(
-            select(ChatSession).where(
-                ChatSession.id == uuid.UUID(local_id),
-                ChatSession.user_id == ctx.user_id,
-            )
-        )
-        if row is None:
-            session.add(
-                ChatSession(
-                    id=uuid.UUID(local_id),
-                    tenant_id=ctx.tenant_id,
-                    user_id=ctx.user_id,
-                    title=title,
-                    kind="tutor",
-                )
-            )
-        else:
-            row.updated_at = func.now()
-        await session.commit()
-    return {
-        "thread_local_id": local_id,
-        "reply": state.get("reply", ""),
-        "hint_level": state.get("hint_level", 0),
-        "stuck_type": state.get("stuck_type", ""),
-        "session_summary": summary_raw,
-        "learner_insights": learner_insights,
-        "plan_task_completion": plan_task_completion,
-    }

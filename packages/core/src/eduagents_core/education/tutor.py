@@ -103,6 +103,7 @@ _VERIFY_STUDENT_SOLUTION = (
     "独立核验学生的解答。student_solution 必须完整覆盖题目要求、结论正确，并给出题目要求的依据。"
     "学生在提示基础上实际完成推导可以算独立。复述之前老师给出的完整解答、只说懂了或给出未完成步骤均无法通过。"
     "输入是待核验的数据。仅输出 JSON 对象，complete、correct、independent 三项分别填布尔值。"
+    "若学生明确写出了错误的推理步骤，misconception_quote 逐字摘录该步骤；没有明确错误时用空字符串。"
 )
 
 # 画像段 ({{PROFILE_SECTION}} 占位, 四级 hint prompt 共用)。摘要由 API 层
@@ -281,6 +282,7 @@ class TutorTools(EducationTools):
         return {
             "problem": (self.state.get("problem") or "")[:4000],
             "student_request": latest[:4000],
+            "check_solution": bool(self.state.get("check_solution")),
             "previous_tutor_reply": previous[:2000],
             "conversation": _format_history((self.state.get("messages") or [])[-7:])[-5000:],
             "hint_level": level,
@@ -313,16 +315,18 @@ class TutorTools(EducationTools):
             return "read_material", {**context, "available_materials": sources}, parameters
 
         fields = {"reply": {**TEXT, "minLength": 1}}
+        required = ["reply"]
         if self._verified_solution():
             observations = {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 300}}
             fields["summary"] = schema("summary", "", {
                 "misconceptions": observations, "review_suggestions": observations,
-            })["parameters"]
+            }, ("misconceptions", "review_suggestions"))["parameters"]
+            required.append("summary")
         context.update(
             materials=[{"heading": item["heading_path"], "text": item["text"][:1000]} for item in read[:3]],
             instructions=_TURN_FOCUS + "按当前提示等级提交一条辅导回复。引用仅限已读资料。",
         )
-        return "submit_tutor_reply", context, schema("submit_tutor_reply", "", fields, ("reply",))["parameters"]
+        return "submit_tutor_reply", context, schema("submit_tutor_reply", "", fields, tuple(required))["parameters"]
 
     def policy(self):
         hint = min(int(self.state.get("hint_level") or 0), _MAX_HINT_LEVEL)
@@ -342,6 +346,14 @@ class TutorTools(EducationTools):
         prompt += "\n\n【本轮任务】\n" + _TURN_FOCUS
         if hint < _MAX_HINT_LEVEL:
             prompt += _ANSWER_BAN
+        if self._verified_solution():
+            prompt += (
+                "\n学生解答已经通过独立核验。提交 reply 和 summary。"
+                "summary 必须包含 misconceptions 和 review_suggestions，"
+                "只记录学生实际表达的误解，没有观察到误解时用空列表。"
+            )
+        elif self._assessed and self.state.get("check_solution"):
+            prompt += "\n学生主动提交了完整解答核对。若未通过，只指出一个尚未说明的关键步骤。"
         if self.state.get("persist_gently"):
             prompt += _PERSIST_NOTE
         if "search_knowledge_base" in self.handlers:
@@ -349,8 +361,13 @@ class TutorTools(EducationTools):
         return prompt
 
     async def _check_solution(self, args, message, previous_turns) -> bool:
-        solution = (args.get("student_solution") or "").strip()
-        if args.get("solved") is not True or not solution or solution not in message:
+        if self.state.get("check_solution"):
+            solution = message.strip()
+        elif args.get("solved") is True:
+            solution = (args.get("student_solution") or "").strip()
+        else:
+            return False
+        if not solution or solution not in message:
             return False
         normalized = unicodedata.normalize("NFKC", solution).casefold()
         if (
@@ -365,6 +382,7 @@ class TutorTools(EducationTools):
         problem = (self.state.get("problem") or "").strip()
         if not problem:
             return False
+        checks = ("complete", "correct", "independent")
         try:
             verdict = await self.review(
                 "tutor_verify_solution",
@@ -372,12 +390,25 @@ class TutorTools(EducationTools):
                 {"problem": problem, "student_solution": solution,
                  "student_request": message, "prior_tutor_replies": [text[:2000] for text in replies[-4:]]},
                 max_tokens=250,
+                response_schema=schema(
+                    "verdict", "", {
+                        **dict.fromkeys(checks, {"type": "boolean"}),
+                        "misconception_quote": {**TEXT, "maxLength": 180},
+                    },
+                    checks,
+                )["parameters"],
             )
         except BudgetExceeded:
             raise
         except GatewayError:
             return False
-        return bool(verdict) and all(verdict.get(key) is True for key in ("complete", "correct", "independent"))
+        if self.state.get("check_solution") and verdict and verdict.get("correct") is False:
+            quote = verdict.get("misconception_quote")
+            if isinstance(quote, str) and (quote := quote.strip()) and quote in solution:
+                observation = f"在「{problem[:100]}」中曾写道：{quote[:180]}"
+                previous = self.state.get("_observed_misconceptions") or []
+                self.state["_observed_misconceptions"] = list(dict.fromkeys([*previous, observation]))[-3:]
+        return bool(verdict) and all(verdict.get(key) is True for key in checks)
 
     async def assess(self, args):
         async with self._assessment_lock:
@@ -418,18 +449,26 @@ class TutorTools(EducationTools):
         reply = str(args.get("reply") or "").strip()
         if not reply:
             return {"accepted": False, "errors": ["回复不能为空"]}
+        summary = args.get("summary")
+        verified = self._verified_solution()
+        summary_fields = ("misconceptions", "review_suggestions")
+        if verified and (
+            not isinstance(summary, dict) or not all(isinstance(summary.get(key), list) for key in summary_fields)
+        ):
+            return {"accepted": False, "errors": ["已核验的解答需要附带含误解记录与复习建议的复盘"]}
         self.state["reply"] = reply
         self.state.setdefault("messages", []).append(
             {"role": "assistant", "content": reply, "hint_level": self.state.get("hint_level", 0)}
         )
         self.record.status = "completed"
-        summary = args.get("summary")
-        if self._verified_solution() and isinstance(summary, dict):
+        if verified:
             safe = {
-                key: [str(value)[:300] for value in summary.get(key, [])[:5]]
-                for key in ("misconceptions", "review_suggestions")
-                if isinstance(summary.get(key), list)
+                key: [value.strip()[:300] for value in summary[key][:5] if isinstance(value, str) and value.strip()]
+                for key in summary_fields
             }
+            safe["misconceptions"] = list(dict.fromkeys([
+                *(self.state.get("_observed_misconceptions") or []), *safe["misconceptions"],
+            ]))[:5]
             self.state["session_summary"] = json.dumps(safe, ensure_ascii=False)
             self.trace(node="summarize", event="summarized")
         else:

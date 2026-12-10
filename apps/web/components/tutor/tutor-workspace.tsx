@@ -4,11 +4,10 @@
 // （ChatSession.kind='tutor'，id=thread_local_id）。本组件嵌入 /chat 中栏：
 // 左侧题目输入（公式实时预览）+ 提示阶梯状态；右侧多轮对话；提示层级徽章跟随
 // 每轮回复；solved → 复盘卡；换题重置 thread_local_id 开新会话。
-// 独立协议保持：非流式 POST /api/tutor、thread 轮询恢复、
-// suwen:active-tutor-session 兼容读取（存量 thread 不回填列表，经该键恢复）。
+// 辅导回合先进入队列，再由提交 ID 恢复状态和结果。
 
 import Link from "next/link";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import {
   ErrorBanner,
@@ -22,6 +21,8 @@ import { TutorProblemInput } from "@/components/tutor/tutor-problem-input";
 import { ApiError, apiJson } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { MathText } from "@/lib/katex";
+import { isRetryablePollError, readWithPollRetry } from "@/lib/polling";
+import { rememberChatSession, wait } from "@/app/chat/view-helpers";
 import type {
   KbOut,
   MasteryChange,
@@ -33,9 +34,20 @@ import type {
   TutorTurnResult,
 } from "@/lib/types";
 import { useApiResource } from "@/lib/use-api-resource";
+import {
+  clearTutorTurnLocation,
+  findPendingTutorTurn,
+  readPendingTutorTurn,
+  readTutorSession,
+  removePendingTutorTurn,
+  setTutorTurnLocation,
+  tutorSessionKey,
+  writePendingTutorTurn,
+  writeTutorSession,
+  type PendingTutorTurn,
+} from "./tutor-session";
 
 const emptySubscribe = () => () => {};
-const TUTOR_SESSION_KEY = "suwen:active-tutor-session";
 
 const HINT_LEVELS = ["引导提问", "方向提示", "关键步骤", "完整解答"];
 
@@ -55,7 +67,6 @@ const STUCK_LABELS: Record<string, string> = {
 
 const HINT_PHRASE = "请给我一点提示";
 const START_PHRASE = "我还没有明确思路，请引导我开始解题";
-const FINISH_PHRASE = "我已经理解了，这道题解决了，谢谢老师！";
 
 interface TutorMessage {
   role: "user" | "assistant";
@@ -64,40 +75,10 @@ interface TutorMessage {
   hintLevel?: number;
 }
 
-interface SavedTutorSession {
-  draftId: string;
-  threadId?: string;
-}
-
-export function tutorSessionKey(userId: string): string {
-  return `${TUTOR_SESSION_KEY}:${userId}`;
-}
-
-export function readTutorSession(userId: string): SavedTutorSession | null {
-  try {
-    const key = tutorSessionKey(userId);
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return null;
-    const value = JSON.parse(raw) as Partial<SavedTutorSession>;
-    if (!value.draftId) {
-      window.localStorage.removeItem(key);
-      return null;
-    }
-    return value as SavedTutorSession;
-  } catch {
-    window.localStorage.removeItem(tutorSessionKey(userId));
-    return null;
-  }
-}
-
-export function writeTutorSession(userId: string, value: SavedTutorSession): void {
-  window.localStorage.setItem(tutorSessionKey(userId), JSON.stringify(value));
-}
-
-/** draft 缺省时的本地回退（保持 SavedTutorSession.draftId 必填结构）。 */
-function savedDraftFallback(userId: string): string {
-  return readTutorSession(userId)?.draftId ?? "";
-}
+type TutorTurnStatus =
+  | { status: "pending" }
+  | { status: "completed"; result: TutorTurnResult }
+  | { status: "failed"; code: string; message?: string; http_status?: number };
 
 function parseTutorSummary(raw: string): TutorSessionSummary | null {
   if (!raw) return null;
@@ -314,10 +295,12 @@ function ReviewCard({
 
 export function TutorWorkspace({
   initialThreadId,
+  startFresh = false,
   onSessionsChanged,
 }: {
   /** 从 chat 会话列表打开的辅导线程 id；为空 = 新建模式（入口三卡/上下文参数/本地恢复） */
   initialThreadId?: string | null;
+  startFresh?: boolean;
   /** 每轮落库后回调（chat 页刷新会话列表，辅导会话进列表/排序刷新） */
   onSessionsChanged?: () => void;
 }) {
@@ -333,6 +316,7 @@ export function TutorWorkspace({
   const errorId = urlParams.get("error_id") ?? "";
   const sourceKbId = urlParams.get("kb") ?? "";
   const requestedDraftId = urlParams.get("draft") ?? "";
+  const requestedTurnId = urlParams.get("tutor_turn") ?? "";
   const planId = urlParams.get("plan_id") ?? "";
   const taskId = urlParams.get("task_id") ?? "";
   const [problem, setProblem] = useState("");
@@ -344,6 +328,10 @@ export function TutorWorkspace({
   const [messages, setMessages] = useState<TutorMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [pendingTurn, setPendingTurn] = useState<PendingTutorTurn | null>(null);
+  const [turnRetry, setTurnRetry] = useState(0);
+  const [restoreRetry, setRestoreRetry] = useState(0);
+  const [restoreFailed, setRestoreFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hintLevel, setHintLevel] = useState(0);
   const [stuckType, setStuckType] = useState("");
@@ -354,9 +342,33 @@ export function TutorWorkspace({
 
   const started = messages.length > 0;
   const ended = summary !== null;
+  const busy = sending || pendingTurn !== null || restoreFailed;
   const effectiveProblem = problemTouched ? problem : prefilledProblem;
   const hasProblemContext = Boolean(effectiveProblem.trim());
   const listRef = useRef<HTMLDivElement>(null);
+  const restoreRef = useRef<AbortController | null>(null);
+  const applySnapshot = useCallback((state: TutorSessionState) => {
+    setProblem(state.problem);
+    setProblemTouched(true);
+    setThreadId(state.thread_local_id);
+    setMessages(state.messages.map((message) => ({
+      role: message.role, content: message.content, hintLevel: message.hint_level,
+    })));
+    setHintLevel(state.hint_level);
+    setStuckType(state.stuck_type);
+    setSummary(parseTutorSummary(state.session_summary));
+  }, []);
+
+  const resumeTurn = useCallback((turn: PendingTutorTurn) => {
+    setTutorTurnLocation(turn);
+    setProblem(turn.body.problem);
+    setProblemTouched(true);
+    setThreadId(turn.body.thread_local_id);
+    setDraftId(turn.body.tutor_draft_id ?? null);
+    setMessages([{ role: "user", content: turn.body.message }]);
+    setSending(true);
+    setPendingTurn(turn);
+  }, []);
 
   // A5 收敛: 初始 GET 收敛为 useApiResource (过期防护由 request-epoch 承担);
   // 错题/任务上下文加载后经同步 effect 落回页面状态
@@ -407,7 +419,7 @@ export function TutorWorkspace({
   /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
-    if (!requestedDraftId) return;
+    if (!requestedDraftId || requestedTurnId) return;
     let alive = true;
     const timer = window.setTimeout(() => {
       if (!alive) return;
@@ -437,127 +449,97 @@ export function TutorWorkspace({
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [requestedDraftId]);
+  }, [requestedDraftId, requestedTurnId]);
 
   useEffect(() => {
+    if (startFresh && !initialThreadId) return;
+    const params = new URLSearchParams(window.location.search);
+    const explicitContext = params.has("draft") || params.has("problem") || params.has("error_id")
+      || (params.has("plan_id") && params.has("task_id"));
     const saved = readTutorSession(userId);
-    if (requestedDraftId || !saved || prefilledProblem) return;
-    // 从会话列表指定线程打开时，本地键恢复让位（initialThreadId effect 负责）
-    if (initialThreadId) return;
-    // error/task 上下文参数 = 明确要"带这道题开新辅导"，不让上次现场抢占
-    if (errorId || (planId && taskId)) return;
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    if (!saved.threadId) {
-      timer = setTimeout(() => {
-        if (alive) setDraftId(saved.draftId);
-      }, 0);
-      return () => {
-        alive = false;
-        if (timer) clearTimeout(timer);
-      };
+    const requestedTurn = params.get("tutor_turn");
+    if (!initialThreadId && explicitContext && !requestedTurn) return;
+    const restoreId = initialThreadId ?? (requestedTurn ? params.get("tutor_thread") : saved?.threadId);
+    const pending = requestedTurn
+      ? readPendingTutorTurn(userId, requestedTurn)
+      : restoreId ? findPendingTutorTurn(userId, restoreId) : null;
+    if (pending && (!restoreId || pending.body.thread_local_id === restoreId)) {
+      const timer = setTimeout(() => resumeTurn(pending), 0);
+      return () => clearTimeout(timer);
     }
-    let attempts = 0;
+    const restoreDraft = (requestedTurn && params.get("draft"))
+      || (saved?.threadId === restoreId ? saved?.draftId : null);
+    if (requestedTurn && !restoreId) {
+      const timer = setTimeout(() => setError("找不到这次提交的本地记录，请从会话列表打开辅导。"), 0);
+      return () => clearTimeout(timer);
+    }
+    if (!restoreId && !restoreDraft) return;
 
+    const controller = new AbortController();
+    restoreRef.current = controller;
+    const { signal } = controller;
+    const current = () => !signal.aborted;
     const restore = async () => {
-      attempts += 1;
+      if (!current()) return;
+      setDraftId(restoreDraft || null);
+      if (!restoreId) {
+        restoreRef.current = null;
+        return;
+      }
+      setSending(true);
       try {
-        const state = await apiJson<TutorSessionState>(`/api/tutor/${saved.threadId}`);
-        if (!alive) return;
-        setProblem(state.problem);
-        setProblemTouched(true);
-        setThreadId(saved.threadId ?? null);
-        setMessages(
-          state.messages.map((message) => ({
-            role: message.role,
-            content: message.content,
-            hintLevel: message.hint_level,
-          })),
-        );
-        setHintLevel(state.hint_level);
-        setStuckType(state.stuck_type);
-        setSummary(parseTutorSummary(state.session_summary));
-        setSending(state.pending);
-        if (state.pending && attempts < 60) {
-          timer = setTimeout(() => void restore(), 1500);
-        } else if (!state.pending) {
-          writeTutorSession(userId, { threadId: saved.threadId, draftId: saved.draftId });
+        while (current()) {
+          const state = await readWithPollRetry(
+            () => apiJson<TutorSessionState>(`/api/tutor/${restoreId}`, { signal }), current,
+          );
+          if (!state) return;
+          applySnapshot(state);
+          if (!state.pending) {
+            if (state.interrupted) setError("上一轮辅导已中断，可以继续解题。");
+            if (requestedTurn) {
+              rememberChatSession(restoreId);
+              clearTutorTurnLocation(requestedTurn);
+            }
+            return;
+          }
+          await wait(2_000);
         }
-      } catch (err) {
-        if (!alive) return;
-        if (err instanceof ApiError && err.status === 404 && attempts < 60) {
-          setThreadId(saved.threadId ?? null);
-          setSending(true);
-          timer = setTimeout(() => void restore(), 1500);
-          return;
+      } catch (caught) {
+        if (!current()) return;
+        let error = caught;
+        if (restoreDraft && caught instanceof ApiError && caught.status === 404) {
+          // A confirmed draft may exist before its first turn is stored.
+          try {
+            const draft = await readWithPollRetry(
+              () => apiJson<TutorProblemDraft>(`/api/tutor/drafts/${restoreDraft}`, { signal }), current,
+            );
+            if (draft?.thread_local_id === restoreId) {
+              setProblem(draft.confirmed_problem_text);
+              setProblemTouched(true);
+              setThreadId(restoreId);
+              return;
+            }
+          } catch (draftError) {
+            error = draftError;
+          }
         }
-        setSending(false);
-        setError(err instanceof ApiError ? err.message : "辅导现场恢复失败");
+        if (current()) {
+          setRestoreFailed(true);
+          setError(error instanceof ApiError ? error.message : "辅导会话加载失败");
+        }
+      } finally {
+        if (current()) {
+          restoreRef.current = null;
+          setSending(false);
+        }
       }
     };
-
-    timer = setTimeout(() => {
-      if (!alive) return;
-      setDraftId(saved.draftId);
-      void restore();
-    }, 0);
+    const timer = setTimeout(() => void restore(), 0);
     return () => {
-      alive = false;
-      if (timer) clearTimeout(timer);
+      controller.abort();
+      clearTimeout(timer);
     };
-    // URL 上下文参数与 initialThreadId 只读一次用于让位判断
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefilledProblem, requestedDraftId, userId]);
-
-  // 从 chat 会话列表打开指定辅导线程（阶段 6）：id 即 ChatSession.id（=thread_local_id）
-  useEffect(() => {
-    if (!initialThreadId) return;
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let attempts = 0;
-    const saved = readTutorSession(userId);
-    const restore = async () => {
-      attempts += 1;
-      try {
-        const state = await apiJson<TutorSessionState>(`/api/tutor/${initialThreadId}`);
-        if (!alive) return;
-        setProblem(state.problem);
-        setProblemTouched(true);
-        setThreadId(initialThreadId);
-        setDraftId(saved?.draftId ?? null);
-        setMessages(
-          state.messages.map((message) => ({
-            role: message.role,
-            content: message.content,
-            hintLevel: message.hint_level,
-          })),
-        );
-        setHintLevel(state.hint_level);
-        setStuckType(state.stuck_type);
-        setSummary(parseTutorSummary(state.session_summary));
-        setSending(state.pending);
-        if (state.pending && attempts < 60) {
-          timer = setTimeout(() => void restore(), 1500);
-        }
-      } catch (err) {
-        if (!alive) return;
-        if (err instanceof ApiError && err.status === 404 && attempts < 10) {
-          setThreadId(initialThreadId);
-          setSending(true);
-          timer = setTimeout(() => void restore(), 1500);
-          return;
-        }
-        setSending(false);
-        setError(err instanceof ApiError ? err.message : "辅导会话加载失败");
-      }
-    };
-    timer = setTimeout(() => void restore(), 0);
-    return () => {
-      alive = false;
-      if (timer) clearTimeout(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只按传入线程恢复一次
-  }, [initialThreadId]);
+  }, [applySnapshot, initialThreadId, restoreRetry, resumeTurn, startFresh, userId]);
 
   // 新消息自动滚到底部
   useEffect(() => {
@@ -565,78 +547,120 @@ export function TutorWorkspace({
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, sending, summary]);
 
-  const send = async (text: string, confirmedDraft?: TutorProblemDraft) => {
+  useEffect(() => {
+    if (!pendingTurn) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const current = () => !signal.aborted;
+    const { body, id } = pendingTurn;
+    const statusPath = `/api/tutor/turns/${id}`;
+    let jobFailed = false;
+
+    const finish = () => {
+      removePendingTutorTurn(userId, id);
+      setPendingTurn(null);
+      clearTutorTurnLocation(id);
+    };
+
+    const execute = async () => {
+      try {
+        if (!pendingTurn.accepted && !readPendingTutorTurn(userId, id)?.accepted) {
+          const accepted = await readWithPollRetry(
+            () => apiJson<{turn_id: string}>(statusPath, {body, signal}),
+            current,
+          );
+          if (!accepted || !current()) return;
+          if (readPendingTutorTurn(userId, id)) {
+            writePendingTutorTurn(userId, { ...pendingTurn, accepted: true });
+          }
+        }
+        while (current()) {
+          const status = await readWithPollRetry(
+            () => apiJson<TutorTurnStatus>(statusPath, {signal}),
+            current,
+          );
+          if (!status || !current()) return;
+          if (status.status === "failed") {
+            jobFailed = true;
+            throw new ApiError(status.http_status ?? 502, status.code, status.message ?? "辅导任务未完成，请重新提交");
+          }
+          if (status.status === "completed") {
+            const session = await readWithPollRetry(
+              () => apiJson<TutorSessionState>(`/api/tutor/${body.thread_local_id}`, {signal}),
+              current,
+            );
+            if (!session || !current()) return;
+            applySnapshot(session);
+            setMasteryChanges(status.result.mastery_changes ?? []);
+            rememberChatSession(body.thread_local_id);
+            finish();
+            onSessionsChanged?.();
+            return;
+          }
+          await wait(2_000);
+        }
+      } catch (caught) {
+        if (!current()) return;
+        if (jobFailed || (caught instanceof ApiError && !isRetryablePollError(caught))) {
+          finish();
+          setInput(body.message);
+          setMessages((previous) => previous.at(-1)?.role === "user" ? previous.slice(0, -1) : previous);
+        }
+        setError(caught instanceof ApiError ? caught.message : "暂时无法读取辅导结果，请重试恢复");
+      } finally {
+        if (current()) setSending(false);
+      }
+    };
+    void execute();
+    return () => controller.abort();
+  }, [applySnapshot, onSessionsChanged, pendingTurn, turnRetry, userId]);
+
+  const send = (text: string, confirmedDraft?: TutorProblemDraft, checkSolution = false) => {
     const message = text.trim();
     const prob = (confirmedDraft?.confirmed_problem_text ?? effectiveProblem).trim();
-    if (!message || !prob || sending || ended) return;
+    if (!message || !prob || busy || ended) return;
     const activeThreadId = confirmedDraft?.thread_local_id ?? threadId;
     const activeDraftId = confirmedDraft?.id ?? draftId;
-    // 从会话列表打开的线程可能没有本地 draft 键（跨设备）；draft 缺省时直接以
-    // problem 文本走 POST /api/tutor（tutor_draft_id 本就可选，仅附件元数据用）。
     if (!activeThreadId) return;
-    if (!threadId) setThreadId(activeThreadId);
+    const turn: PendingTutorTurn = {
+      id: crypto.randomUUID(),
+      body: {
+        problem: prob, message, thread_local_id: activeThreadId,
+        ...(checkSolution ? { check_solution: true } : {}),
+        ...(activeDraftId ? { tutor_draft_id: activeDraftId } : {}),
+        ...(planId && taskId ? { plan_id: planId, task_id: taskId } : {}),
+      },
+    };
+    writePendingTutorTurn(userId, turn);
+    writeTutorSession(userId, { threadId: activeThreadId, draftId: activeDraftId ?? "" });
+    setTutorTurnLocation(turn);
+    setThreadId(activeThreadId);
     if (activeDraftId) setDraftId(activeDraftId);
-    writeTutorSession(userId, {
-      threadId: activeThreadId,
-      ...(activeDraftId ? { draftId: activeDraftId } : { draftId: savedDraftFallback(userId) }),
-    });
     setSending(true);
     setError(null);
-    setMessages((prev) => [...prev, { role: "user", content: message }]);
-    try {
-      const res = await apiJson<TutorTurnResult>("/api/tutor", {
-        body: {
-          problem: prob,
-          message,
-          thread_local_id: activeThreadId,
-          ...(activeDraftId ? { tutor_draft_id: activeDraftId } : {}),
-          ...(planId && taskId ? { plan_id: planId, task_id: taskId } : {}),
-        },
-      });
-      setThreadId(res.thread_local_id);
-      setHintLevel(res.hint_level);
-      setStuckType(res.stuck_type);
-      if (res.reply) {
-        setMessages((prev) => [
-          ...prev,
-          { role: "assistant", content: res.reply, hintLevel: res.hint_level },
-        ]);
-      }
-      if (res.session_summary) {
-        setSummary(parseTutorSummary(res.session_summary));
-        setMasteryChanges(res.mastery_changes ?? []);
-      }
-      writeTutorSession(userId, {
-        threadId: activeThreadId,
-        draftId: activeDraftId ?? savedDraftFallback(userId),
-      });
-      // 首轮已落库 kind='tutor' 的 ChatSession → 通知 chat 页刷新会话列表；
-      // 并清掉 ?tutor=1 标记（刷新后不再重复进入新建态）。
-      onSessionsChanged?.();
-      if (new URLSearchParams(window.location.search).get("tutor") === "1") {
-        const url = new URL(window.location.href);
-        url.searchParams.delete("tutor");
-        window.history.replaceState(window.history.state, "", url);
-      }
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "辅导请求失败，请重试");
-      // 回滚本轮未送达的学生消息，避免与服务端 thread 状态不一致
-      setMessages((prev) => prev.slice(0, -1));
-    } finally {
-      setSending(false);
-    }
+    setMessages((previous) => [...previous, { role: "user", content: message }]);
+    setPendingTurn(turn);
   };
 
-  const submit = () => {
+  const submit = (checkSolution = false) => {
     const text = input.trim();
-    if (started && !text) return;
+    if (busy || ((started || checkSolution) && !text)) return;
     setInput("");
-    void send(text || START_PHRASE);
+    void send(text || START_PHRASE, undefined, checkSolution);
   };
 
   // 换题：重置 thread_local_id 与全部会话状态
   const reset = () => {
-    window.localStorage.removeItem(tutorSessionKey(userId));
+    restoreRef.current?.abort();
+    if (pendingTurn) removePendingTutorTurn(userId, pendingTurn.id);
+    const saved = readTutorSession(userId);
+    if (saved && (saved.threadId ?? null) === threadId && (saved.draftId || null) === draftId) {
+      window.localStorage.removeItem(tutorSessionKey(userId));
+    }
+    clearTutorTurnLocation();
+    setSending(false);
+    setRestoreFailed(false);
+    setPendingTurn(null);
     setThreadId(null);
     setDraftId(null);
     setInputVersion((value) => value + 1);
@@ -685,9 +709,13 @@ export function TutorWorkspace({
             initialDraftId={draftId}
             locked={Boolean(draftId && threadId)}
             onDraftChange={(nextDraftId) => {
+              if (nextDraftId === draftId) return;
               setDraftId(nextDraftId);
-              if (nextDraftId) writeTutorSession(userId, { draftId: nextDraftId, ...(threadId ? { threadId } : {}) });
-              else window.localStorage.removeItem(tutorSessionKey(userId));
+              if (nextDraftId) {
+                writeTutorSession(userId, { draftId: nextDraftId });
+              } else if (readTutorSession(userId)?.draftId === draftId) {
+                window.localStorage.removeItem(tutorSessionKey(userId));
+              }
             }}
             onConfirmed={(confirmed) => {
               setProblem(confirmed.confirmed_problem_text);
@@ -703,7 +731,16 @@ export function TutorWorkspace({
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_266px] lg:items-start">
         <main ref={listRef} className="min-w-0 space-y-3">
-          {error && <ErrorBanner message={error} onClose={() => setError(null)} />}
+          {error && <ErrorBanner message={error} onClose={busy ? undefined : () => setError(null)} onRetry={pendingTurn && !sending ? () => {
+            setSending(true);
+            setError(null);
+            setTurnRetry((count) => count + 1);
+          } : restoreFailed ? () => {
+            setRestoreFailed(false);
+            setSending(true);
+            setError(null);
+            setRestoreRetry((count) => count + 1);
+          } : undefined} />}
           {messages.map((message, index) => message.role === "user" ? (
             <article key={index} className="ml-10 overflow-hidden rounded-control border border-line bg-white">
               <div className="px-4 py-3"><p className="text-caption font-medium text-ink-muted">你的第 {Math.floor(index / 2) + 1} 步</p><div className="mt-2 text-[13px] leading-6 text-ink"><MathText text={message.content} /></div></div>
@@ -719,16 +756,24 @@ export function TutorWorkspace({
           {sending && <div className="ml-10 flex items-center gap-2 py-2 text-body-sm text-ink-muted"><Spinner className="h-3.5 w-3.5" />老师正在整理下一步提示…</div>}
 
           {!ended && !sending && hintLevel === 3 && started && (
-            <div className="ml-10 rounded-control border border-warning-200 bg-warning-50 p-3 text-body-sm text-warning-700"><p>完整解答已经展开。确认理解后，系统会把本次真实卡点写入复盘。</p><div className="mt-2 flex gap-2"><button type="button" onClick={() => void send(FINISH_PHRASE)} className="rounded-control bg-brand-600 px-3 py-1.5 font-medium text-white">我已理解，生成复盘</button><button type="button" onClick={reset} className="rounded-control border border-line-strong bg-white px-3 py-1.5">换一道题</button></div></div>
+            <p className="ml-10 rounded-control border border-warning-200 bg-warning-50 p-3 text-body-sm text-warning-700">用自己的话写下完整解答，再点「提交解答并核对」。通过核对后会生成辅导复盘。</p>
           )}
 
           {ended && summary && <ReviewCard summary={summary} changes={masteryChanges} onReset={reset} />}
 
-          {!ended && Boolean(draftId && threadId) && (
+          {!ended && threadId && (
             <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="ml-0 rounded-overlay border border-line bg-white p-3 shadow-subtle sm:ml-10">
               <div className="mb-2 flex items-center gap-1.5 px-1 text-caption"><span className="font-semibold text-ink-secondary">你的思路</span>{!started && <span className="text-ink-muted">选填</span>}</div>
-              <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); submit(); } }} rows={3} maxLength={4000} disabled={!effectiveProblem.trim() || sending} placeholder={effectiveProblem.trim() ? started ? "写下你的下一步判断、计算或疑问……" : "可以先写下思路或卡点，也可以直接开始解题……" : "请先在上方输入题目"} className="w-full resize-none border-0 bg-transparent px-1 text-[13px] leading-6 text-ink outline-none placeholder:text-ink-muted disabled:cursor-not-allowed" />
-              <div className="mt-2 flex items-center gap-2 border-t border-line pt-2.5"><span className="hidden text-body-sm text-ink-muted sm:block">Ctrl / ⌘ + Enter {started ? "继续" : "开始"}</span><span className="flex-1" /><button type="button" disabled={!effectiveProblem.trim() || sending} onClick={() => void send(HINT_PHRASE)} className="rounded-control border border-brand-100 bg-brand-50 px-3 py-2 text-body-sm font-medium text-brand-700 disabled:opacity-40">需要提示</button><button type="submit" disabled={!effectiveProblem.trim() || (started && !input.trim()) || sending} className="flex items-center gap-1.5 rounded-control bg-brand-600 px-4 py-2 text-body-sm font-medium text-white disabled:opacity-40">{sending && <Spinner className="h-3.5 w-3.5 border-white/40 border-t-white" />}{started ? "继续解题" : "开始解题"}</button></div>
+              <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); submit(); } }} rows={3} maxLength={4000} disabled={!effectiveProblem.trim() || busy} placeholder={effectiveProblem.trim() ? started ? "写下你的下一步判断、计算或疑问……" : "可以先写下思路或卡点，也可以直接开始解题……" : "请先在上方输入题目"} className="w-full resize-none border-0 bg-transparent px-1 text-[13px] leading-6 text-ink outline-none placeholder:text-ink-muted disabled:cursor-not-allowed" />
+              <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
+                <span className="hidden text-body-sm text-ink-muted sm:block">Ctrl / ⌘ + Enter {started ? "继续" : "开始"}</span>
+                <span className="flex-1" />
+                <button type="button" disabled={!effectiveProblem.trim() || busy} onClick={() => void send(HINT_PHRASE)} className="rounded-control border border-brand-100 bg-brand-50 px-3 py-2 text-body-sm font-medium text-brand-700 disabled:opacity-40">需要提示</button>
+                {started && (
+                  <button type="button" disabled={!input.trim() || busy} onClick={() => submit(true)} className="rounded-control border border-brand-200 bg-white px-3 py-2 text-body-sm font-medium text-brand-700 disabled:opacity-40">提交解答并核对</button>
+                )}
+                <button type="submit" disabled={!effectiveProblem.trim() || (started && !input.trim()) || busy} className="flex items-center gap-1.5 rounded-control bg-brand-600 px-4 py-2 text-body-sm font-medium text-white disabled:opacity-40">{sending && <Spinner className="h-3.5 w-3.5 border-white/40 border-t-white" />}{started ? "继续解题" : "开始解题"}</button>
+              </div>
             </form>
           )}
         </main>
@@ -740,8 +785,7 @@ export function TutorWorkspace({
             <span aria-hidden>{hintsExpanded ? "收起" : "展开"}</span>
           </button>
           {hintsExpanded && <div className="mt-3"><HintLadder level={hintLevel} active={started} /></div>}
-          <button type="button" disabled={!effectiveProblem.trim() || sending || ended} onClick={() => void send(HINT_PHRASE)} className="mt-4 w-full rounded-control border border-brand-100 bg-brand-50 px-3 py-2 text-body-sm font-medium text-brand-700 disabled:opacity-40">需要更具体的提示：关键步骤</button>
-          {hintLevel === 3 && !ended && <button type="button" onClick={() => void send(FINISH_PHRASE)} className="mt-2 w-full rounded-control border border-success-200 bg-success-50 px-3 py-2 text-body-sm font-medium text-success-700">我认为已解出，进入理解确认</button>}
+          <button type="button" disabled={!effectiveProblem.trim() || busy || ended} onClick={() => void send(HINT_PHRASE)} className="mt-4 w-full rounded-control border border-brand-100 bg-brand-50 px-3 py-2 text-body-sm font-medium text-brand-700 disabled:opacity-40">需要更具体的提示：关键步骤</button>
           <p className="mt-3 text-caption leading-5 text-ink-muted">提示会根据你的回答逐层加深，尽量帮助你自己找到下一步，而不是直接给出答案。</p>
         </aside>}
       </div>

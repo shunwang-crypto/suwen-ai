@@ -1,0 +1,60 @@
+x-backend: &backend
+  image: suwen-ai-backend:local
+  build:
+    context: .
+    dockerfile: deploy/Dockerfile.backend
+  env_file:
+    - path: runtime.env
+      format: raw
+  environment:
+    LOCAL_STORAGE_DIR: /data/objects
+  volumes:
+    - ./objects:/data/objects
+  network_mode: host
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *backend
+    command: [uvicorn, 'eduagents_api.main:app', --host, '127.0.0.1', --port, '${SUWEN_API_PORT:-18000}']
+    mem_limit: ${SUWEN_API_MEMORY_LIMIT:-1g}
+
+  worker:
+    <<: *backend
+    command: [arq, eduagents_worker.main.WorkerSettings]
+    mem_limit: ${SUWEN_WORKER_MEMORY_LIMIT:-1g}
+
+  web:
+    image: suwen-ai-web:local
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+      args:
+        EDU_API_ORIGIN: http://127.0.0.1:${SUWEN_API_PORT:-18000}
+    command: [npm, run, start, --, --hostname, '127.0.0.1', --port, '${SUWEN_WEB_PORT:-13000}']
+    network_mode: host
+    mem_limit: ${SUWEN_WEB_MEMORY_LIMIT:-768m}
+    restart: unless-stopped
+
+  chat:
+    image: ollama/ollama:0.40.16
+    profiles: [cpu-chat]
+    restart: unless-stopped
+    environment:
+      OLLAMA_HOST: '0.0.0.0:11434'
+      OLLAMA_MAX_LOADED_MODELS: '1'
+      OLLAMA_NUM_PARALLEL: '1'
+    ports:
+      - '127.0.0.1:${SUWEN_CHAT_PORT:-11436}:11434'
+    volumes:
+      - chat_models:/root/.ollama
+    cpus: ${SUWEN_CHAT_CPUS:-3}
+    mem_limit: ${SUWEN_CHAT_MEMORY_LIMIT:-5g}
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  chat_models:

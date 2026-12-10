@@ -156,6 +156,34 @@ async def test_native_question_answer_can_search_read_and_submit_in_one_session(
     assert any(m.role == "tool" and "1+1=2" in m.content for m in model.requests[2].messages)
 
 
+@pytest.mark.parametrize("invalid_submission", [False, True])
+async def test_web_answer_recovers_with_only_retrieved_source_ids(invalid_submission):
+    url = "https://example.com/math"
+
+    async def web(query):
+        return [{"title": "教材", "url": url, "content": "1+1=2"}]
+
+    finished = (
+        ("submit_answer", {"answer": "两个一相加为二。", "source_ids": ["https://example.com/unretrieved"]})
+        if invalid_submission else "两个一相加为二。"
+    )
+    model = ScriptedModel([
+        ("web_search", {"queries": ["加法"]}),
+        finished,
+        json.dumps({"answer": "两个一相加为二。[来源 1]", "source_ids": [url], "insufficient_evidence": False}),
+        "finished",
+    ])
+    settings = Settings(_env_file=None, ollama_chat_model="local-4b", harness_max_model_calls=4)
+    record = await AgentTask("qa", EducationDeps(settings, model, web_search=web)).run(
+        "research-recovery", {"query": "1+1?", "requested_route": "web", "response_mode": "research"}
+    )
+    assert record.status == "completed"
+    assert record.state["source_ids"] == [url]
+    assert record.state["answer"].endswith("[1]")
+    [repair] = [req for req in model.requests if req.feature == "agent_qa" and req.response_schema]
+    assert repair.response_schema["properties"]["source_ids"]["items"]["enum"] == [url]
+
+
 async def test_native_tutor_session_keeps_history_and_advances_hint_only_once_per_turn():
     store = MemoryTaskStore()
     model = ScriptedModel(

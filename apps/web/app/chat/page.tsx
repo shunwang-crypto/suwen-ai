@@ -7,11 +7,13 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {Suspense, useCallback, useEffect, useMemo, useRef, useState, KeyboardEvent} from "react";
 
 import { ChatToolbar } from "@/components/chat/chat-toolbar";
+import { clearTutorTurnLocation } from "@/components/tutor/tutor-session";
 import { TutorWorkspace } from "@/components/tutor/tutor-workspace";
 import { CitationsPanel } from "@/components/chat/citations-panel";
 import { ContextDrawer } from "@/components/chat/context-drawer";
 import { SessionList } from "@/components/chat/session-list";
 import { ApiError, apiJson } from "@/lib/api";
+import { isRetryablePollError, pollDelay } from "@/lib/polling";
 import { ChatMode, ChatMsg } from "@/components/chat/chat-msg";
 import { MessageList } from "@/components/chat/message-list";
 import { Composer } from "@/components/chat/composer";
@@ -30,15 +32,15 @@ import type {
 import { useApiResource } from "@/lib/use-api-resource";
 import { useChatAttachments } from "./use-chat-attachments";
 import { useChatStream } from "./use-chat-stream";
+import { readChatRun, recoverChatHistory } from "./run-recovery";
 import {
   CHAT_HISTORY_COLLAPSED_KEY,
   CHAT_SESSION_STATUS_KEY,
   EMPTY_SESSION_INDICATORS,
-  LAST_CHAT_SESSION_KEY,
   historyToMessages,
+  readRememberedChatSession,
   rememberChatSession,
   sessionIndicatorsCodec,
-  wait,
 } from "./view-helpers";
 
 /**
@@ -98,6 +100,7 @@ function ChatView() {
   const [banner, setBanner] = useState<string | null>(null);
   /** 辅导会话类型（阶段 6）：tutorNewOpen=新建辅导；activeTutorThreadId=打开的辅导线程 */
   const [tutorNewOpen, setTutorNewOpen] = useState(false);
+  const [tutorNewSequence, setTutorNewSequence] = useState(0);
   const [activeTutorThreadId, setActiveTutorThreadId] = useState<string | null>(null);
   const tutorMode = tutorNewOpen || activeTutorThreadId !== null;
   /** ?q= 自动发问只做一次（router.replace 清参数后 effect 会重跑） */
@@ -108,11 +111,12 @@ function ChatView() {
   useEffect(() => {
     if (searchParams.get("tutor") !== "1" || tutorRequestedRef.current) return;
     tutorRequestedRef.current = true;
+    if (tutorMode) return;
     queueMicrotask(() => {
       setActiveTutorThreadId(null);
       setTutorNewOpen(true);
     });
-  }, [searchParams]);
+  }, [searchParams, tutorMode]);
   /** ?new=1 全局新建入口只消费一次。 */
   const newChatRequestedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -226,6 +230,7 @@ function ChatView() {
   }, [input]);
 
   const selectSession = useCallback(async (id: string) => {
+    clearTutorTurnLocation();
     discardPendingAttachments();
     detachCurrentStream();
     viewEpochRef.current += 1;
@@ -254,6 +259,7 @@ function ChatView() {
     setActiveTutorThreadId(null);
     setTutorNewOpen(false);
     const epoch = viewEpochRef.current;
+    const isCurrent = () => viewEpochRef.current === epoch;
     // 蓝点代表“后台回答已完成但尚未查看”；进入会话即视为已读。
     setSessionIndicators((prev) => {
       if (prev[id] !== "completed") return prev;
@@ -263,22 +269,27 @@ function ChatView() {
     });
     setActiveRunId(null);
     setStreaming(false);
+    setMessages([]);
     setSessionsOpen(false);
     setActiveCitation(null);
     setCitationMsgId(null);
     let restoredPlaceholderId: string | null = null;
     try {
-      let [history, run] = await Promise.all([
-        apiJson<MessageOut[]>(`/api/chat/sessions/${id}/messages`),
-        apiJson<ChatRunStatusOut>(`/api/chat/sessions/${id}/run`),
-      ]);
-      if (viewEpochRef.current !== epoch) return;
+      const history = await apiJson<MessageOut[]>(`/api/chat/sessions/${id}/messages`);
+      if (!isCurrent()) return;
       const restoredMessages = historyToMessages(history);
       // 回答方式是会话上下文的一部分；切换或刷新后从最后一条历史消息恢复，
       // 避免深度思考/联网模式在界面上错误回落为“极速”。
       setChatMode(restoredMessages.at(-1)?.chatMode ?? "fast");
+      setMessages(restoredMessages);
+      const run = await readChatRun(id, isCurrent);
+      if (!run || !isCurrent()) return;
       if (run.status !== "running" || !run.run_id) {
-        setMessages(restoredMessages);
+        if (history.at(-1)?.role === "user") {
+          const latest = await apiJson<MessageOut[]>(`/api/chat/sessions/${id}/messages`);
+          if (!isCurrent()) return;
+          setMessages(historyToMessages(latest));
+        }
         setSessionIndicators((prev) => {
           if (!(id in prev)) return prev;
           const next = { ...prev };
@@ -292,7 +303,7 @@ function ChatView() {
       // 让刷新页面或切回会话后仍显示“正在思考”动画；完成后由真实历史替换。
       if (restoredMessages.at(-1)?.role !== "assistant") {
         restoredPlaceholderId = `running-${run.run_id}`;
-        restoredMessages.push({
+        setMessages([...restoredMessages, {
           id: restoredPlaceholderId,
           role: "assistant",
           content: "",
@@ -300,27 +311,14 @@ function ChatView() {
           citations: [],
           streaming: true,
           chatMode: restoredMessages.at(-1)?.chatMode ?? "fast",
-        });
+        }]);
       }
-      setMessages(restoredMessages);
       setSessionIndicators((prev) => ({ ...prev, [id]: "running" }));
       setActiveRunId(run.run_id);
       setStreaming(true);
-      // SSE 已在切换时主动解绑；这里只轻量轮询任务状态，完成后一次性取最终历史。
-      while (viewEpochRef.current === epoch && run.status === "running") {
-        await wait(1200);
-        if (viewEpochRef.current !== epoch) return;
-        run = await apiJson<ChatRunStatusOut>(`/api/chat/sessions/${id}/run`);
-      }
-      if (viewEpochRef.current !== epoch) return;
-      // 显式停止时，后台的 truncated 落库任务可能比状态清理晚几十毫秒。
-      for (let attempt = 0; attempt < 5; attempt += 1) {
-        history = await apiJson<MessageOut[]>(`/api/chat/sessions/${id}/messages`);
-        if (history.at(-1)?.role === "assistant" || attempt === 4) break;
-        await wait(120);
-      }
-      if (viewEpochRef.current !== epoch) return;
-      setMessages(historyToMessages(history));
+      const completed = await recoverChatHistory(id, isCurrent, { runWasRunning: true });
+      if (!completed || !isCurrent()) return;
+      setMessages(historyToMessages(completed));
       setSessionIndicators((prev) => {
         if (!(id in prev)) return prev;
         const next = { ...prev };
@@ -350,8 +348,8 @@ function ChatView() {
   useEffect(() => {
     if (sessionsLoading || restoredSessionRef.current) return;
     restoredSessionRef.current = true;
-    if (searchParams.get("q") || searchParams.get("new") === "1" || searchParams.get("session")) return;
-    const remembered = window.localStorage.getItem(LAST_CHAT_SESSION_KEY);
+    if (searchParams.get("q") || searchParams.get("new") === "1" || searchParams.get("tutor") === "1" || searchParams.get("session")) return;
+    const remembered = readRememberedChatSession();
     if (remembered && sessions.some((session) => session.id === remembered)) {
       const timer = window.setTimeout(() => void selectSession(remembered), 0);
       return () => window.clearTimeout(timer);
@@ -379,53 +377,60 @@ function ChatView() {
     return () => window.clearTimeout(timer);
   }, [searchParams, sessions, sessionsLoading, activeSessionId, selectSession, router]);
 
-  // 页面离开期间没有 SSE 订阅：只轮询本机记住的运行中会话，完成后换成蓝点。
+  // 当前会话使用 SSE 或断流恢复。这里只跟踪切走后的会话。
   useEffect(() => {
     const knownIds = new Set(sessions.map((session) => session.id));
     const runningIds = Object.entries(sessionIndicators)
-      .filter(([id, status]) => status === "running" && knownIds.has(id))
+      .filter(([id, status]) => id !== activeSessionId && status === "running" && knownIds.has(id))
       .map(([id]) => id);
     if (runningIds.length === 0) return;
 
     let disposed = false;
+    let failures = 0;
+    let timer: number | undefined;
+    const controller = new AbortController();
     const refresh = async () => {
-      const results = await Promise.allSettled(
-        runningIds.map(async (id) => ({
-          id,
-          run: await apiJson<ChatRunStatusOut>(
-            `/api/chat/sessions/${id}/run`,
-          ),
-        })),
-      );
-      if (disposed) return;
-      setSessionIndicators((prev) => {
-        let next = prev;
-        for (const result of results) {
-          if (
-            result.status === "fulfilled" &&
-            result.value.run.status === "idle" &&
-            prev[result.value.id] === "running"
-          ) {
-            if (next === prev) next = { ...prev };
-            if (result.value.id === activeSessionId) {
-              delete next[result.value.id];
-            } else {
-              next[result.value.id] = "completed";
+      let delay = 2_500;
+      const completed: string[] = [];
+      const unavailable: string[] = [];
+      if (!document.hidden) {
+        for (const id of runningIds) {
+          try {
+            const run = await apiJson<ChatRunStatusOut>(`/api/chat/sessions/${id}/run`, { signal: controller.signal });
+            if (disposed) return;
+            if (run.status === "idle") completed.push(id);
+          } catch (error) {
+            if (disposed) return;
+            if (isRetryablePollError(error)) {
+              delay = pollDelay(error, ++failures);
+              break;
             }
+            unavailable.push(id);
           }
         }
-        return next;
-      });
+        if (delay === 2_500) failures = 0;
+      }
+      if (disposed) return;
+      if (completed.length || unavailable.length) {
+        setSessionIndicators((prev) => {
+          const next = { ...prev };
+          for (const id of completed) if (next[id] === "running") next[id] = "completed";
+          for (const id of unavailable) if (next[id] === "running") delete next[id];
+          return next;
+        });
+      }
+      timer = window.setTimeout(() => void refresh(), delay);
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 1500);
     return () => {
       disposed = true;
-      window.clearInterval(timer);
+      controller.abort();
+      window.clearTimeout(timer);
     };
   }, [activeSessionId, sessionIndicators, sessions, setSessionIndicators]);
 
   const newSession = useCallback(() => {
+    clearTutorTurnLocation();
     discardPendingAttachments();
     detachCurrentStream();
     viewEpochRef.current += 1;
@@ -571,6 +576,17 @@ function ChatView() {
       (m) => m.role === "assistant" && m.citations.length > 0,
     );
   const panelCitations = citedMsg?.citations ?? [];
+  const showCitations = citationsOpen && panelCitations.length > 0;
+  useEffect(() => {
+    if (!contextTarget && !showCitations) return;
+    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (contextTarget) setContextTarget(null);
+      else setCitationsOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [contextTarget, showCitations]);
   const citationsPanelTitle = panelCitations.every(
     (citation) => citation.source_type === "web",
   )
@@ -634,6 +650,7 @@ function ChatView() {
       onSelect={(id) => void selectSession(id)}
       onNew={newSession}
       onNewTutor={() => {
+        clearTutorTurnLocation();
         discardPendingAttachments();
         detachCurrentStream();
         viewEpochRef.current += 1;
@@ -645,6 +662,7 @@ function ChatView() {
         setActiveCitation(null);
         setCitationMsgId(null);
         setActiveTutorThreadId(null);
+        setTutorNewSequence((sequence) => sequence + 1);
         setTutorNewOpen(true);
       }}
       onCollapse={onCollapse}
@@ -668,10 +686,10 @@ function ChatView() {
           <button
             type="button"
             aria-label="关闭会话列表"
-            className="absolute inset-0 bg-ink/40"
+            className="absolute inset-0 bg-ink/40 motion-safe:animate-overlay-fade-in"
             onClick={() => setSessionsOpen(false)}
           />
-          <div className="absolute inset-y-0 left-0 w-72 bg-white shadow-xl">
+          <div className="absolute inset-y-0 left-0 w-72 bg-white shadow-xl [--drawer-from-x:-18px] motion-safe:animate-drawer-in">
             {renderSessionList(() => setSessionsOpen(false))}
           </div>
         </div>
@@ -706,8 +724,9 @@ function ChatView() {
         {tutorMode ? (
           <div className="min-h-0 flex-1 overflow-y-auto">
             <TutorWorkspace
-              key={activeTutorThreadId ?? "tutor-new"}
+              key={activeTutorThreadId ?? `tutor-new-${tutorNewSequence}`}
               initialThreadId={activeTutorThreadId}
+              startFresh={tutorNewSequence > 0 && !activeTutorThreadId}
               onSessionsChanged={loadSessions}
             />
           </div>
@@ -762,8 +781,8 @@ function ChatView() {
       </section>
 
       {/* 右：引用面板（桌面）—— 用户点击引用后才打开 */}
-      {citationsOpen && panelCitations.length > 0 && (
-      <aside className="hidden w-[318px] shrink-0 flex-col border-l border-line bg-white xl:flex">
+      {showCitations && (
+      <aside className="hidden w-[318px] shrink-0 flex-col border-l border-line bg-white [--drawer-from-x:12px] motion-safe:animate-drawer-in xl:flex">
         <div className="flex h-14 shrink-0 items-center justify-between border-b border-line px-4">
           <h2 className="text-base font-medium text-ink">
             {citationsPanelTitle}
@@ -789,22 +808,22 @@ function ChatView() {
       )}
 
       {/* 右：引用面板（移动端抽屉） */}
-      {citationsOpen && panelCitations.length > 0 && (
+      {showCitations && (
         <div className="fixed inset-0 z-40 xl:hidden">
           <button
             type="button"
             aria-label="关闭引用面板"
-            className="absolute inset-0 bg-ink/40"
+            className="absolute inset-0 bg-ink/40 motion-safe:animate-overlay-fade-in"
             onClick={() => setCitationsOpen(false)}
           />
-          <div className="absolute inset-y-0 right-0 flex w-80 max-w-[85vw] flex-col bg-white shadow-xl">
+          <div className="absolute inset-y-0 right-0 flex w-80 max-w-[85vw] flex-col bg-white shadow-xl [--drawer-from-x:18px] motion-safe:animate-drawer-in">
             <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-4">
               <h2 className="text-sm font-semibold text-ink">{citationsPanelTitle}</h2>
               <button
                 type="button"
                 onClick={() => setCitationsOpen(false)}
                 className="text-ink-muted hover:text-ink-secondary"
-                aria-label="关闭"
+                aria-label="收起引用面板"
               >
                 ✕
               </button>

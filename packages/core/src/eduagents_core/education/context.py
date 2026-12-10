@@ -26,6 +26,7 @@ class EducationDeps:
     prompt_bundle: PromptBundle | None = None
     # Host service: snapshot(state), search(state, query, kc_names, limit).
     memory: Any = None
+    section_sources: Callable[..., Any] | None = None
 
 
 class QaState(TypedDict, total=False):

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 本地开发基础设施 (Conda 版 PostgreSQL、Redis 与 Qdrant)
+# 开发用 PostgreSQL、Redis 和可选的旧 Qdrant 服务
 # 幂等: 重复执行只会确保服务在运行
 set -euo pipefail
 
@@ -25,7 +25,8 @@ fi
 
 # ---------- Qdrant (musl 静态二进制服务端, 解除本地模式单进程限制 D11) ----------
 QDRANT_BIN="$DATA_ROOT/qdrant-server/qdrant"
-if [ -x "$QDRANT_BIN" ]; then
+vector_backend="$("$ENV_BIN/python" -c 'from eduagents_core.config import get_settings; print(get_settings().vector_store_backend)' 2>/dev/null || printf 'qdrant')"
+if [ -x "$QDRANT_BIN" ] && [ "$vector_backend" = "qdrant" ]; then
   if ! curl -s --max-time 2 http://127.0.0.1:6333/healthz >/dev/null 2>&1; then
     echo "[dev-infra] starting qdrant server ..."
     mkdir -p "$DATA_ROOT/qdrant-server/storage"

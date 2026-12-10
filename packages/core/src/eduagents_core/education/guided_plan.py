@@ -8,6 +8,8 @@ import math
 from ..gateway.base import GatewayError
 from ..kc.types import normalize_kc_name
 from .plan import (
+    _MAX_TASK_INSTRUCTION,
+    _MAX_TASK_OBJECTIVE,
     _MAX_TASKS_PER_DAY,
     PlanTools,
     _coerce_plan,
@@ -31,12 +33,15 @@ _LABEL = {
 }
 
 
-def _activity(phase, key, topics, instruction, criteria, dependencies, *, resource=None):
-    label = _LABEL[phase]
+def _activity(
+    phase, key, topics, instruction, criteria, dependencies, *, resource=None, exercise=None
+):
+    title = f"{_LABEL[phase]}：{'、'.join(topics)}"
+    follow_up = "完成后用验收标准检查并记录结果。"
     return {
-        "title": f"{label}：{'、'.join(topics)}",
-        "objective": instruction,
-        "instructions": [instruction, "完成后用验收标准检查并记录结果。"],
+        "title": title,
+        "objective": instruction if len(instruction) <= _MAX_TASK_OBJECTIVE else title,
+        "instructions": [instruction, exercise, follow_up] if exercise else [instruction, follow_up],
         "completion_criteria": criteria,
         "minutes": 1,
         "kc_names": topics,
@@ -74,15 +79,16 @@ def compile_activities(units, assessment, state, *, review=None):
         dependencies = [previous_learning] if previous_learning else []
         if normalize_kc_name(topic) not in observed:
             baseline = f"baseline-{number}"
+            baseline_prompt = unit.get("baseline")
             steps.append(
                 _activity(
                     "baseline",
                     baseline,
                     [topic],
-                    unit.get("baseline")
-                    or f"先尝试这项练习的起始步骤，列出已知条件和拟用方法：{unit['practice']}",
+                    baseline_prompt or "先尝试下面练习的起始步骤，列出已知条件和拟用方法。",
                     "留下独立作答或初步方法，标出需要学习的步骤。",
                     [],
+                    exercise=None if baseline_prompt else unit["practice"],
                 )
             )
             dependencies.append(baseline)
@@ -125,9 +131,10 @@ def compile_activities(units, assessment, state, *, review=None):
                 "review",
                 f"review-{offset + 1}",
                 previous["kc_names"],
-                f"找一个新例子重做这项练习，比较两次方法：{previous['objective']}",
+                "参考下面的原练习，找一个新例子重新做，并比较两次方法。",
                 f"独立完成新例子，并按原来的标准核对：{previous['completion_criteria']}",
                 [previous["step_key"]],
+                exercise=previous["instructions"][0],
             )
         )
     if assessment:
@@ -203,6 +210,7 @@ def _edited_plan(value):
 
 class GuidedPlanTools(PlanTools):
     max_tokens = 4500
+    repair_max_tokens = max_tokens
 
     def __init__(self, deps, record, emit):
         EducationTools.__init__(self, deps, record, emit)
@@ -225,7 +233,8 @@ class GuidedPlanTools(PlanTools):
                 "learn": {**_ACTIVITY, "description": "具体要学会的方法和如何学。"},
                 "practice": {
                     **_ACTIVITY,
-                    "description": "学完后独立完成的练习。围绕用户要做成的事，写出条件。",
+                    "maxLength": _MAX_TASK_INSTRUCTION,
+                    "description": "学完后独立完成的练习，写出完成它所需的条件和短例子。",
                 },
                 "check": {**_ACTIVITY, "description": "独立练习完成后可观察、可判断的验收标准。"},
                 "resource_ref": {
@@ -266,6 +275,14 @@ class GuidedPlanTools(PlanTools):
             log.warning("Initial plan retrieval failed", exc_info=True)
             self.trace(node="gather_resources", event="retrieval_unavailable")
 
+    def should_repair_tool_call(self):
+        # Supply course retrieval results to the local model's structured draft.
+        return (
+            self.state.get("plan_mode") == "course_bound"
+            and bool(self.state.get("kb_searched"))
+            and self.record.status == "running"
+        )
+
     async def search_kb(self, args):
         result = await super().search_kb(args)
         known = {item.get("chunk_id") for item in result["resources"]}
@@ -299,6 +316,8 @@ class GuidedPlanTools(PlanTools):
             + "\n你负责给定目标的教学内容。根据 learning context 和资料，每个相关知识点只提交一次。"
             "直接调用 submit_learning_activities。每个单元填 topic、learn、practice、check。用户需要综合成果时加 assessment。"
             "写具体可执行的练习和验收。请为实际支持该教学活动的资料填写 resource_ref，有材料缺口时在活动里说明。"
+            f"practice 最多 {_MAX_TASK_INSTRUCTION} 字符。需要对比时可写短伪代码；"
+            f"learn、check、baseline、review、assessment 各最多 {_ACTIVITY['maxLength']} 字符。"
             "安排日期、分钟数、阶段、步骤键和依赖由服务端负责。"
         )
 

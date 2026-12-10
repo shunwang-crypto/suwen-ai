@@ -84,7 +84,10 @@ class ContentModerationMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next):
-        fields = _MODERATED_FIELDS.get(request.url.path.rstrip("/"))
+        path = request.url.path.rstrip("/")
+        fields = _MODERATED_FIELDS.get(path)
+        if path.startswith("/api/tutor/turns/"):
+            fields = _MODERATED_FIELDS["/api/tutor"]
         if request.method != "POST" or fields is None or not request.headers.get("authorization"):
             return await call_next(request)
         # starlette 的 BaseHTTPMiddleware 用 _CachedRequest 缓存 body, 这里读取

@@ -41,7 +41,10 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 `{code, message, request_id}`。本地未配置 SMTP 时使用开发发送器；联调真实邮件时，凭据只写
 未提交的 `.env`。
 
-### 对话（用户，120次/分限流）
+### 对话
+
+登录用户的普通接口默认每分钟补充 240 个 Redis 令牌。聊天运行状态、工作流活动和资料处理进度共用独立的状态桶，默认每分钟补充 120 个令牌。桶满时可使用一整分钟的额度处理短时并发，用尽后返回 `429` 与 `Retry-After`。分别通过 `API_RATE_LIMIT_PER_MINUTE` 和 `STATUS_POLL_RATE_LIMIT_PER_MINUTE` 配置。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | /api/chat | {message, session_id?, mode, kb_ids?, attachment_ids?} → SSE 流（见下）；无 session_id 自动建会话。旧 `kb_id` 仅兼容一版且在 OpenAPI 标为 deprecated |
@@ -56,7 +59,7 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | /api/health/live | 进程存活探针 `{status: "ok"}`；不探依赖，失败处理由重启/编排器负责 |
-| GET | /api/health/ready | 就绪探针 `{status,gateway_mode,checks:{postgres,redis,qdrant,worker[,harness,vector_audit]},vector_audit}`；PG/Redis/Qdrant 失败返回 503，worker/审计异常可为 degraded |
+| GET | /api/health/ready | 就绪探针返回 `status`、`gateway_mode`、`checks`、`vector_audit`。向量检查项为 `milvus` 或 `qdrant`，PG、Redis 或向量库不可用时返回 503 |
 | GET | /api/health | 旧兼容路径，OpenAPI 标为 deprecated 并返回 `Deprecation: true` 与 successor `Link`；只检查 PG/Redis。仓库调用已切换，外部 monitor 仍需观察期确认后再移除兼容 |
 | GET | /api/docs | OpenAPI 文档 |
 
@@ -77,7 +80,7 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 |---|---|---|
 | GET | /api/admin/users?query=...&limit=... | 仅管理员；邮箱精确优先并支持安全前缀查询；query 至少 3 个字符；仅返回用户身份、角色、状态、注册时间和字符串额度余额 |
 | POST | /api/admin/users/{user_id}/wallet-adjust | 仅管理员；`{delta, note, reference}`；delta 必须是字符串、非零、-1000 至 1000 且最多 4 位小数；同一用户同一 reference 重试返回原结果，若参数不同返回 `409 WALLET_ADJUST_REFERENCE_CONFLICT` |
-| GET | /api/admin/vector-reconcile?kb_id=...&include_all=... | 仅管理员；PG child chunk 与 Qdrant point 的 `(tenant_id,kb_id,point_id)` 精确元数据对账，只读、不读取向量/正文、不修改两侧；检索栈不可用时 `503 retrieval_stack_unavailable` |
+| GET | /api/admin/vector-reconcile?kb_id=...&include_all=... | 仅管理员。比较 PG child chunk 与当前向量库的 `(tenant_id,kb_id,point_id)`。只读元数据。检索栈不可用时 `503 retrieval_stack_unavailable` |
 
 调额使用 Decimal，并在同一个数据库事务内锁定钱包账户、写入 `admin_adjust` 流水和更新余额。
 `(user_id, ref)` 的条件唯一索引由 0015 migration 提供，保证并发请求最多一次真正入账。
@@ -87,8 +90,8 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 
 `/api/admin/vector-reconcile` 返回
 `{status, kb_total, kb_drifted, kb_orphaned, missing_vectors, orphan_points, items, orphans, errors, missing_points, extra_points, wrong_tenant_points, wrong_tenant_details, malformed_points, document_inconsistencies}`。
-`status` 为 `ok` / `drift` / `error`。`missing_vectors` 是 PG 标 `done` 但 Qdrant 查不到的块数——
-该库检索已静默失效，需重新摄取；`orphan_points` 是 Qdrant 有而 PG 无的点数，属删除不完整。
+`status` 为 `ok` / `drift` / `error`。`missing_vectors` 统计 PG 标记为 `done` 但索引缺失的子块，
+`orphan_points` 统计没有对应 PG 记录的向量点。响应保留字段名 `qdrant_points` 兼容现有客户端，其值为当前向量库点数。
 精确字段还区分 `extra_points`、`wrong_tenant_points`、`malformed_points` 和文档一致性问题；
 扫描只取 point ID 与 tenant/kb/doc 标识，不读向量或正文。默认只返回有问题的库，
 `include_all=true` 才带上一致的。单库查询（带 `kb_id`）仍从全局元数据扫描中过滤目标 KB，
@@ -266,6 +269,8 @@ Chunk/向量。重试先清理本文档旧向量与 Chunk，并在落库和向�
 | POST | /api/plans/{id}/adjustments/{adjustment_id}/confirm | 在计划行锁内确认，返回 `status=applied` 和进度。相同建议重复确认只应用一次。计划版本、日期、学情或材料已变得不适用时返回 `409 PLAN_ADJUSTMENT_STALE`。 |
 | GET | /api/plans/{id}/adjustments | 按时间倒序列出 `reason`、`trigger`、`inserted` 和当前状态 `proposed\|applied\|stale`。 |
 | POST | /api/tutor | {problem, message, thread_local_id?, plan_id?, task_id?} 苏格拉底辅导单轮；同 thread 多轮推进 hint_level，只有 `summarize` 完成后回写归因任务 |
+| POST | /api/tutor/turns/{turn_id} | 浏览器异步提交。请求体须包含 `thread_local_id`。客户端先生成 UUID，断线重试沿用同一个 UUID 和请求体。服务端受理后返回 202，复用 ID 提交不同内容返回 409 |
+| GET | /api/tutor/turns/{turn_id} | 读取本人提交的 `pending`、`completed` 或 `failed`。完成时返回本轮结果，历史对话通过原辅导会话接口读取 |
 | GET | /api/tutor/entrypoints | 返回今日未完成计划任务的安全 `plan_id/task_id`，以及本人已核验可用错题的安全 `error_id` 列表；无上下文时返回稳定空状态，不返回题干、答案或完整任务文本 |
 
 计划详情和任务 `toggle/complete` 响应共享单调递增的 `version`。任务状态、完成证据、

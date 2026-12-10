@@ -272,6 +272,45 @@ async def test_resource_kb_switch_rebuilds_question_kc_ids_and_clears_on_unlink(
     assert forbidden.json()["code"] == "NOT_FOUND"
 
 
+async def test_course_question_counts_exclude_rejected_questions(client):
+    headers = await _register(client, "resource-kb-counts")
+    kb = await client.post("/api/kb", headers=headers, json={"name": "题目核验统计"})
+    assert kb.status_code == 201, kb.text
+    kb_id = kb.json()["id"]
+    resource = await client.post(
+        "/api/resources",
+        headers=headers,
+        json={"title": "核验练习", "resource_type": "worksheet", "linked_kb_id": kb_id},
+    )
+    assert resource.status_code == 201, resource.text
+    questions = []
+    for number in (1, 2, 3):
+        result = await client.post(
+            f"/api/resources/{resource.json()['id']}/questions/manual",
+            headers=headers,
+            json={"type": "short", "stem": f"{number} 加 1 等于多少？", "answer": str(number + 1)},
+        )
+        assert result.status_code == 201, result.text
+        questions.append(result.json()["id"])
+
+    verified = await client.post(
+        f"/api/resource-questions/{questions[0]}/verify", headers=headers, json={}
+    )
+    assert verified.status_code == 200, verified.text
+    rejected = await client.patch(
+        f"/api/resource-questions/{questions[1]}",
+        headers=headers,
+        json={"verification_status": "rejected"},
+    )
+    assert rejected.status_code == 200, rejected.text
+
+    listed = await client.get("/api/kb", headers=headers)
+    assert listed.status_code == 200, listed.text
+    summary = next(kb["summary"] for kb in listed.json() if kb["id"] == kb_id)
+    assert summary["verified_questions"] == 1
+    assert summary["pending_questions"] == 1
+
+
 async def test_resource_kb_switch_is_locked_after_error_or_assessment_evidence(client):
     headers = await _register(client, "resource-kb-evidence")
     first_kb = await client.post("/api/kb", headers=headers, json={"name": "锁定库 A", "subject": "数学"})
@@ -645,6 +684,10 @@ async def test_resource_source_is_owner_only_and_safe_filename(client):
     resource_body = response.json()
     resource_id = resource_body["id"]
     assert (await client.get(f"/api/resources/{resource_id}/source", headers=other)).status_code == 404
+    assert (await client.get(f"/api/resources/{resource_id}/status", headers=other)).status_code == 404
+    progress = await client.get(f"/api/resources/{resource_id}/status", headers=owner)
+    assert progress.status_code == 200
+    assert progress.json()["status"] == resource_body["status"]
     response = await client.get(f"/api/resources/{resource_id}/source", headers=owner)
     assert response.status_code == 200
     assert response.content == b"source bytes"

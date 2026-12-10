@@ -26,13 +26,13 @@ import sys
 
 from eduagents_api.vector_reconcile import reconcile_vectors
 from eduagents_core.config import get_settings
-from eduagents_core.vectorstore.qdrant_store import QdrantStore
+from eduagents_core.vectorstore import create_vector_store
 
 _PLACEHOLDER_TENANT = "00000000-0000-0000-0000-000000000000"
 
 
 async def _run(args: argparse.Namespace) -> int:
-    store = QdrantStore(get_settings())
+    store = create_vector_store(get_settings())
     try:
         report = await reconcile_vectors(store, args.admin_tenant or _PLACEHOLDER_TENANT)
         if report.errors:

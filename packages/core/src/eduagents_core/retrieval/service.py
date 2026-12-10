@@ -3,6 +3,7 @@ from __future__ import annotations
 from eduagents_core.config import Settings
 from eduagents_core.embedding.base import EmbeddingProvider, Reranker, SparseEncoder
 from eduagents_core.retrieval.base import RetrievalResult, RetrievedChunk, rrf_fuse
+from eduagents_core.retrieval.evidence import select_evidence
 from eduagents_core.vectorstore.base import SearchHit, VectorStore
 
 
@@ -144,6 +145,25 @@ class RetrievalService:
                 for c in top
             )
         else:
+            # On channel disagreement, reserve two results for passages with a verified supporting
+            # quotation. The original hybrid leader remains visible, including when evidence is thin.
+            if (s.retrieval_local_evidence and s.ollama_chat_model and final_k >= 2
+                    and len(chunks) > 2 and dense_hits and sparse_hits):
+                dense, sparse = dense_hits[0], sparse_hits[0]
+                same_section = (dense.payload.get("heading_path")
+                                and dense.payload.get("doc_id") == sparse.payload.get("doc_id")
+                                and dense.payload["heading_path"] == sparse.payload.get("heading_path"))
+                if dense.id != sparse.id and not same_section:
+                    selected = await select_evidence(s, query, chunks)
+                    if selected:
+                        for i, quote in selected:
+                            chunks[i].payload = {**chunks[i].payload, "matched_quote": quote}
+                        promoted = [i for i, _ in selected if i != 0][:min(2, final_k - 1)]
+                        chunks = [chunks[0], *(chunks[i] for i in promoted),
+                                  *(c for i, c in enumerate(chunks) if i and i not in promoted)]
+                        used_rerank = True
+                        if stages is not None:
+                            stages["reranked"] = [{"chunk_id": c.chunk_id, "score": c.score} for c in chunks[:final_k]]
             top = chunks[:final_k]
             # rerank 关闭时无可信度依据, 恒 False
 

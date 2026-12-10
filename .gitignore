@@ -1,5 +1,7 @@
 # secrets
 .env
+/runtime.env
+/objects/
 *.rehearsal
 
 # python

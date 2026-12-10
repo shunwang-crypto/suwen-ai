@@ -11,7 +11,7 @@
 
 ## 快速开始
 
-环境要求为 Linux 或 WSL、Python 3.12、Node.js 22、GNU Make，以及 PostgreSQL、Redis 和 Qdrant。已有依赖服务时，在 `.env` 中配置连接地址。也可以使用[容器启动依赖服务](docs/development.md#依赖服务)。
+环境要求为 Linux 或 WSL、Python 3.12、Node.js 22、GNU Make，以及 PostgreSQL、Redis 和 Milvus。已有依赖服务时，在 `.env` 中配置连接地址。也可以使用[容器启动依赖服务](docs/development.md#依赖服务)，或按[Linux 服务器部署](docs/development.md#linux-服务器部署)运行完整应用。
 
 ~~~bash
 git clone https://github.com/shunwang-crypto/suwen-ai.git
@@ -58,7 +58,7 @@ npm --prefix apps/web run dev
 
 ## 架构
 
-Next.js 提供 Web 界面，FastAPI 负责 API 和权限，ARQ Worker 处理资料摄取等后台任务。PostgreSQL 保存业务数据与 Harness 检查点，Redis 提供队列、限流和缓存，Qdrant 存储向量索引。Harness 通过领域工具访问资料和学习状态，模型调用由统一网关处理。
+Next.js 提供 Web 界面，FastAPI 负责 API 和权限，ARQ Worker 处理资料摄取等后台任务。PostgreSQL 保存业务数据与 Harness 检查点，Redis 提供队列、限流和缓存，Milvus 保存稠密向量和关键词稀疏向量。Harness 通过领域工具访问资料和学习状态，模型调用由统一网关处理。已有 Qdrant 索引可按[迁移步骤](docs/development.md#迁移已有-qdrant-索引)切换。
 
 | 路径 | 职责 |
 | --- | --- |

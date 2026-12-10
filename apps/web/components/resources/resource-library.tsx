@@ -12,6 +12,7 @@ import { ResourceExtractionSteps } from "@/components/resources/resource-extract
 import { SourcePreview } from "@/components/resources/source-preview";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ApiError, apiJson } from "@/lib/api";
+import { isRetryablePollError, pollDelay } from "@/lib/polling";
 import { createRequestEpoch } from "@/lib/request-epoch";
 import type {
   LearningResourceOut,
@@ -175,10 +176,16 @@ function ResourceCard({
   );
 }
 
-export function ResourceLibrary({ scopeKbId = null }: { scopeKbId?: string | null }) {
+export function ResourceLibrary({
+  scopeKbId = null,
+  onResourcesChanged,
+}: {
+  scopeKbId?: string | null;
+  onResourcesChanged?: () => void;
+}) {
   return (
     <Suspense fallback={<div className="mx-auto w-full max-w-[1180px] px-5 py-6 sm:px-8 lg:px-12"><div className="rounded-overlay border border-line bg-white p-5"><SkeletonList rows={5} /></div></div>}>
-      <ResourcesPageContent scopeKbId={scopeKbId} />
+      <ResourcesPageContent scopeKbId={scopeKbId} onResourcesChanged={onResourcesChanged} />
     </Suspense>
   );
 }
@@ -224,7 +231,10 @@ function TutorManagedResourceView({
   );
 }
 
-function ResourcesPageContent({ scopeKbId }: { scopeKbId: string | null }) {
+function ResourcesPageContent({ scopeKbId, onResourcesChanged }: {
+  scopeKbId: string | null;
+  onResourcesChanged?: () => void;
+}) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [resources, setResources] = useState<LearningResourceOut[] | null>(null);
@@ -324,6 +334,7 @@ function ResourcesPageContent({ scopeKbId }: { scopeKbId: string | null }) {
       setQuestions(resourceQuestions);
       setSelectedDetailsLoaded(true);
       setResources((previous) => previous?.map((item) => item.id === resource.id ? resource : item) ?? previous);
+      return resource;
     } catch (reason) {
       if (
         !detailRequestsRef.current.isCurrent(request) ||
@@ -370,16 +381,52 @@ function ResourcesPageContent({ scopeKbId }: { scopeKbId: string | null }) {
 
   const reloadSelected = useCallback(async () => {
     if (!selectedResource) return;
+    onResourcesChanged?.();
     await loadResource(selectedResource.id);
-  }, [loadResource, selectedResource]);
+  }, [loadResource, onResourcesChanged, selectedResource]);
 
+  const selectedId = selectedResource?.id;
+  const extracting = selectedResource != null && ["uploaded", "extracting"].includes(selectedResource.status);
   useEffect(() => {
-    if (!selectedResource || !["uploaded", "extracting"].includes(selectedResource.status)) return;
-    const timer = window.setInterval(() => {
-      void loadResource(selectedResource.id);
-    }, 2500);
-    return () => window.clearInterval(timer);
-  }, [loadResource, selectedResource]);
+    if (!selectedId || !extracting) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let failures = 0;
+    let timer: number;
+    const poll = async () => {
+      let delay = 2_500;
+      if (!document.hidden) {
+        try {
+          const progress = await apiJson<{ status: LearningResourceOut["status"]; extraction_stage: string | null }>(
+            `/api/resources/${selectedId}/status`, { signal },
+          );
+          if (signal.aborted) return;
+          failures = 0;
+          if (!["uploaded", "extracting"].includes(progress.status)) {
+            const updated = await loadResource(selectedId);
+            if (!signal.aborted && updated) onResourcesChanged?.();
+            return;
+          }
+          setSelectedResource((current) => {
+            if (current?.id !== selectedId || (current.status === progress.status &&
+              current.metadata.extraction_stage === progress.extraction_stage)) return current;
+            return { ...current, status: progress.status,
+              metadata: { ...current.metadata, extraction_stage: progress.extraction_stage } };
+          });
+        } catch (reason) {
+          if (signal.aborted) return;
+          if (!isRetryablePollError(reason)) {
+            setBanner(friendlyError(reason, "识别状态读取失败"));
+            return;
+          }
+          delay = pollDelay(reason, ++failures);
+        }
+      }
+      if (!signal.aborted) timer = window.setTimeout(() => void poll(), delay);
+    };
+    timer = window.setTimeout(() => void poll(), 2_500);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [extracting, loadResource, onResourcesChanged, selectedId]);
 
   const runExtract = async (resource: LearningResourceOut) => {
     setBusyId(resource.id);
@@ -436,6 +483,7 @@ function ResourcesPageContent({ scopeKbId }: { scopeKbId: string | null }) {
         setQuestions([]);
       }
       setDeleteTarget(null);
+      if (isQuestionResource(resource)) onResourcesChanged?.();
     } catch (reason) {
       setBanner(friendlyError(reason, "删除失败"));
     } finally {

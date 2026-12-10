@@ -14,6 +14,8 @@ import pytest
 from eduagents_core.config import get_settings
 from sqlalchemy.engine import make_url
 
+from .conftest import _redact_connection_text
+
 pytestmark = pytest.mark.skipif(
     os.environ.get("MIGRATION_TESTS") != "1",
     reason="set MIGRATION_TESTS=1 to run isolated PostgreSQL migration checks",
@@ -55,7 +57,16 @@ async def _drop_database(name: str) -> None:
 
 def _database_url(name: str) -> str:
     url = make_url(get_settings().migration_database_url or get_settings().database_url)
-    return str(url.set(database=name))
+    return url.set(database=name).render_as_string(hide_password=False)
+
+
+async def _connect_as_app(database_url: str) -> asyncpg.Connection:
+    target = make_url(database_url)
+    app = make_url(get_settings().database_url)
+    return await asyncpg.connect(
+        user=app.username, password=app.password,
+        host=target.host, port=target.port or 5432, database=target.database,
+    )
 
 
 def _alembic(database_url: str, *args: str) -> None:
@@ -71,7 +82,7 @@ def _alembic(database_url: str, *args: str) -> None:
     if result.returncode:
         pytest.fail(
             f"alembic {' '.join(args)} failed ({result.returncode}):\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            + _redact_connection_text(f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
         )
 
 

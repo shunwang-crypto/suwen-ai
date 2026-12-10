@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 from eduagents_core.logging import get_logger
 from fastapi import APIRouter, Request, Response
@@ -71,6 +73,19 @@ async def _check_qdrant(request: Request) -> str:
         return f"error: {type(exc).__name__}"
 
 
+async def _check_vector_store(request: Request) -> str:
+    settings = request.app.state.settings
+    if settings.vector_store_backend == "qdrant":
+        return await _check_qdrant(request)
+    try:
+        from eduagents_core.vectorstore.milvus_store import MilvusStore
+
+        await asyncio.wait_for(MilvusStore(settings).probe(_PROBE_TIMEOUT), _PROBE_TIMEOUT)
+        return "ok"
+    except Exception as exc:  # noqa: BLE001
+        return f"error: {type(exc).__name__}"
+
+
 async def _check_worker(request: Request) -> str:
     """arq worker 心跳: Redis 里的 health key 存在即视为活着。"""
     try:
@@ -92,20 +107,19 @@ async def live():
 
 @router.get("/api/health/ready")
 async def ready(request: Request):
-    """Readiness: 硬依赖 (PG/Redis/Qdrant) 任一 fail → 503; worker 缺席只降级。"""
+    """Readiness: 硬依赖 (PG/Redis/向量库) 任一 fail → 503; worker 缺席只降级。"""
+    backend = request.app.state.settings.vector_store_backend
     checks = {
         "postgres": await _check_postgres(),
         "redis": await _check_redis(request),
-        "qdrant": await _check_qdrant(request),
+        backend: await _check_vector_store(request),
         "worker": await _check_worker(request),
     }
     if request.app.state.settings.app_env == "prod":
         checks["harness"] = _check_harness(request)
-    hard_keys = ("postgres", "redis", "qdrant", "harness") if "harness" in checks else (
-        "postgres",
-        "redis",
-        "qdrant",
-    )
+    hard_keys = ("postgres", "redis", backend)
+    if "harness" in checks:
+        hard_keys += ("harness",)
     hard_ok = all(checks[k] == "ok" for k in hard_keys)
     vector_audit = await load_audit_summary(request.app.state.redis)
     checks["vector_audit"] = vector_audit["status"]

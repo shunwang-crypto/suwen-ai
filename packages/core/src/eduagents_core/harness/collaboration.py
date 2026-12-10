@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import re
 import time
 import uuid
@@ -147,6 +148,14 @@ class AgentCollaboration:
             task for task in upstream
             if task["status"] == "completed" and isinstance(task.get("artifact"), dict)
         ]
+        if role == "planner" and len(completed) > 1:
+            references = [task["id"] for task in completed]
+            raise GatewayError(
+                "AGENT_INPUT_REQUIRED",
+                "一个 planner 可以使用多份研究成果。选择需要的成果，再调用 delegate_agents，"
+                "将 input_task_ids 放在 planner 的任务对象内。采用全部已完成研究时可填写 "
+                + json.dumps({"input_task_ids": references}),
+            )
         if (
             len(completed) != 1
             or any(task["status"] in {"queued", "running"} for task in upstream)

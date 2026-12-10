@@ -12,6 +12,7 @@ from ..gateway.base import (
 from ..logging import get_logger
 from ..moderation import get_moderator, minor_system_guard
 from ..retrieval.sanitize import sanitize_retrieved_text
+from .answer_citations import citation_markers, replace_citations, review_citations
 from .context import QaState
 from .prompts import load_review_prompt
 from .toolkit import STRINGS, TEXT, EducationTools, schema
@@ -19,6 +20,8 @@ from .toolkit import STRINGS, TEXT, EducationTools, schema
 log = get_logger("qa_tools")
 
 _MAX_WEB_RESULTS = 14
+_CITATION_MARKER = re.compile(r"\[\s*来源\s*(\d+)\s*\]")
+_TECHNICAL_IDENTIFIER = re.compile(r"`([A-Za-z_]\w*(?:[.-][A-Za-z_]\w*)+)(?:\([^\n`]*\))?`")
 
 # 触发 web 补充倾向的时效性/搜索意图关键词 (规则路由, 命中即不调 LLM)
 
@@ -135,22 +138,92 @@ class QuestionAnswerTools(EducationTools):
             ),
             self.submit,
         )
+        if (deps.settings.retrieval_local_evidence and deps.settings.ollama_chat_model
+                and self.state.get("requested_route") != "web" and self.state.get("response_mode", "fast") == "fast"):
+            self.add(schema("submit_quoted_answer", "挑选足以直接回答原问题的最少教材原句。"
+                            "只选真正说明所问原因、定义或方法的原句。均不足以作答时返回空列表，继续阅读其余来源。",
+                            {"source_ids": STRINGS}, ("source_ids",)), self.submit_quoted)
         self._submissions = 0
 
+    def should_repair_tool_call(self):
+        has_quote = any(item.get("matched_quote") for item in self.state.get("evidences") or [])
+        needs_search = ("submit_quoted_answer" in self.handlers and "search_knowledge_base" in self.handlers
+                        and not self.state.get("kb_searched"))
+        return self.record.status == "running" and bool(
+            self._submissions or self.state.get("qa_section_loaded") or has_quote or needs_search
+        )
+
+    async def search_kb(self, args):
+        question = self.state.get("query", "")
+        if question and self.deps.settings.retrieval_local_evidence and not self.state.get("kb_searched"):
+            # Answer the original question first. A follow-up tool call can broaden it with rewrites.
+            args = {"queries": [question]}
+        result = await super().search_kb(args)
+        load_section = self.deps.section_sources
+        if load_section is None or self.state.get("qa_section_loaded"):
+            return result
+        ranked = self.state.get("evidences") or []
+        for anchor in ranked:
+            parts = anchor["heading_path"].split(" > ")
+            for index, name in enumerate(parts):
+                if len(name) < 2 or not any(
+                    mention in question for mention in (f"{name}一节", f"{name}小节", f"「{name}」", f"“{name}”")
+                ):
+                    continue
+                rows = await load_section(self.state, anchor, " > ".join(parts[: index + 1]))
+                if not rows:
+                    continue
+                for item in rows:
+                    item["text"], hits = sanitize_retrieved_text(item["text"][:12000])
+                    item["heading_path"], _ = sanitize_retrieved_text(item["heading_path"])
+                    item["sanitized"] = bool(hits)
+                self.state["evidences"] = list({
+                    item["chunk_id"]: item for item in [*rows, *ranked]
+                }.values())[:24]
+                self.state["qa_section_loaded"] = True
+                self.trace(type="retrieval", stage="section_context", returned=len(rows))
+                return {"sources": [
+                    {"id": item["chunk_id"], "title": item["heading_path"], "text": item["text"][:700]}
+                    for item in self.state["evidences"]
+                ]}
+        return result
+
     def repair_tool_call(self):
-        """Reconstruct the authorized KB evidence after a local model ends in prose."""
-        if self.state.get("requested_route") != "kb" or "search_knowledge_base" not in self.handlers:
+        """Resume the evidence-backed answer when the model ends without submitting it."""
+        route = self.state.get("requested_route")
+        if not route and "search_knowledge_base" in self.handlers and not self.state.get("web_queries"):
+            # An implicitly bound course uses the same evidence contract as an explicit KB request.
+            route = "kb"
+        if route == "kb" and "search_knowledge_base" in self.handlers:
+            search_tool, searched = "search_knowledge_base", self.state.get("kb_searched")
+            limit = 20 if self.state.get("qa_section_loaded") else 12
+            sources = [
+                {"id": item["chunk_id"], "heading": item["heading_path"], "text": item["text"][:700],
+                 **({"matched_quote": item["matched_quote"]} if item.get("matched_quote") else {})}
+                for item in self.state.get("evidences", [])[:limit]
+            ]
+        elif route == "web" and "web_search" in self.handlers:
+            search_tool, searched = "web_search", self.state.get("web_queries")
+            sources = [
+                {"id": item["url"], "heading": item["title"], "text": item["content"][:700]}
+                for item in self.state.get("web_results", [])[:8]
+            ]
+        else:
             return None
-        if not self.state.get("kb_searched"):
-            return "search_knowledge_base", {"question": self.state["query"]}, {
+        if not searched:
+            return search_tool, {"question": self.state["query"]}, {
                 "type": "object", "additionalProperties": False, "required": ["queries"],
                 "properties": {"queries": {"type": "array", "minItems": 1, "maxItems": 2,
                                            "items": {"type": "string"}}},
             }
-        sources = [
-            {"id": e["chunk_id"], "heading": e["heading_path"], "text": e["text"][:700]}
-            for e in self.state.get("evidences", [])[:8]
-        ]
+        if route == "kb" and "submit_quoted_answer" in self.handlers and not self.state.get("qa_quotes_checked"):
+            quotes = self.answer_quotes()
+            if quotes:
+                return "submit_quoted_answer", {"question": self.state["query"], "quotes": quotes}, {
+                    "type": "object", "additionalProperties": False, "required": ["source_ids"],
+                    "properties": {"source_ids": {"type": "array", "maxItems": min(2, len(quotes)),
+                                                  "items": {"type": "string", "enum": list(quotes)}}},
+                }
         source_list = {
             "type": "array", "maxItems": min(3, len(sources)),
             "items": {"type": "string", "enum": [s["id"] for s in sources]} if sources else {"type": "string"},
@@ -168,8 +241,9 @@ class QuestionAnswerTools(EducationTools):
             "question": self.state["query"],
             "sources": sources,
             "instructions": (
-                "挑选直接支持答案的最少来源，优先选一条。仅选一条时正文标 [来源 1]。用两三句话回答。"
-                "资料不足时填写简短说明、insufficient_evidence=true、source_ids=[]。"
+                "用两三句话直接回答原问题。先读 matched_quote，选择真正回答问题的原文，说明它如何解释问题。只选实际用到的来源。"
+                "正文引用从 [来源 1] 开始，以 source_ids 的顺序编号。若只能回答一部分，说明缺少哪部分依据。"
+                "全部无法回答时设 insufficient_evidence=true、source_ids=[]。"
             ),
         }, parameters
 
@@ -179,6 +253,9 @@ class QuestionAnswerTools(EducationTools):
         self.state["refused"] = False
         self.state.pop("refusal_reason", None)
         self.state["kb_searched"] = False
+        self.state["qa_section_loaded"] = False
+        self.state.pop("qa_quotes_checked", None)
+        self.state.pop("qa_rejected_quote_ids", None)
         if self.state.get("profile_summary"):
             self.trace(
                 type="profile",
@@ -198,15 +275,72 @@ class QuestionAnswerTools(EducationTools):
             prompt += "用户明确要求联网，必须先调用 web_search，不能用知识库代替联网。"
         elif self.state.get("kb_id") or self.state.get("kb_ids"):
             prompt += "先调用 search_knowledge_base。阅读后调用 submit_answer 提交结果；资料不足也通过该工具提交。"
+            prompt += "问题提到章节时，各个检索词都带上该章节名。分开检索子问题，说明方法时只使用资料中出现的接口名和命令。"
         if self.state.get("minor"):
             prompt += minor_system_guard()
         return prompt
 
+    def answer_quotes(self):
+        rejected = set(self.state.get("qa_rejected_quote_ids") or [])
+        return {e["chunk_id"]: e["matched_quote"] for e in self.state.get("evidences") or []
+                if e["chunk_id"] not in rejected and e.get("matched_quote")
+                and e["matched_quote"] in " ".join(e["text"].split())}
+
+    async def submit_quoted(self, args):
+        quotes = self.answer_quotes()
+        ids = list(dict.fromkeys(args["source_ids"]))
+        if not quotes or any(i not in quotes for i in ids) or len(ids) > 2:
+            return {"accepted": False, "errors": ["请使用本次已核对的教材原句"]}
+        self.state["qa_quotes_checked"] = True
+        if not ids:
+            return {"accepted": True, "continue": True}
+        answer = "\n\n".join(f"{quotes[i]} [来源 {n}]" for n, i in enumerate(ids, 1))
+        return await self.submit({"answer": answer, "source_ids": ids})
+
+    async def _source_excerpts(self, sources):
+        """On synthesis failure, show relevant verbatim excerpts with real IDs."""
+        passages = {item["chunk_id"]: item["text"] for item in sources}
+        if not passages:
+            return "", []
+        chunk_ids = {"type": "string", "enum": list(passages)}
+        fields = {"chunk_id": chunk_ids, "excerpt": {**TEXT, "minLength": 12, "maxLength": 750}}
+        excerpt_schema = schema("excerpt", "", fields, ("chunk_id", "excerpt"))["parameters"]
+        try:
+            selected = await self.review(
+                "qa_source_excerpts",
+                "为问题中的各项需求挑选最相关的教材原文。逐字摘录，保留代码，勿改写或添加结论。"
+                "仅输出 excerpts，最多三项。没有相关资料时用空列表。",
+                {"question": self.state.get("query", ""), "passages": passages},
+                max_tokens=1300,
+                response_schema=schema("source_excerpts", "", {
+                    "excerpts": {"type": "array", "maxItems": 3, "items": excerpt_schema},
+                }, ("excerpts",))["parameters"],
+            )
+        except BudgetExceeded:
+            raise
+        except Exception:
+            return "", []
+        items = (selected or {}).get("excerpts")
+        if not isinstance(items, list):
+            return "", []
+        ids, quoted = [], []
+        for item in items[:3]:
+            if not isinstance(item, dict) or not isinstance(item.get("chunk_id"), str):
+                continue
+            source = item["chunk_id"]
+            quote = item.get("excerpt")
+            if not isinstance(quote, str) or not 12 <= len(quote) <= 750 or quote not in passages.get(source, ""):
+                continue
+            if source not in ids:
+                ids.append(source)
+            quoted.append(f"{quote} [{ids.index(source) + 1}]")
+        return ("教材相关原文\n\n" + "\n\n".join(quoted), ids) if ids else ("", [])
+
     async def submit(self, args):
+        self._submissions += 1
         answer = str(args.get("answer") or "").strip()
         if not answer:
             return {"accepted": False, "errors": ["回答不能为空"]}
-        self._submissions += 1
         evidence = self.state.get("evidences") or []
         web = self.state.get("web_results") or []
         available = {item["chunk_id"] for item in evidence} | {item["url"] for item in web}
@@ -231,14 +365,33 @@ class QuestionAnswerTools(EducationTools):
                 return {"accepted": False, "errors": ["请先实际检索资料并检查相关性"]}
             answer = "已检索的资料不足以回答这个问题。请补充相关章节，或缩小问题范围。"
             self.state.update(refused=True, refusal_reason="insufficient_evidence")
+        cited_quotes = []
+        if not self.state["refused"] and ids and not web and "submit_quoted_answer" in self.handlers:
+            # A local model can cite the right passage yet reverse a causal or temporal relation.
+            # Keep the exact evidence it selected in the fast, extractive answer.
+            quotes = self.answer_quotes()
+            cited_quotes = [i for i in ids if i in quotes]
+            if cited_quotes:
+                ids = cited_quotes
+                answer = "\n\n".join(f"{quotes[i]} [来源 {n}]" for n, i in enumerate(ids, 1))
         if available and not ids and not self.state["refused"]:
             return {"accepted": False, "errors": ["请附上实际引用的来源 id"]}
+        render_citation_footer = False
         if available and not self.state["refused"]:
             for index, source in enumerate(ids, 1):
                 answer = answer.replace(f"[{source}]", f"[来源 {index}]")
-            refs = re.findall(r"\[来源\s*(\d+)\]", answer)
-            if any(not 1 <= int(index) <= len(ids) for index in refs):
-                return {"accepted": False, "errors": ["正文的来源编号必须对应本次提交的来源顺序"]}
+            # Invalid inline numbering says nothing about whether the selected
+            # source set supports the answer. Verify the text against that set,
+            # then show the checked citations together if needed.
+            markers = citation_markers(answer)
+            labels = {int(m["label"]) for m in markers}
+            if markers:
+                content = replace_citations(answer, markers, dict.fromkeys(labels, "")).strip()
+                if not content:
+                    return {"accepted": False, "errors": ["回答不能为空"]}
+                if len(ids) == 1 and labels != {1}:
+                    answer = content
+                    render_citation_footer = True
             by_id = {
                 item["chunk_id"]: {"text": item["text"], "heading_path": item["heading_path"]}
                 for item in evidence
@@ -249,24 +402,91 @@ class QuestionAnswerTools(EducationTools):
             })
             # Preserve the order of [来源 N] in the submitted answer.
             sources = [by_id[source_id] for source_id in ids]
-            try:
-                checked = await self.review(
-                    "qa_verify_support",
-                    load_review_prompt("qa"),
-                    {"question": self.state.get("query", ""), "sources": sources, "answer": answer},
+            source_text = "\n".join(item["text"] for item in sources)
+            unsupported_names = [
+                name for name in dict.fromkeys(_TECHNICAL_IDENTIFIER.findall(answer))
+                if name not in source_text
+            ]
+            if cited_quotes:
+                # Exact source matching proves attribution. Ask the reviewer the remaining
+                # question directly: which excerpt, by itself, actually answers the learner?
+                try:
+                    choice = await self.review(
+                        "qa_verify_quote_relevance",
+                        "你是开卷问答的独立审阅人。原句均已核对出处。选择最能直接回答读者原问题的一个编号；"
+                        "解释题需给出对应机制，只有相同主题或必须另外补充事实才能作答时填 0。只输出 index。",
+                        {"question": self.state.get("query", ""), "excerpts": [
+                            {"index": n, "text": quotes[i]} for n, i in enumerate(cited_quotes, 1)
+                        ]},
+                        response_schema=schema("quote_choice", "", {
+                            "index": {"type": "integer", "enum": list(range(len(cited_quotes) + 1))}
+                        }, ("index",))["parameters"],
+                    )
+                except BudgetExceeded:
+                    raise
+                except Exception:
+                    choice = None
+                index = (choice or {}).get("index")
+                if type(index) is int and 1 <= index <= len(cited_quotes):
+                    ids = [cited_quotes[index - 1]]
+                    answer = f"{quotes[ids[0]]} [来源 1]"
+                    checked = {"supported": True}
+                elif type(index) is int and index == 0:
+                    checked = {"supported": False, "unsupported_claims": [quotes[i] for i in cited_quotes]}
+                else:
+                    checked = None
+            elif unsupported_names:
+                checked = {
+                    "supported": False,
+                    "unsupported_claims": [
+                        "所选原文未出现这些接口或命令，请删除或选择包含它们的原文："
+                        + "、".join(unsupported_names[:6])
+                    ],
+                }
+            elif len(ids) > 1:
+                checked, answer, bound_ids = await review_citations(
+                    self.review, self.state.get("query", ""), answer, {i: by_id[i] for i in ids},
                 )
-            except BudgetExceeded:
-                raise
-            except Exception:
-                checked = None
+                if bound_ids:
+                    ids = bound_ids
+                    render_citation_footer = False
+            else:
+                try:
+                    checked = await self.review(
+                        "qa_verify_support",
+                        load_review_prompt("qa") + "只检查输入中 answer 字段的实际表述。"
+                        "unsupported_claims 必须逐字摘自 answer，严禁摘抄 sources。"
+                        "回答必须用原文直接解答 question。罗列主题相关的事实却没有解释问题的原因也应判 supported=false。"
+                        "只认可给定原文能够支持的事实。现有 JSON 输出只需填写 unsupported_claims 和 supported。",
+                        {"question": self.state.get("query", ""), "answer": answer, "sources": sources},
+                        response_schema=schema("support_review", "", {
+                            "supported": {"type": "boolean"}, "unsupported_claims": STRINGS,
+                        }, ("supported", "unsupported_claims"))["parameters"],
+                    )
+                except BudgetExceeded:
+                    raise
+                except Exception:
+                    checked = None
             if checked and (checked.get("supported") is False or checked.get("unsupported_claims")):
+                if cited_quotes:
+                    claims = [_CITATION_MARKER.sub("", str(v)).strip() for v in checked.get("unsupported_claims") or []]
+                    rejected = [i for i in cited_quotes if any(claim and claim in quotes[i] for claim in claims)]
+                    self.state.setdefault("qa_rejected_quote_ids", []).extend(rejected or cited_quotes)
+                    self.state["qa_quotes_checked"] = not bool(self.answer_quotes())
                 if self._submissions < 3:
                     return {
                         "accepted": False,
                         "errors": checked.get("unsupported_claims") or ["回答缺少来源支撑"],
                     }
-                answer = "当前资料无法支持这个回答。请补充相关章节，或缩小问题范围。"
-                self.state.update(refused=True, refusal_reason="unsupported_answer")
+                excerpts, excerpt_ids = ("", [])
+                if self.state.get("qa_section_loaded"):
+                    excerpts, excerpt_ids = await self._source_excerpts(evidence[:20])
+                if excerpt_ids:
+                    answer, ids = excerpts, excerpt_ids
+                    render_citation_footer = False
+                else:
+                    answer = "当前资料无法支持这个回答。请补充相关章节，或缩小问题范围。"
+                    self.state.update(refused=True, refusal_reason="unsupported_answer")
             elif not checked or checked.get("supported") is not True:
                 answer = "回答依据暂未完成核验，请稍后重试。"
                 self.state.update(refused=True, refusal_reason="verification_unavailable")
@@ -274,7 +494,11 @@ class QuestionAnswerTools(EducationTools):
             ids = []
         elif ids:
             # The chat renderer links [N] to the selected source at position N.
-            answer = re.sub(r"\[来源\s*(\d+)\]", r"[\1]", answer)
+            markers = citation_markers(answer)
+            labels = {int(m["label"]) for m in markers}
+            answer = replace_citations(answer, markers, {label: f"[{label}]" for label in labels})
+            if render_citation_footer:
+                answer += "\n\n" + " ".join(f"[{index}]" for index in range(1, len(ids) + 1))
         self.state.update(
             answer=answer,
             source_ids=ids,

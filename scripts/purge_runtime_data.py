@@ -421,6 +421,8 @@ def parser() -> argparse.ArgumentParser:
 
 async def run(args: argparse.Namespace) -> int:
     settings = get_settings()
+    if settings.vector_store_backend != "qdrant":
+        raise RuntimeError("This reset command requires a Qdrant-backed deployment")
     db, domains, identity, redis, qdrant, storage = await snapshot(settings)
     print_snapshot(settings, args.instance_name, db, domains, identity, redis, qdrant, storage)
     if not args.execute:

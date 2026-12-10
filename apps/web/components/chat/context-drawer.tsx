@@ -5,6 +5,7 @@
 // 展示面包屑 + 页码 + 前后相邻子块 + 父块全文；命中块内引用片段 <mark> 高亮
 // （quote indexOf 定位，找不到则整块淡高亮），全部文本经 <MathText> 渲染公式。
 
+import { ErrorBanner } from "@/components/common";
 import { MathText } from "@/lib/katex";
 import type { ChunkContextOut, CitationData } from "@/lib/types";
 import { useApiResource } from "@/lib/use-api-resource";
@@ -49,7 +50,7 @@ export function ContextDrawer({
   onClose: () => void;
 }) {
   // 上下文加载（A5 收敛: useApiResource; 原 key 匹配过期防护由 request-epoch 承担）
-  const { data, loading, error } = useApiResource<ChunkContextOut>(
+  const { data, loading, error, reload } = useApiResource<ChunkContextOut>(
     `/api/kb/${kbId}/chunks/${citation.chunk_id}/context?window=1`,
     { errorMessage: "原文加载失败，请重试" },
   );
@@ -60,10 +61,10 @@ export function ContextDrawer({
       <button
         type="button"
         aria-label="关闭原文抽屉"
-        className="absolute inset-0 bg-ink/40"
+        className="absolute inset-0 bg-ink/40 motion-safe:animate-overlay-fade-in"
         onClick={onClose}
       />
-      <div className="absolute inset-y-0 right-0 flex w-[30rem] max-w-[92vw] flex-col bg-white shadow-2xl">
+      <div className="absolute inset-y-0 right-0 flex w-[30rem] max-w-[92vw] flex-col bg-white shadow-2xl [--drawer-from-x:18px] motion-safe:animate-drawer-in">
         {/* 头部：来源文档 + 引用序号 */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
@@ -78,7 +79,7 @@ export function ContextDrawer({
             type="button"
             onClick={onClose}
             className="shrink-0 rounded-lg p-1 text-ink-muted hover:bg-surface-muted hover:text-ink-secondary"
-            aria-label="关闭"
+            aria-label="关闭原文"
           >
             ✕
           </button>
@@ -104,11 +105,7 @@ export function ContextDrawer({
               原文加载中…
             </p>
           )}
-          {error && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-              {error}
-            </div>
-          )}
+          {!loading && error && <ErrorBanner message={error} onRetry={reload} />}
           {data && (
             <>
               {data.prev.map((c) => (

@@ -1,7 +1,7 @@
 """租户物理清理 (P0-4 注销收尾): 由 outbox (pending_cleanup kind=tenant) 消费。
 
 PG 业务行已在注销事务内删除 (FK 级联 + 显式删个人库), 这里清四类残留:
-1. Qdrant 两 collection (eduagents_chunks + answer_cache) 该租户全部点位
+1. 当前向量后端的文档索引和语义缓存中该租户的点位
 2. 对象存储前缀 {uid}/ (原始文档) 与 exports/{uid}/ (导出 ZIP)
 3. Redis 前缀: profile_summary:{uid}* / budget:{uid}:* / reflect:{sid} (会话 id
    随注销事务收进 payload, 会话行删后无法反查) / orgs:{uid} / export:{uid}
@@ -14,11 +14,8 @@ PG 业务行已在注销事务内删除 (FK 级联 + 显式删个人库), 这里
 
 from __future__ import annotations
 
-import asyncio
-
 from eduagents_core.config import get_settings
 from eduagents_core.logging import get_logger
-from qdrant_client import models as qmodels
 
 log = get_logger("purge")
 
@@ -34,8 +31,9 @@ async def purge_tenant(
 ) -> str:
     from eduagents_api.budget import purge_budget_calls
     from eduagents_api.db import plain_session
+    from eduagents_core.cache import AnswerCache
     from eduagents_core.storage import create_storage
-    from eduagents_core.vectorstore.qdrant_store import _get_client
+    from eduagents_core.vectorstore import create_vector_store
     from sqlalchemy import text
 
     from .cleanup_progress import run_cleanup_step
@@ -43,26 +41,11 @@ async def purge_tenant(
     settings = ctx.get("settings") or get_settings()
     tenant_id = str(tenant_id)
 
-    # 1) Qdrant: 两 collection 按 tenant_id filter 删点位
-    client = _get_client(settings)
-    tenant_filter = qmodels.Filter(
-        must=[
-            qmodels.FieldCondition(
-                key="tenant_id", match=qmodels.MatchValue(value=tenant_id)
-            )
-        ]
-    )
+    async def _purge_vectors() -> None:
+        await create_vector_store(settings).delete_by_tenant(tenant_id)
+        await AnswerCache(settings).delete_by_tenant(tenant_id)
 
-    def _purge_vectors() -> None:
-        for collection in (settings.qdrant_collection, settings.retired_chunk_collection, "answer_cache"):
-            if collection and client.collection_exists(collection):
-                client.delete(
-                    collection,
-                    points_selector=qmodels.FilterSelector(filter=tenant_filter),
-                    wait=True,
-                )
-
-    await run_cleanup_step(progress, "qdrant", lambda: asyncio.to_thread(_purge_vectors))
+    await run_cleanup_step(progress, settings.vector_store_backend, _purge_vectors)
 
     # 2) 对象存储前缀
     storage = create_storage(settings)

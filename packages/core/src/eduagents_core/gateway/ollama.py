@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import gettempdir
@@ -67,34 +68,41 @@ async def _warm_and_verify(client, endpoint, model, payload):
 
 
 async def verify_ollama_gpu(settings: Settings) -> dict:
-    if not settings.ollama_require_gpu:
-        return {}
-    models = []
-    if settings.embedding_mode == "ollama":
-        models.append(("/api/embed", settings.embedding_model, {"input": ["向量索引"]}))
-    if settings.ollama_chat_model and settings.gateway_mode in {"live", "record"}:
-        models.append(
+    embedding_active = settings.embedding_mode == "ollama"
+    chat_active = settings.ollama_chat_model and settings.gateway_mode in {"live", "record"}
+    embedding_gpu = settings.ollama_embedding_require_gpu
+    if embedding_gpu is None:
+        embedding_gpu = settings.ollama_require_gpu
+
+    models = defaultdict(list)
+    if embedding_active and embedding_gpu:
+        models[settings.ollama_embedding_url].append(
+            ("/api/embed", settings.embedding_model, {"input": ["向量索引"]})
+        )
+    if chat_active and settings.ollama_require_gpu:
+        models[settings.ollama_base_url.rstrip("/")].append(
             ("/api/generate", settings.ollama_chat_model, {"prompt": "", "stream": False})
         )
     if not models:
-        raise ValueError(
-            "OLLAMA_REQUIRE_GPU requires an active local embedding or generation model"
-        )
+        if settings.ollama_require_gpu and not (embedding_active or chat_active):
+            raise ValueError(
+                "OLLAMA_REQUIRE_GPU requires an active local embedding or generation model"
+            )
+        return {}
+
     results = {}
-    async with (
-        _preflight_lock(),
-        asyncio.timeout(_PREFLIGHT_SECONDS),
-        httpx.AsyncClient(base_url=settings.ollama_base_url.rstrip("/"), timeout=180) as client,
-    ):
-        for endpoint, model, payload in models:
-            entry = await _warm_and_verify(client, endpoint, model, payload)
-            results[model] = {
-                "size": entry["size"],
-                "size_vram": entry["size_vram"],
-                "context_length": entry.get("context_length"),
-            }
-            if endpoint == "/api/generate" and entry.get("context_length"):
-                settings.harness_context_window_tokens = min(
-                    settings.harness_context_window_tokens, entry["context_length"]
-                )
+    async with _preflight_lock(), asyncio.timeout(_PREFLIGHT_SECONDS):
+        for base_url, workloads in models.items():
+            async with httpx.AsyncClient(base_url=base_url, timeout=180) as client:
+                for endpoint, model, payload in workloads:
+                    entry = await _warm_and_verify(client, endpoint, model, payload)
+                    results[model] = {
+                        "size": entry["size"],
+                        "size_vram": entry["size_vram"],
+                        "context_length": entry.get("context_length"),
+                    }
+                    if endpoint == "/api/generate" and entry.get("context_length"):
+                        settings.harness_context_window_tokens = min(
+                            settings.harness_context_window_tokens, entry["context_length"]
+                        )
     return results

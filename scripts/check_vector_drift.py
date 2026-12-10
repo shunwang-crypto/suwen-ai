@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""向量库对账: 精确比对 PG child chunk 身份与 Qdrant point 引用。
+"""向量库对账: 精确比对 PG child chunk 身份与向量点引用。
 
-只读。不修改 PG, 不修改 Qdrant。
+只读。不修改两侧的数据。
 
     python scripts/check_vector_drift.py              # 全部知识库
     python scripts/check_vector_drift.py --all        # 连健康的一起列出
     python scripts/check_vector_drift.py --kb <uuid>  # 只看一个库
     python scripts/check_vector_drift.py --json       # 机器可读 (供 cron/告警接管)
 
-必须通过 ``--database-url/--qdrant-url`` 或 ``READONLY_DATABASE_URL``/
-``READONLY_QDRANT_URL`` 指定本次目标；不会回退到普通应用连接配置。
+通过 ``--database-url`` 和 ``--milvus-uri/--milvus-collection`` 或 ``--qdrant-url``
+指定目标。也可使用对应的 READONLY_ 环境变量。
 
 退出码: 0 = 一致; 1 = 存在漂移; 2 = 对账过程本身出错。适合直接挂进 cron/CI。
 
-**为什么需要它**: /api/health/ready 的 qdrant 探针只验连通性。若 Qdrant 丢过数据,
+**为什么需要它**: /api/health/ready 的向量库探针只验连通性。若索引丢过数据,
 PG 仍标着 done, 检索会静默返回 0 命中并降级到 web 兜底 —— 表面正常, RAG 已失效。
 """
 
@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 from eduagents_api.db import dispose_engine
 from eduagents_api.vector_reconcile import reconcile_vectors
 from eduagents_core.config import get_settings
-from eduagents_core.vectorstore.qdrant_store import QdrantStore
+from eduagents_core.vectorstore import create_vector_store
 
 
 def _status_exit_code(status: str) -> int:
@@ -51,29 +51,35 @@ async def _run(args: argparse.Namespace) -> int:
         name="database",
         schemes={"postgres", "postgresql", "postgresql+asyncpg"},
     )
-    qdrant_url = _validate_endpoint(
-        args.qdrant_url,
-        name="qdrant",
-        schemes={"http", "https"},
-    )
-    previous = {
-        name: os.environ.get(name)
-        for name in ("DATABASE_URL", "QDRANT_URL", "QDRANT_LOCAL_PATH")
-    }
+    if args.milvus_uri:
+        if args.qdrant_url:
+            raise ValueError("select a single read-only vector endpoint")
+        backend = "milvus"
+        endpoint = _validate_endpoint(args.milvus_uri, name=backend, schemes={"http", "https"})
+        if not args.milvus_collection:
+            raise ValueError("milvus read-only collection is required")
+        overrides = {
+            "milvus_uri": endpoint,
+            "milvus_collection": args.milvus_collection,
+            "milvus_token": os.getenv("READONLY_MILVUS_TOKEN", ""),
+        }
+    else:
+        backend = "qdrant"
+        endpoint = _validate_endpoint(args.qdrant_url, name=backend, schemes={"http", "https"})
+        overrides = {"qdrant_url": endpoint, "qdrant_local_path": ""}
+    previous_database = os.environ.get("DATABASE_URL")
     os.environ["DATABASE_URL"] = database_url
-    os.environ["QDRANT_URL"] = qdrant_url
-    os.environ["QDRANT_LOCAL_PATH"] = ""
     get_settings.cache_clear()
     store = None
     try:
         settings = get_settings().model_copy(
             update={
                 "database_url": database_url,
-                "qdrant_url": qdrant_url,
-                "qdrant_local_path": "",
+                "vector_store_backend": backend,
+                **overrides,
             }
         )
-        store = QdrantStore(settings)
+        store = create_vector_store(settings)
         # 枚举 kb 需要一个 tenant GUC 落脚点 (随后立刻 set app.is_admin 放行);
         # 逐库计数仍回到各自租户的 session, 见 vector_reconcile 模块 docstring。
         report = await reconcile_vectors(
@@ -88,15 +94,15 @@ async def _run(args: argparse.Namespace) -> int:
             try:
                 await dispose_engine()
             finally:
-                for name, value in previous.items():
-                    if value is None:
-                        os.environ.pop(name, None)
-                    else:
-                        os.environ[name] = value
+                if previous_database is None:
+                    os.environ.pop("DATABASE_URL", None)
+                else:
+                    os.environ["DATABASE_URL"] = previous_database
                 get_settings.cache_clear()
 
     if args.json:
-        print(json.dumps(report.as_dict(include_all=args.all), ensure_ascii=False, indent=2))
+        summary = {"vector_backend": backend, **report.as_dict(include_all=args.all)}
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
     else:
         _print_human(report, show_all=args.all)
 
@@ -107,7 +113,7 @@ def _print_human(report, *, show_all: bool) -> None:
     rows = report.rows if show_all else report.unhealthy_rows
     print(f"知识库总数: {len(report.rows)}   漂移: {len(report.unhealthy_rows)}")
     print(f"缺失向量 (PG 标 done 但检索不到): {report.missing_vectors}")
-    print(f"孤儿点   (Qdrant 有但 PG 无):     {report.orphan_points}")
+    print(f"孤儿点   (向量库有但 PG 无):     {report.orphan_points}")
     if report.missing_points:
         print(f"缺失 point/chunk ID: {', '.join(sorted(report.missing_points))}")
     if report.extra_points:
@@ -120,7 +126,7 @@ def _print_human(report, *, show_all: bool) -> None:
         print(f"文档不一致: {len(report.document_inconsistencies)}")
     if rows:
         print()
-        print(f"{'kb_id':38} {'PG_done':>8} {'Qdrant':>8} {'drift':>7}  name")
+        print(f"{'kb_id':38} {'PG_done':>8} {'vectors':>8} {'drift':>7}  name")
         for r in sorted(rows, key=lambda x: -abs(x.drift)):
             print(
                 f"{r.kb_id:38} {r.pg_done:>8} {r.qdrant_points:>8} "
@@ -169,6 +175,8 @@ def main() -> int:
         default=os.getenv("READONLY_QDRANT_URL"),
         help="本次目标 Qdrant 只读 endpoint；默认读取 READONLY_QDRANT_URL",
     )
+    parser.add_argument("--milvus-uri", default=os.getenv("READONLY_MILVUS_URI"))
+    parser.add_argument("--milvus-collection", default=os.getenv("READONLY_MILVUS_COLLECTION"))
     parser.add_argument(
         "--admin-tenant",
         help="枚举 kb 时落脚的 tenant GUC (任意合法 uuid 即可, 随后走 is_admin 放行)",

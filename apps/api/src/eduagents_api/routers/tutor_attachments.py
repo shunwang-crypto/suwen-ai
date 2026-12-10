@@ -322,7 +322,8 @@ async def retry_tutor_recognition(
         )
         if Path(resource.source_filename or "").suffix.lower() == ".pdf" and not pages:
             raise HTTPException(status_code=422, detail="TUTOR_PAGE_SELECTION_REQUIRED")
-        if draft.recognition_attempts >= settings.max_tutor_recognition_attempts:
+        attempts_limit = settings.max_tutor_recognition_attempts
+        if attempts_limit > 0 and draft.recognition_attempts >= attempts_limit:
             raise HTTPException(status_code=409, detail="TUTOR_RECOGNITION_LIMIT_REACHED")
         if draft.status == "review":
             draft.selected_question_index = None

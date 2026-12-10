@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import tempfile
+from uuid import uuid4
 
 import pytest
 
@@ -13,6 +14,7 @@ if os.path.exists(_libstdcxx):
     ctypes.CDLL(_libstdcxx, mode=ctypes.RTLD_GLOBAL)
 
 # tests 统一走高限流阈值, 避免 auth 5次/分钟在测试中误触发
+os.environ["LOCAL_UNLIMITED_USAGE"] = "false"
 os.environ.setdefault("AUTH_RATE_LIMIT_PER_MINUTE", "10000")
 os.environ.setdefault("API_RATE_LIMIT_PER_MINUTE", "100000")
 os.environ.setdefault("AUTH_FORGOT_RATE_LIMIT_PER_MINUTE", "10000")
@@ -45,6 +47,13 @@ for _smtp_key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_
 # 集成测试的向量库/对象存储走独立临时目录 (Qdrant 本地模式 + LocalStorage)
 _tmp_root = tempfile.mkdtemp(prefix="eduagents-test-")
 TEST_RESOURCE_ROOT = _tmp_root
+_test_milvus_uri = os.getenv("EDUAGENTS_TEST_MILVUS_URI") if os.getenv("INTEGRATION") == "1" else None
+os.environ["VECTOR_STORE_BACKEND"] = "milvus" if _test_milvus_uri else "qdrant"
+if _test_milvus_uri:
+    _test_milvus_collection = f"eduagents_test_{uuid4().hex}"
+    os.environ["MILVUS_URI"] = _test_milvus_uri
+    os.environ["MILVUS_COLLECTION"] = _test_milvus_collection
+    os.environ["MILVUS_TOKEN"] = os.getenv("EDUAGENTS_TEST_MILVUS_TOKEN", "")
 os.environ["QDRANT_LOCAL_PATH"] = os.path.join(_tmp_root, "qdrant")
 os.environ["LOCAL_STORAGE_DIR"] = os.path.join(_tmp_root, "objects")
 
@@ -53,6 +62,31 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 @pytest.fixture(scope="session", autouse=True)
 def _cleanup_test_resources():
-    """Remove only the per-process local Qdrant/object-storage directory."""
+    """Remove the per-process test directory and, when selected, Milvus collections."""
     yield
-    shutil.rmtree(TEST_RESOURCE_ROOT, ignore_errors=True)
+    try:
+        if _test_milvus_uri:
+            import asyncio
+
+            from eduagents_core.config import Settings
+            from eduagents_core.vectorstore.milvus_store import MilvusStore
+
+            settings = Settings(
+                _env_file=None,
+                vector_store_backend="milvus",
+                milvus_uri=_test_milvus_uri,
+                milvus_collection=_test_milvus_collection,
+                milvus_token=os.environ["MILVUS_TOKEN"],
+            )
+
+            async def drop_test_collections():
+                for store in (MilvusStore(settings), MilvusStore(settings, answer_cache=True)):
+                    if await store.collection_exists():
+                        await store.drop_collection()
+
+            try:
+                asyncio.run(drop_test_collections())
+            finally:
+                MilvusStore(settings).close()
+    finally:
+        shutil.rmtree(TEST_RESOURCE_ROOT, ignore_errors=True)

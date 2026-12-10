@@ -14,7 +14,7 @@ from eduagents_core.vectorstore.qdrant_store import QdrantStore, _get_client
 
 
 async def rebuild():
-    settings = get_settings()
+    settings = get_settings().model_copy(update={"vector_store_backend": "qdrant"})
     if settings.embedding_mode != "ollama":
         raise ValueError("run with EMBEDDING_MODE=ollama while document writers are stopped")
     client = _get_client(settings)

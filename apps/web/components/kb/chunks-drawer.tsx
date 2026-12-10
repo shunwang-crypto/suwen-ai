@@ -2,7 +2,8 @@
 
 // 分块预览抽屉（F2）：heading_path / 页码 / 文本(<MathText>) / kc 数 / 向量化状态，分页浏览。
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { EmptyState, ErrorBanner, SkeletonList } from "@/components/common";
 import { MathText } from "@/lib/katex";
@@ -30,6 +31,14 @@ export function ChunksDrawer({
   const [page, setPage] = useState(0);
   const [retryKey, setRetryKey] = useState(0);
 
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
+
   // 分页加载（A5 收敛: useApiResource; page 走路径, retryKey 走 deps）
   const { data: chunks, loading, error } = useApiResource<ChunkOut[]>(
     `/api/kb/${kbId}/documents/${doc.id}/chunks?offset=${page * PAGE_SIZE}&limit=${PAGE_SIZE}`,
@@ -41,15 +50,15 @@ export function ChunksDrawer({
     else setPage(p);
   };
 
-  return (
-    <div className="fixed inset-0 z-40">
+  return createPortal(
+    <div className="fixed inset-0 z-50">
       <button
         type="button"
         aria-label="关闭分块预览"
-        className="absolute inset-0 bg-ink/40"
+        className="absolute inset-0 bg-ink/40 motion-safe:animate-overlay-fade-in"
         onClick={onClose}
       />
-      <div className="absolute inset-y-0 right-0 flex w-full max-w-xl flex-col bg-white shadow-xl">
+      <div className="absolute inset-y-0 right-0 flex w-full max-w-xl flex-col bg-white shadow-xl [--drawer-from-x:18px] motion-safe:animate-drawer-in">
         <header className="flex shrink-0 items-center justify-between border-b border-line px-4 py-3">
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-ink">
@@ -148,6 +157,7 @@ export function ChunksDrawer({
           </button>
         </footer>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

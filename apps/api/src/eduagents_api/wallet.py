@@ -115,6 +115,7 @@ class WalletService:
     def __init__(self, settings: Settings):
         self._markup = as_decimal(settings.billing_markup)
         self._grant_cny = q4(as_decimal(settings.signup_grant_cny))
+        self._charging_enabled = not settings.usage_limits_disabled
 
     @property
     def markup(self) -> Decimal:
@@ -222,6 +223,8 @@ class WalletService:
         - 同 (user_id, request_id) 的重放命中唯一索引 -> 跳过, 余额不动;
         - 返回扣费后余额; 跳过时返回 None/现余额 (仅供日志, 调用方不依赖)。
         """
+        if not self._charging_enabled:
+            return None
         cost = as_decimal(cost_cny)
         if cost <= 0:
             return None
@@ -424,7 +427,7 @@ class WalletService:
         无用户主体/非 uuid/无钱包行 一律放行 (存量用户与 org 主体 fail-open,
         首笔扣费落负后自然进入拦截), 不放大不可用性。
         """
-        if not user_id:
+        if not self._charging_enabled or not user_id:
             return
         try:
             uid = uuid.UUID(user_id)

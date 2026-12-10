@@ -140,6 +140,9 @@
   --animate-shimmer: shimmer 1.8s linear infinite;
   --animate-pop: pop 0.35s var(--ease-spring) both;
   --animate-pulse-soft: pulse-soft 2.2s ease-in-out infinite;
+  --animate-overlay-fade-in: fade-in 160ms ease-out;
+  --animate-drawer-in: drawer-in 220ms var(--ease-out-soft);
+  --animate-dialog-in: dialog-in 200ms var(--ease-out-soft);
 }
 
 /* keyframes 置于顶层（始终输出，供 @utility 与 animate-* 共用） */
@@ -159,6 +162,18 @@
   }
   to {
     opacity: 1;
+  }
+}
+@keyframes drawer-in {
+  from {
+    opacity: 0.72;
+    translate: var(--drawer-from-x, 0px) var(--drawer-from-y, 0px);
+  }
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
   }
 }
 @keyframes page-in {

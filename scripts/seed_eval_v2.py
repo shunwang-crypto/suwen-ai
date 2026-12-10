@@ -34,7 +34,7 @@ async def main() -> None:
     from eduagents_api.security import hash_password
     from eduagents_core.config import get_settings
     from eduagents_core.storage import create_storage
-    from eduagents_core.vectorstore.qdrant_store import QdrantStore
+    from eduagents_core.vectorstore import create_vector_store
     from eduagents_worker.ingestion import ingest_document
 
     settings = get_settings()
@@ -74,7 +74,7 @@ async def main() -> None:
         kb_id = str(kb.id)
 
     storage = create_storage(settings)
-    store = QdrantStore(settings)
+    store = create_vector_store(settings)
     await store.ensure_ready()
 
     try:

@@ -141,12 +141,12 @@ class SiliconFlowEmbedder:
 
 
 class OllamaEmbedder:
-    """Small serial batches sent to the shared local Ollama model server."""
+    """Small serial batches sent to the configured Ollama embedding server."""
 
     def __init__(self, settings: Settings):
         self.dim = settings.embedding_dim
         self.model = settings.embedding_model
-        self.url = settings.ollama_base_url.rstrip("/") + "/api/embed"
+        self.url = settings.ollama_embedding_url + "/api/embed"
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         vectors = []

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import copy
 import json
+from functools import partial
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..gateway.base import GatewayError, Tier
-from .plan import PlanTools
+from .guided_plan import GuidedPlanTools, _daily_budget, _edited_plan
+from .plan import PlanTools, _iter_days, normalize_goal
 from .plan_checks import CHECKS, plan_digest, plan_issues
+from .review_context import RUBRICS, issue_check, review_slice, structural_review
 from .toolkit import STRINGS, TEXT, EducationTools, schema
 
 
@@ -40,7 +43,18 @@ def assignment(tools):
     return {"assignment": tools.state.get("assignment"), "inputs": tools.state.get("team_inputs") or []}
 
 
-class ResearchTools(EducationTools):
+class StructuredRole:
+    """Keep local tool selection within the next legal domain transition."""
+
+    def should_repair_tool_call(self):
+        return self.record.status == "running"
+
+    def structured(self, name, context):
+        spec = next(item for item in self.schemas if item["name"] == name)
+        return name, context, copy.deepcopy(spec["parameters"])
+
+
+class ResearchTools(StructuredRole, EducationTools):
     feature = "agent_researcher"
     tier = Tier.standard
 
@@ -49,7 +63,7 @@ class ResearchTools(EducationTools):
         self.add_learning_context()
         course = self.state.get("plan_mode") == "course_bound"
         self.add_evidence_tools(kb=course, web=not course)
-        self.add(schema("submit_research_report", "交付研究摘要和真实资料来源；不生成最终计划。",
+        self.add(schema("submit_research_report", "交付研究摘要和真实资料来源。只摘录可从资料核实的结论。没有真实作答时，起点写待验证。不要在摘要中自行推算数值。",
                         {"summary": TEXT, "source_ids": STRINGS}, ("summary", "source_ids")), self.submit)
 
     def policy(self):
@@ -57,6 +71,18 @@ class ResearchTools(EducationTools):
 
     def input(self, messages):
         return {**super().input(messages), **assignment(self)}
+
+    def repair_tool_call(self):
+        context = self.input([])
+        if "search_knowledge_base" in self.handlers and not self.state.get("kb_searched"):
+            return self.structured("search_knowledge_base", context)
+        if "web_search" in self.handlers and not self.state.get("web_queries"):
+            return self.structured("web_search", context)
+        sources = {e["chunk_id"]: e["text"][:600] for e in self.state.get("evidences") or []}
+        sources.update({e["url"]: e.get("content", "")[:600] for e in self.state.get("web_results") or []})
+        name, data, params = self.structured("submit_research_report", {**context, "sources": sources})
+        params["properties"]["source_ids"] = {"type": "array", "items": {"type": "string", "enum": list(sources)}} if sources else {"type": "array", "maxItems": 0, "items": TEXT}
+        return name, data, params
 
     async def submit(self, args):
         evidences, web = self.state.get("evidences") or [], self.state.get("web_results") or []
@@ -123,10 +149,57 @@ class PlannerTools(PlanTools):
         return result
 
 
-class PlanReviewerTools(EducationTools):
+class ActivityPlannerTools(GuidedPlanTools):
+    feature = "agent_planner"
+
+    def __init__(self, deps, record, emit):
+        super().__init__(deps, record, emit)
+        reports = [t["artifact"] for t in self.state.get("team_inputs", []) if t["role"] == "researcher"]
+        for key, identity in (("evidences", "chunk_id"), ("web_results", "url")):
+            self.state[key] = list({r[identity]: r for report in reports for r in report.get(key, [])}.values())
+
+    def should_repair_tool_call(self):
+        return self.record.status == "running"
+
+    def input(self, messages):
+        # The planner gets the research findings and any rejected draft, never another session's history.
+        inputs = []
+        for task in self.state.get("team_inputs", []):
+            artifact = task["artifact"]
+            excerpt = {k: artifact[k] for k in ("summary", "issues") if k in artifact}
+            if task["role"] == "planner":
+                excerpt["previous_draft"] = artifact.get("learning_activities") or artifact["plan"]
+            inputs.append(excerpt)
+        return {**super().input(messages), "assignment": self.state.get("assignment"), "deliverables": inputs,
+                "teaching_brief": "对每个目标知识点写一个短起点题、具体教学方法和一道可独立作答的练习。给出题目的条件、数值或完整案例，避免引用未提供的图和例题。根据资料的实际支持范围引用编号，不足部分自行给出例子并说明。保留学员指定的验收产物。"}
+
+    def repair_tool_call(self):
+        name, data, spec = super().repair_tool_call()
+        spec = copy.deepcopy(spec)
+        unit = spec["properties"]["units"]["items"]
+        unit["required"].extend(["baseline", "resource_ref"])
+        unit["properties"]["resource_ref"]["enum"] = [None, *(r["resource_ref"] for r in data["materials"])]
+        return name, data, spec
+
+    async def submit_activities(self, args):
+        result = await super().submit_activities(args)
+        if not result["accepted"]:
+            return result
+        self.state["artifact"] = {
+            **{key: self.state.get(key) for key in ("plan", "resources", "evidences", "web_results", "goal_analysis", "skill_gaps")},
+            "digest": plan_digest(self.state["plan"]), "summary": "教学活动已排定，交独立审查",
+            "learning_activities": copy.deepcopy(args),
+            "goal_outline": {"key_topics": [unit["topic"] for unit in args["units"]]},
+        }
+        self.record.pending, self.record.status = None, "completed"
+        return {"accepted": True, "status": "completed"}
+
+
+class PlanReviewerTools(StructuredRole, EducationTools):
     feature = "agent_reviewer"
     tier = Tier.strong
     max_tokens = 4000
+    repair_max_tokens = 1800
 
     def __init__(self, deps, record, emit):
         super().__init__(deps, record, emit)
@@ -140,6 +213,11 @@ class PlanReviewerTools(EducationTools):
         course = self.state.get("plan_mode") == "course_bound"
         self.add_evidence_tools(kb=course, web=not course)
         self.add(schema("read_review_context", "读取待审草案、原始目标、预算和程序检查问题。", {}), self.read)
+        if deps.settings.ollama_chat_model:
+            for key in RUBRICS:
+                self.add(schema(f"assess_{key}", "根据当前提供的证据回答核对问题。写一句简短中文说明，引用实际步骤或内容；需要退回时指出具体修改办法。",
+                                {"meets": {"type": "boolean"}, "basis": {"type": "string", "minLength": 6, "maxLength": 360}},
+                                ("meets", "basis")), partial(self.finding, key))
         self.add(schema("submit_plan_review", "交付六项审查结论与可执行修订建议。", {
             "approved": {"type": "boolean"},
             "checks": {"type": "object", "additionalProperties": False, "required": list(CHECKS),
@@ -155,13 +233,55 @@ class PlanReviewerTools(EducationTools):
         }, ("approved", "checks", "issues", "summary")), self.submit)
 
     def policy(self):
-        return team_policy(self, "reviewer")
+        policy = team_policy(self, "reviewer")
+        if self.deps.settings.ollama_chat_model:
+            policy += "\n本轮逐项审查。程序复核顺序、起点、分钟和复习依赖。你独立判断教材是否支持学习活动、教学和练习能否实现用户目标。每次只评当前问题。"
+        return policy
 
     def input(self, messages):
         return {**super().input(messages), "assignment": self.state.get("assignment")}
 
+    def repair_tool_call(self):
+        if not self.state.get("review_context_read"):
+            return self.structured("read_review_context", self.input([]))
+        key = next(k for k in RUBRICS if k not in self.state.get("review_findings", {}))
+        data = {"goal": self.state.get("goal"), "target_outcome": self.state.get("target_outcome"),
+                "success_criteria": self.state.get("success_criteria"), "criterion": key,
+                "question": RUBRICS[key], "evidence": review_slice(self.draft, key)}
+        return self.structured(f"assess_{key}", data)
+
+    async def finding(self, key, args):
+        if not self.state.get("review_context_read"):
+            return {"accepted": False, "errors": ["审查前必须读取草案"]}
+        findings = self.state.setdefault("review_findings", {})
+        if key != next((k for k in RUBRICS if k not in findings), None):
+            return {"accepted": False, "errors": ["请核对当前尚未审查的项目"]}
+        findings[key] = {"status": "pass" if args["meets"] else "fail", "basis": args["basis"]}
+        if any(k not in findings for k in RUBRICS):
+            return {"accepted": True, "continue": True}
+        structural, issues = structural_review(self.draft, self.state)
+        combined = {**structural, **findings}
+        checks = {k: v["status"] for k, v in combined.items()}
+        for item in issues:
+            key = issue_check(item["code"])
+            checks[key] = "fail"
+            combined[key] = {"status": "fail", "basis": item["message"]}
+        issues.extend({"code": k, "message": v["basis"], "suggestion": v["basis"], "task_keys": []}
+                      for k, v in findings.items() if v["status"] == "fail")
+        result = await self.submit({"approved": not issues, "checks": checks, "issues": issues,
+                                    "summary": "；".join(v["basis"] for v in combined.values())[:1200]})
+        if result["accepted"]:
+            self.state["artifact"]["check_evidence"] = copy.deepcopy(combined)
+        return result
+
     async def read(self, _args):
         self.state["review_context_read"] = True
+        if self.deps.settings.ollama_chat_model:
+            return {"draft_digest": plan_digest(self.draft["plan"]), "required_checks": CHECKS,
+                    "program_issues": self.program_issues()}
+        return self.review_context()
+
+    def review_context(self):
         return {
             "input": super().input([]), "diagnosis": self.state.get("diagnosis") or {},
             "kc_order": self.state.get("kc_order") or [], "draft": self.draft,
@@ -196,14 +316,21 @@ class PlanReviewerTools(EducationTools):
         return {"accepted": True, "status": "completed"}
 
 
-class PlanCoordinatorTools(PlanTools):
+class PlanCoordinatorTools(StructuredRole, PlanTools):
     feature = "agent_plan_coordinator"
     phased_draft = True
+
+    def resources(self):
+        # A review approves a particular resource table as well as the tasks that index it.
+        return super().resources(include_discovered=False)
 
     def __init__(self, deps, record, emit, collaboration):
         EducationTools.__init__(self, deps, record, emit)
         self.collaboration = collaboration
         self.add_learning_context()
+        if deps.settings.ollama_chat_model:
+            self.add(schema("coordinate_plan_review", "按学习目标组织资料研究、活动规划和独立审查；用户确认后核验确认版本。",
+                            {}), self.coordinate)
         self.add(schema("delegate_agents", "先委派并收集 researcher，再用研究任务的 name 委派 planner，收集草案后用草案的 name 委派 reviewer。同一批仅可并行无依赖子任务。", {
             "tasks": {"type": "array", "minItems": 1, "maxItems": 3, "items": {
                 "type": "object", "additionalProperties": False,
@@ -234,6 +361,46 @@ class PlanCoordinatorTools(PlanTools):
             "instruction": "所有任务引用参数（包括名称含 id 的参数）优先用返回的短 name。确认后不能修改计划；若用户编辑使版本变化，委派 reviewer 审查 confirmed-plan，收集结果后再 publish_plan。",
         }, ensure_ascii=False)
 
+    def repair_tool_call(self):
+        return self.structured("coordinate_plan_review", EducationTools.input(self, []))
+
+    async def worker(self, role, name, instructions, inputs):
+        admitted = await self.collaboration.delegate({"tasks": [{
+            "role": role, "name": name, "instructions": instructions, "input_task_ids": inputs,
+        }]})
+        if not admitted["accepted"]:
+            raise GatewayError("PLAN_HANDOFF_FAILED", " ".join(admitted["errors"]))
+        task_id = admitted["tasks"][0]["id"]
+        result = await self.collaboration.collect({"task_ids": [task_id]})
+        task = result["tasks"][0]
+        if task["status"] != "completed":
+            raise GatewayError(task.get("error_code") or "PLAN_HANDOFF_FAILED", f"{role} 未能完成交付")
+        return task
+
+    async def coordinate(self, _args):
+        review_brief = "核对目标、先修、起点、预算、资料与可验证的学习成果。发现具体问题时退回并指出修改方法。"
+        try:
+            if self.state.get("plan_confirmed"):
+                digest = plan_digest(self.state["plan"])
+                if digest == self.state.get("approved_plan_digest"):
+                    return await self.publish({})
+                review = await self.worker("reviewer", "confirm-" + digest[:32], review_brief,
+                                           [self.state["confirmed_plan_task_id"]])
+                if review["artifact"]["approved"]:
+                    return await self.publish({"review_task_id": review["id"]})
+                return await self.failure({"message": review["artifact"]["summary"]})
+            research = await self.worker("researcher", "course-research", "查阅可用资料并说明教学依据、学习者起点与资料缺口。", [])
+            inputs = [research["id"]]
+            for revision in range(self.deps.settings.agent_collaboration_max_revisions + 1):
+                draft = await self.worker("planner", f"teaching-{revision}", "根据学习目标和研究依据设计教学活动。有审查意见时修订旧草案。", inputs)
+                review = await self.worker("reviewer", f"review-{revision}", review_brief, [draft["id"]])
+                if review["artifact"]["approved"]:
+                    return await self.submit_reviewed({"draft_task_id": draft["id"], "review_task_id": review["id"]})
+                inputs = [research["id"], draft["id"], review["id"]]
+            return await self.failure({"message": review["artifact"]["summary"]})
+        except GatewayError as exc:
+            return await self.failure({"message": f"{exc.code}：{exc.message}"})
+
     async def submit_reviewed(self, args):
         try:
             draft = self.collaboration.resolve(args["draft_task_id"])
@@ -243,17 +410,43 @@ class PlanCoordinatorTools(PlanTools):
         artifact, verdict = draft.get("artifact") or {}, review.get("artifact") or {}
         if draft["role"] != "planner" or review["role"] != "reviewer" or not verdict.get("approved") or verdict.get("draft_digest") != artifact.get("digest"):
             return self.collaboration.handoff_error("必须引用同一版本已通过独立审查的规划草案")
-        self.state.update({k: copy.deepcopy(artifact.get(k) or []) for k in ("evidences", "web_results", "resources")})
-        result = await PlanTools.submit(self, {"plan": artifact["plan"], "goal_outline": artifact.get("goal_outline") or {}})
-        if result["accepted"]:
-            if plan_digest(self.state["plan"]) != verdict["draft_digest"]:
-                self.record.pending, self.record.status = None, "running"
-                return {"accepted": False, "errors": ["程序修正改变了已审查内容，需要重新规划和审查"]}
-            self.state["approved_plan_digest"] = verdict["draft_digest"]
-            self.state["plan_review"] = copy.deepcopy(verdict)
-            self.record.pending["review"] = copy.deepcopy(verdict)
-            self.record.pending["agents"] = [self.collaboration.public(t) for t in self.collaboration.tasks.values()]
-        return result
+        plan = copy.deepcopy(artifact["plan"])
+        resources = copy.deepcopy(artifact.get("resources") or [])
+        if plan_digest(plan) != verdict["draft_digest"]:
+            return self.collaboration.handoff_error("草案内容与已审查版本不一致")
+        allowed, _ = self.scope_resources(resources)
+        if len(allowed) != len(resources):
+            return self.collaboration.handoff_error("审核资料超出当前课程权限")
+        issues = plan_issues(plan, self.state, resources=resources)
+        if issues:
+            return {"accepted": False, "errors": [v["message"] for v in issues]}
+        self.state.update({k: copy.deepcopy(artifact.get(k) or []) for k in ("evidences", "web_results")})
+        outline = normalize_goal(self.state, artifact.get("goal_outline") or {})
+        self.state.update(plan=plan, resources=resources, parsed_goal=outline["parsed_goal"],
+                          goal_analysis=outline["goal_analysis"], skill_gaps=outline["skill_gaps"],
+                          approved_plan_digest=verdict["draft_digest"], plan_review=copy.deepcopy(verdict))
+        self.record.pending = {
+            "kind": "plan_confirm", "plan": plan, "resources": resources, "review": copy.deepcopy(verdict),
+            "goal_analysis": outline["goal_analysis"], "skill_gaps": outline["skill_gaps"],
+            "plan_mode": self.state.get("plan_mode") or "goal_only",
+            "agents": [self.collaboration.public(t) for t in self.collaboration.tasks.values()],
+        }
+        self.record.status = "awaiting_confirmation"
+        self.trace(node="draft_plan", event="drafted", plan_generation_mode="team")
+        return {"accepted": True, "status": "awaiting_confirmation"}
+
+    def confirm(self, decision):
+        if not isinstance(decision, dict) or decision.get("approved") is not True:
+            return super().confirm(decision)
+        edited = decision.get("plan")
+        if edited is not None:
+            plan = _edited_plan(edited)
+            issues = plan_issues(plan, self.state, resources=self.state.get("resources") or [])
+            if issues or any(sum(t["minutes"] for t in day["tasks"]) > _daily_budget(self.state) for day in _iter_days(plan)):
+                raise GatewayError("PLAN_EDIT_INVALID", "请检查编辑后的步骤、资料和每日时长。")
+            self.state["plan"] = plan
+        self.state["plan_confirmed"] = True
+        self.record.pending = None
 
     async def publish(self, args):
         digest = plan_digest(self.state["plan"])

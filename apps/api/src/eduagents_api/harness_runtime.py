@@ -12,11 +12,33 @@ from eduagents_core.gateway.base import ChatResult, StreamDelta
 from eduagents_core.harness.gateway import HarnessGateway, validate_installation
 from eduagents_core.harness.task import AgentTask, TaskRecord, refresh_memory_context
 from psycopg_pool import AsyncConnectionPool
-from sqlalchemy import text
+from sqlalchemy import or_, select, text
 
 from .db import tenant_session
+from .models import Chunk, Document
 
 _KINDS = ("qa", "quiz", "plan", "tutor", "chat", "researcher", "planner", "reviewer")
+
+
+async def section_sources(state, anchor, heading):
+    """Read a bounded section around an authorized hit from the same document."""
+    if anchor["kb_id"] not in state.get("kb_ids", []):
+        return []
+    tenant_id = state["tenant_id"]
+    org_ids = tuple(owner for owner in (state.get("owner_ids") or []) if owner != tenant_id)
+    async with tenant_session(tenant_id, org_ids=org_ids) as session:
+        rows = (await session.scalars(
+            select(Chunk).join(Document, Document.id == Chunk.doc_id).where(
+                Document.id == uuid.UUID(anchor["doc_id"]),
+                Document.kb_id == uuid.UUID(anchor["kb_id"]),
+                Chunk.parent_id.isnot(None),
+                or_(Chunk.heading_path == heading, Chunk.heading_path.startswith(f"{heading} > ", autoescape=True)),
+            ).order_by(Chunk.heading_path, Chunk.id).limit(20)
+        )).all()
+        return [{
+            "chunk_id": str(row.id), "doc_id": str(row.doc_id), "kb_id": anchor["kb_id"],
+            "text": row.text, "heading_path": row.heading_path, "page_start": row.page_start,
+        } for row in rows]
 
 
 class PostgresTaskStore:
@@ -25,32 +47,33 @@ class PostgresTaskStore:
         self.child_slots = child_slots
         self._save_locks = weakref.WeakValueDictionary()
 
-    async def load(self, thread_id):
+    async def load(self, thread_id, *, check_running=False):
         _, user_id, _ = HarnessRuntime.parse_thread_id(thread_id)
+        query = text(
+            "SELECT state,status,pending,native_session_id,native_archive FROM harness_sessions "
+            "WHERE thread_id=:id AND user_id=:uid"
+        )
+        params = {"id": thread_id, "uid": user_id}
+        interrupted = False
         async with tenant_session(user_id) as session:
-            row = (
-                (
-                    await session.execute(
-                        text(
-                            "SELECT state,status,pending,native_session_id,native_archive FROM harness_sessions "
-                            "WHERE thread_id=:id AND user_id=:uid"
-                        ),
-                        {"id": thread_id, "uid": user_id},
-                    )
+            row = (await session.execute(query, params)).mappings().first()
+            if check_running and row and row["status"] == "running":
+                unlocked = await session.scalar(
+                    text("SELECT pg_try_advisory_xact_lock(hashtextextended(:id, 0))"),
+                    {"id": thread_id},
                 )
-                .mappings()
-                .first()
-            )
-        return (
-            TaskRecord(
-                dict(row["state"]),
-                row["status"],
-                row["pending"],
-                row["native_session_id"],
-                dict(row["native_archive"]),
-            )
-            if row
-            else TaskRecord()
+                if unlocked:
+                    # The writer may have completed between the read and the probe.
+                    row = (await session.execute(query, params)).mappings().first()
+                    interrupted = bool(row and row["status"] == "running")
+        if not row:
+            return TaskRecord()
+        state = dict(row["state"])
+        if interrupted:
+            state["failure_code"] = "HARNESS_INTERRUPTED"
+        return TaskRecord(
+            state, "failed" if interrupted else row["status"], row["pending"],
+            row["native_session_id"], dict(row["native_archive"]),
         )
 
     async def save(self, thread_id, record):
@@ -154,8 +177,8 @@ class HarnessRuntime:
         if self._pool:
             await self._pool.close()
 
-    async def load_task(self, thread_id):
-        return await self._store.load(thread_id)
+    async def load_task(self, thread_id, *, check_running=False):
+        return await self._store.load(thread_id, check_running=check_running)
 
     async def task_for(self, kind, thread_id, payload):
         parent, name = "", ""

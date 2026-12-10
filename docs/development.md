@@ -5,7 +5,7 @@
 ## 环境
 
 - Linux 或 WSL、Python 3.12、Node.js 22、npm、GNU Make 和 `flock`
-- PostgreSQL 16、Redis 7、Qdrant 1.18
+- PostgreSQL 16、Redis 7、Milvus 3.0.7。已有 Qdrant 索引可暂时保留原后端。
 - DeepSeek Harness SDK `0.2.2rc2`。对应平台的 Python wheel 包含运行时
 - 文件存储默认使用本地目录，可按配置接入 MinIO
 
@@ -22,7 +22,7 @@ make env-check
 
 ## 依赖服务
 
-已有服务时，把 `DATABASE_URL`、`MIGRATION_DATABASE_URL`、`REDIS_URL` 和 `QDRANT_URL` 指向开发环境。迁移连接需要建表及创建应用角色的权限，API 使用独立的应用角色。
+已有服务时，在 `.env` 设置 `DATABASE_URL`、`MIGRATION_DATABASE_URL`、`REDIS_URL` 和 `MILVUS_URI`。迁移连接需要建表及创建应用角色的权限，API 使用独立的应用角色。
 
 使用容器启动一套开发依赖时，以下端口与 `.env.example` 一致。端口已占用时，可映射到其他端口并同步调整连接地址。
 
@@ -34,13 +34,42 @@ docker run -d --name suwen-dev-postgres \
 docker run -d --name suwen-dev-redis \
   -p 127.0.0.1:6379:6379 -v suwen-dev-redis:/data redis:7-alpine redis-server --appendonly yes
 
-docker run -d --name suwen-dev-qdrant \
-  -p 127.0.0.1:6333:6333 -v suwen-dev-qdrant:/qdrant/storage qdrant/qdrant:v1.18.3
+docker compose -p suwen-ai-milvus -f compose.milvus.yml up -d --wait
 ~~~
 
 首次启动时，用 `docker exec suwen-dev-postgres pg_isready -U edu -h 127.0.0.1 -d eduagents`
-确认数据库已就绪。Redis 可使用 `docker exec suwen-dev-redis redis-cli ping` 检查，Qdrant 可访问
-`http://127.0.0.1:6333/healthz`。
+确认数据库已就绪。Redis 可使用 `docker exec suwen-dev-redis redis-cli ping` 检查。
+Compose 使用 Milvus Standalone、内嵌 etcd 和持久化数据卷。默认仅在回环地址发布 19530 端口，
+内存上限可通过 `MILVUS_MEMORY_LIMIT` 配置。
+
+### 将 Milvus 放在独立服务器
+
+将 `compose.milvus.yml` 放到服务器上的独立目录并执行上述 Compose 命令。同机的 API 和
+Worker 使用 `MILVUS_URI=http://127.0.0.1:19530`。应用在另一台机器上时使用私网连接，
+或者保持 Compose 的回环绑定。下面的命令把服务器端口转发到应用所在环境。
+
+~~~bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:19530:127.0.0.1:19530 deploy@server
+~~~
+
+应用和 SSH 客户端运行在同一环境时，转发端口也使用 `MILVUS_URI=http://127.0.0.1:19530`。
+已有认证的 Milvus 部署通过环境变量 `MILVUS_TOKEN` 提供令牌。
+
+### 迁移已有 Qdrant 索引
+
+1. 暂停 API 和 Worker 对源索引的写入，保持 Qdrant 可读，并保留当前的 Embedding 配置。
+2. 用以下命令把已保存的稠密、稀疏向量及元数据复制到新集合。源连接默认取现有设置，也可通过
+   `--source-url` 或 `--source-path` 显式指定。脚本逐批核对 ID、租户、知识库、文档及最终点数。
+
+   ~~~bash
+   python scripts/migrate_qdrant_to_milvus.py --target-uri http://127.0.0.1:19530 --target-collection eduagents_chunks
+   ~~~
+
+3. 确认脚本输出 `verified`，用[只读对账命令](#常见故障)核对 PostgreSQL 和目标集合，再设置
+   `VECTOR_STORE_BACKEND=milvus`、`MILVUS_URI` 和输出中的 `MILVUS_COLLECTION`，重启 API 和 Worker。
+   确认就绪探针的 `checks.milvus` 为 `ok`，再在原有知识库验证检索与引用。
+
+迁移不修改源集合及 PostgreSQL，答案语义缓存会在目标后端重新填充。回切之前，需要同步切换期间新增、删除或重建的资料索引。
 
 ## 初始化与启动
 
@@ -56,6 +85,54 @@ Web 默认使用端口 3000，API 默认使用 8000。API 代理目标可通过 
 启动后访问 [API 就绪检查](http://127.0.0.1:8000/api/health/ready)。
 
 执行 `make seed` 可以导入演示教材并创建开发账号。脚本会打印账号和生成的知识库 ID。
+
+## Linux 服务器部署
+
+使用 Docker Compose 2.30 或更新版本。应用容器使用 Linux 主机网络，API、Web 和数据服务的默认监听地址都是回环地址。
+PostgreSQL 18、Redis 8 和 Milvus 使用持久化卷。API 和 Worker 共享 `objects/` 保存资料原件。
+
+在部署目录的 `.env` 设置 `SUWEN_POSTGRES_PASSWORD` 和 `SUWEN_REDIS_PASSWORD`，再启动依赖。
+
+~~~bash
+docker compose -p suwen-ai-core -f compose.core.yml up -d --wait
+docker compose -p suwen-ai-milvus -f compose.milvus.yml up -d --wait
+mkdir -p objects
+~~~
+
+参照 `.env.example` 创建权限为 600 的 `runtime.env`。每行使用无引号的 `KEY=VALUE`，
+连接 PostgreSQL 的回环端口 15432、Redis 的回环端口 16379 和 Milvus 的回环端口 19530。
+保留迁移前的签名和加密设置，或为全新实例生成 `JWT_SECRET` 等密钥。
+API 和 Worker 的 `DATABASE_URL` 使用 `edu_app`，`WEB_ORIGIN` 默认是 `http://127.0.0.1:13000`。
+
+~~~bash
+docker compose -p suwen-ai-app -f compose.app.yml build api web
+~~~
+
+全新数据库先执行迁移。将管理员 DSN 放进当前终端的 `MIGRATION_DATABASE_URL` 环境变量，
+用一次性容器运行下列命令。迁移创建 `edu_app` 后，在 PostgreSQL 中用 `\password edu_app`
+设置与 `runtime.env` 一致的应用口令。
+
+~~~bash
+docker compose -p suwen-ai-app -f compose.app.yml run --rm -e MIGRATION_DATABASE_URL api python -m alembic upgrade head
+~~~
+
+如需 CPU 推理，先部署[独立 Embedding](#独立-embedding-服务)，再用以下命令启动聊天模型。
+
+~~~bash
+docker compose -p suwen-ai-app -f compose.app.yml --profile cpu-chat up -d --wait chat
+docker compose -p suwen-ai-app -f compose.app.yml --profile cpu-chat exec chat ollama pull qwen3:4b-instruct-2507-q4_K_M
+~~~
+
+将 `OLLAMA_BASE_URL` 和 `OLLAMA_EMBEDDING_BASE_URL` 分别指向 `http://127.0.0.1:11436` 和
+`http://127.0.0.1:11434`，设置所用模型和运行模式，并为 CPU 实例将 GPU 校验设为 false。
+
+~~~bash
+docker compose -p suwen-ai-app -f compose.app.yml up -d --no-build api worker web
+curl -fsS http://127.0.0.1:13000/api/health/ready
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:13000:127.0.0.1:13000 deploy@server
+~~~
+
+打开浏览器访问 `http://127.0.0.1:13000`。前端代理同源的 API 请求，应用端口通过 SSH 转发访问。
 
 ## 模型模式
 
@@ -89,15 +166,47 @@ OLLAMA_CHAT_MODEL=qwen3:4b-instruct-2507-q4_K_M
 OLLAMA_REQUIRE_GPU=true
 MEMORY_SEMANTIC_MODE=auto
 RETRIEVAL_ENABLE_RERANK=false
+RETRIEVAL_CANDIDATE_K=64
+RETRIEVAL_LOCAL_EVIDENCE=true
 WORKER_MAX_JOBS=1
 ~~~
 
-教材和语义记忆共享 Ollama。嵌入客户端按四条一批串行请求 1024 维向量。
-开启 `OLLAMA_REQUIRE_GPU=true` 时，API 和 Worker 在启动阶段核对模型的 `size_vram` 和 `size`。无法完全驻留 GPU 时启动失败。
+教材和语义记忆使用同一 BGE-M3 Embedding 服务。客户端按四条一批串行请求 1024 维向量。
+开启 `OLLAMA_REQUIRE_GPU=true` 时，API 和 Worker 在启动阶段核对要求 GPU 的模型的 `size_vram` 和 `size`。无法完全驻留 GPU 时启动失败。
 可在服务日志查 `ollama_gpu_verified`，或在运行时访问 `/api/ps`。单模型调度时两种模型轮流占用显存。
 设置 `OLLAMA_CHAT_MODEL` 后，文本生成和来源核验均使用本地模型，关闭该模型开关即可使用配置的云网关。
+在上述配置下，向量和关键词检索分别取 64 个候选。当两路首选属于不同小节时，本地模型分批阅读融合结果中的前 32 段，
+选出能直接回答问题的原句。服务端在候选正文中核对引文，保留混合检索的首条并最多提升两个有直接依据的片段。
+同一小节的双路首选走原有排序。模型不可用或引文无法核实时仍返回混合检索结果。引文选择不会开启问答的高置信度快路径。
+启用该配置时，课程问答首先检索用户原问题。若已找到直接作答的原句，答题 Agent 可选择原句并附上片段引用；
+服务端核对正文后原样展示。原句不足时，继续按课程资料作答或说明依据不足。
 模型用法见 [Ollama embed](https://docs.ollama.com/api/embed) 和
 [运行中模型的显存字段](https://docs.ollama.com/api/ps)。
+
+### 独立 Embedding 服务
+
+可以将 `compose.embedding.yml` 放到单独的 CPU 服务器。镜像支持 Linux ARM64 和 AMD64，模型文件保存在持久化卷。
+
+~~~bash
+docker compose -p suwen-ai-embedding -f compose.embedding.yml up -d --wait
+docker compose -p suwen-ai-embedding -f compose.embedding.yml exec ollama ollama pull bge-m3:latest
+~~~
+
+服务默认绑定服务器回环地址 11434。应用端可以通过 SSH 转发连接。
+
+~~~bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:11435:127.0.0.1:11434 deploy@server
+~~~
+
+~~~dotenv
+EMBEDDING_MODE=ollama
+OLLAMA_EMBEDDING_BASE_URL=http://127.0.0.1:11435
+OLLAMA_EMBEDDING_REQUIRE_GPU=false
+~~~
+
+API 和 Worker 在同一个环境中用以上配置连接 Embedding。聊天和来源选择由 `OLLAMA_BASE_URL`
+及各模型档位控制。省略 Embedding 专用设置时，客户端使用原 Ollama 地址并继承 GPU 策略。
+迁移到其他主机时核对 `/api/tags` 中的模型摘要和输出维度。切换模型权重时应为新向量空间重建索引。
 
 启动服务并准备演示账号后，可将《动手学深度学习》中文教材导入新知识库，再运行课程评测。
 
@@ -113,13 +222,20 @@ python -m eval.run_course_rag --demo --output /tmp/eduagents-deep-learning-cours
 原文与许可证见 [D2L 中文教材仓库](https://github.com/d2l-ai/d2l-zh/tree/e6b18ccea71451a55fcd861d7b96fddf2587b09a)。
 
 该评测的教材索引包含 1585 个父块和 3374 个可检索子块，逐个核对了 PostgreSQL 与 Qdrant 的子块 ID 和租户。
-15 道章节题中，14 道的指定小节排在第一；GPU 异步计时题未进入前三。8 道聊天均未使用答案缓存，5 道课内题
+原 20 候选、关闭重排的基线中，15 道章节题有 14 道的指定小节排在第一，GPU 异步计时题未进入前三。8 道聊天均未使用答案缓存，5 道课内题
 通过内容检查并引用了可打开的指定章节，3 道资料外题在检索后以 `insufficient_evidence` 拒答。
 首次测量发现关键词检查漏掉交并比解释中的错误，复测增加了矛盾表述检查。这组结果用于回归，样本数量不足以估计整门课的教学正确率。
 该次串行评测耗时 272 秒。RTX 5060 Laptop 的整卡显存采样峰值为 3839 MiB，
 WSL 的 7797 MiB 内存中最低有 3496 MiB 可用。API、Worker、评测及其子进程合计 PSS 的采样峰值为 1154 MiB。
 
-已有教材切换时先停写入索引的 API 和 Worker，保留原配置，执行
+启用本地引文选择后，通过同一课程的 HTTP 检索接口重跑 15 道有标注题，指定小节 15/15 进入前三，
+其中 14/15 仍排第一。GPU 计时原题排第三，另外两种问法中直接解释异步执行的原文分别排第一和第二。
+三次均使用返回的片段 ID 成功打开了原文。另用 Qwen3 4B 通过 Ollama GPU 推理把原题连续问了两次。
+两次回答都解释了前端返回时后端可能仍在执行，并说明了同步计时的方法。按回答正文的编号打开引用，
+两次均定位到「计算性能 > 异步计算 > 通过后端异步处理」。平方误差对照题给出了单样本损失公式，
+三道课程未收录的问题均拒答且引用数为零。这组问答使用内存任务存储。
+
+已有 Qdrant 教材切换 Embedding 时先停写入索引的 API 和 Worker，保留原配置，执行
 `EMBEDDING_MODE=ollama python scripts/reembed_ollama.py`。
 脚本分页重建独立集合，并复核新旧所有片段的 ID 与内容散列。核对成功后切换配置、重启服务。
 原集合保留迁移时的内容，后续新增资料需在回切时重新索引。
@@ -130,9 +246,11 @@ WSL 的 7797 MiB 内存中最低有 3496 MiB 可用。API、Worker、评测及�
 [Qdrant Hybrid Queries](https://qdrant.tech/documentation/concepts/hybrid-queries/)。
 
 ~~~bash
-EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --no-sparse --output /tmp/eduagents-dense.md
-EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --output /tmp/eduagents-hybrid.md
+EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --vector-backend qdrant --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --no-sparse --output /tmp/eduagents-dense.md
+EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --vector-backend qdrant --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --output /tmp/eduagents-hybrid.md
 ~~~
+
+用 `--vector-backend milvus` 可在配置的 Milvus 服务上复跑。指定 `--corpus-dir` 时会创建独立临时集合并在结束后清理。
 
 这组实验使用 RTX 5060 Laptop。三本合成教材共 60 题，其中 54 题有答案。
 
@@ -188,6 +306,11 @@ make migrate-legacy
 压缩、取消、BYOK 与计量。测试替身生成的内容明确标记为开发桩，不能用于模型质量结论。
 
 ## 验证命令
+
+GitHub Actions 在 `course-learning` 的推送和指向 `main`、`course-learning` 的 PR 上运行静态检查、
+单测、隔离集成测试、迁移回归、真实 Milvus 的索引回归及 Web 构建。模型回归使用确定性替身；
+需要模型密钥、GPU 或人工判断的评测按本节命令单独运行。Web 测试默认使用一个进程，
+可通过 `WEB_TEST_WORKERS` 调整。
 
 后端静态检查与单测：
 
@@ -247,10 +370,19 @@ python eval/run_agent_ablation.py \
   --output /tmp/eduagents-plan-gpu.json
 ~~~
 
-在 RTX 5060 Laptop 上用 `qwen3:4b-instruct-2507-q4_K_M` 对
+在调整本地团队交接前，RTX 5060 Laptop 上用 `qwen3:4b-instruct-2507-q4_K_M` 对
 `plan-simple-units` 和 `plan-complex-transfer` 各跑一轮，直接生成和单 Agent
 都交付了 2/2 份草案，三角色协作交付了 0/2 份。三种架构均有 0/2 份通过全部质量检查。
-这是两个开发用例的结果，该模型在这组题上的协作开销还没有带来合格交付。
+当时的协作实现未能在这两个用例上交付合格草案。
+
+本地 `team` 通过独立 Harness 会话完成研究、规划和教学审查。协调工具从实际返回值传递任务 ID，
+规划员基于研究资料写活动，服务端编排日期、时长和步骤依赖。独立审查会话按草案重算先修顺序、起点、每日预算与复习依赖，
+再由审查模型核对原文对活动的支持程度，以及教学与练习能否实现目标；六项结果和依据均随审查交付。
+退回的稿件与审查意见一起交给下一位规划员，改稿需要重新审查。审查通过后等待用户确认，用户编辑的版本也需要独立复审。
+
+使用同一 Qwen 4B、8192 token 上下文，将三天几何、速度换算、二分查找验证表三个用例各运行两次，
+六次均通过确认流程和五项计划约束，三次在独立审查退回后修改并通过。六次的同模型匿名质量评分均为 4/4。
+课程资料和预期约束为固定评测输入，这些结果只覆盖上述用例。
 
 对照当前产品默认方案时可以指定两组，模型、目标和教材保持一致。命令固定串行运行。
 
@@ -400,19 +532,22 @@ make migration-check
 | Python 环境检查失败 | 确认已激活 Python 3.12 环境且 `PY_ENV` 指向该环境，再运行 `make env-check` |
 | API 报缺表或列 | `make migrate && make migration-check` |
 | PostgreSQL/Redis 未就绪 | 检查开发服务进程和连接地址。容器启动时可用 `docker logs` 查看日志 |
-| Qdrant 未就绪 | `curl http://127.0.0.1:6333/healthz` |
+| Milvus 未就绪 | 检查容器健康、SSH 转发和 `MILVUS_URI`，复核 `/api/health/ready` |
 | 异步任务不执行 | 确认 `make worker` 进程和 API ready 心跳 |
 | Web 类型或构建异常 | `cd apps/web && npm ci && npm run build` |
 | 页面认证异常 | Web 与 API 都使用 `127.0.0.1`，保持 cookie 同源口径 |
-| 检索始终零命中 | 用 `scripts/check_vector_drift.py` 检查 PG 与 Qdrant 是否脱节 |
+| 检索始终零命中 | 用 `scripts/check_vector_drift.py` 检查 PG 与当前向量库是否脱节 |
 
-本地向量对账要求显式只读 DSN，默认不修改数据：
+向量对账使用显式目标和有读取权限的 DSN。
 
 ~~~bash
-export READONLY_DATABASE_URL='<local PostgreSQL DSN>'
-export READONLY_QDRANT_URL='http://127.0.0.1:6333'
+export READONLY_DATABASE_URL='<PostgreSQL DSN>'
+export READONLY_MILVUS_URI='http://127.0.0.1:19530'
+export READONLY_MILVUS_COLLECTION='eduagents_chunks'
 python scripts/check_vector_drift.py
 ~~~
+
+旧 Qdrant 部署使用 `READONLY_QDRANT_URL` 替代两个 `READONLY_MILVUS_*` 变量。
 
 ## 提交前
 

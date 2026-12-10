@@ -22,14 +22,19 @@ def stub_text(req: ChatRequest) -> str:
         (message_text(m.content) for m in reversed(req.messages) if m.role == "user"), ""
     )
     digest = xxhash.xxh64_hexdigest(f"{req.tier.value}|{last_user}".encode())[:8]
-    if req.feature == "qa_verify_support":
+    if req.feature in {"qa_verify_support", "qa_verify_citations"}:
         try:
             data = json.loads(last_user)
             sources = data["sources"]
             verified = bool(sources) and data["answer"] == cited_excerpt(sources)
         except (ValueError, KeyError, TypeError):
             verified = False
-        return json.dumps({"supported": verified, "unsupported_claims": [] if verified else ["缺少原文依据"]})
+        review = {"supported": verified, "unsupported_claims": [] if verified else ["缺少原文依据"]}
+        if verified and req.feature == "qa_verify_citations":
+            review["citations"] = [
+                {"label": index, "quotes": [source["text"][:120]]} for index, source in enumerate(sources, 1)
+            ]
+        return json.dumps(review)
     if req.json_mode:
         # Valid JSON so downstream parsers don't crash in dev pipelines.
         safe = last_user[:80].replace('"', "'").replace("\n", " ")

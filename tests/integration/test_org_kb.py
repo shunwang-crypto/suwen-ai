@@ -202,12 +202,12 @@ async def test_org_shared_kb_full_slice(client):
     from eduagents_core.embedding.rerankers import create_reranker
     from eduagents_core.embedding.sparse import Bm25SparseEncoder
     from eduagents_core.retrieval.service import RetrievalService
-    from eduagents_core.vectorstore.qdrant_store import QdrantStore
+    from eduagents_core.vectorstore import create_vector_store
 
     settings = get_settings()
     service = RetrievalService(
         settings, create_embedder(settings), Bm25SparseEncoder(),
-        QdrantStore(settings), create_reranker(settings),
+        create_vector_store(settings), create_reranker(settings),
     )
     result = await service.retrieve(
         [member_id, org_id], [personal_kb_id, org_kb_id], "泰勒公式与贝叶斯定理"

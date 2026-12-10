@@ -68,6 +68,7 @@ export interface TutorSessionState {
   stuck_type: string;
   session_summary: string;
   pending: boolean;
+  interrupted?: boolean;
 }
 
 /** 服务端 submit_tutor_reply 保存的定性辅导小结。 */

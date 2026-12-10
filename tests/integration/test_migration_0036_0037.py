@@ -10,7 +10,7 @@ import asyncpg
 import pytest
 from sqlalchemy.engine import make_url
 
-from .test_migration_0012 import _alembic, _fetch, _run_in_database
+from .test_migration_0012 import _alembic, _connect_as_app, _fetch, _run_in_database
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("MIGRATION_TESTS") != "1",
@@ -110,17 +110,6 @@ async def _seed_fixture(database_url: str) -> dict[str, str]:
     finally:
         await conn.close()
     return ids
-
-
-async def _connect_as_app(database_url: str) -> asyncpg.Connection:
-    url = make_url(database_url)
-    return await asyncpg.connect(
-        user="edu_app",
-        password="edu",
-        host=url.host,
-        port=url.port or 5432,
-        database=url.database,
-    )
 
 
 async def _set_context(

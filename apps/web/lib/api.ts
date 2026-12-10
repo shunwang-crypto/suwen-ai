@@ -40,13 +40,15 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId?: string;
+  readonly retryAfterMs?: number;
 
-  constructor(status: number, code: string, message: string, requestId?: string) {
+  constructor(status: number, code: string, message: string, requestId?: string, retryAfterMs?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.requestId = requestId;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -69,7 +71,14 @@ export async function parseErrorResponse(res: Response): Promise<ApiError> {
   } catch {
     // 保留兜底提示
   }
-  return new ApiError(res.status, code, message, requestId);
+  const retryAfter = res.headers.get("Retry-After")?.trim();
+  const delay = retryAfter && (/^\d+$/.test(retryAfter)
+    ? Number(retryAfter) * 1000
+    : Date.parse(retryAfter) - Date.now());
+  const retryAfterMs = typeof delay === "number" && Number.isFinite(delay)
+    ? Math.max(0, delay)
+    : undefined;
+  return new ApiError(res.status, code, message, requestId, retryAfterMs);
 }
 
 // 刷新去重：并发 401 只发一次 refresh。

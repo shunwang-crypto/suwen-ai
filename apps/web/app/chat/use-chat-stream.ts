@@ -25,7 +25,8 @@ import type {
   TokenEventData,
   TraceEventData,
 } from "@/lib/types";
-import { genId, normalizeAnswerCitations, rememberChatSession } from "./view-helpers";
+import { recoverChatHistory } from "./run-recovery";
+import { genId, historyToMessages, normalizeAnswerCitations, rememberChatSession } from "./view-helpers";
 import type { SessionIndicator } from "./view-helpers";
 
 export interface UseChatStreamOptions {
@@ -159,11 +160,14 @@ export function useChatStream(options: UseChatStreamOptions) {
       setMessages((prev) => [...prev, userMsg, asstMsg]);
       setStreaming(true);
       setActiveRunId(null);
-      const runEpoch = viewEpochRef.current;
+      const runEpoch = ++viewEpochRef.current;
 
       const controller = new AbortController();
       abortRef.current = controller;
-      let accepted = false;
+      const isCurrent = () => viewEpochRef.current === runEpoch && !controller.signal.aborted;
+      let sessionId: string | null = null;
+      let terminalEvent = false;
+      let streamError: unknown;
 
       try {
         const body = {
@@ -183,7 +187,8 @@ export function useChatStream(options: UseChatStreamOptions) {
           switch (msg.event) {
             case "session": {
               const d = msg.data as SessionEventData;
-              accepted = true;
+              if (sessionId === d.session_id) break;
+              sessionId = d.session_id;
               setActiveSessionId(d.session_id);
               setActiveRunId(d.run_id);
               setSessionIndicators((prev) => ({
@@ -261,6 +266,7 @@ export function useChatStream(options: UseChatStreamOptions) {
             }
             case "done": {
               const d = msg.data as DoneData;
+              terminalEvent = true;
               patchMsg(asstId, (m) => {
                 const normalized = normalizeAnswerCitations(m.content, d.selected_citations ?? m.citations);
                 return {
@@ -288,15 +294,17 @@ export function useChatStream(options: UseChatStreamOptions) {
             }
             case "error": {
               const d = msg.data as ErrorEventData;
+              terminalEvent = true;
               patchMsg(asstId, (m) => ({
                 ...m,
                 errorText: d.message || d.code,
               }));
-              if (activeSessionId) {
+              const id = sessionId ?? activeSessionId;
+              if (id) {
                 setSessionIndicators((prev) => {
-                  if (!(activeSessionId in prev)) return prev;
+                  if (!(id in prev)) return prev;
                   const next = { ...prev };
-                  delete next[activeSessionId];
+                  delete next[id];
                   return next;
                 });
               }
@@ -306,33 +314,54 @@ export function useChatStream(options: UseChatStreamOptions) {
               break; // 未知事件向前兼容：忽略
           }
         }
-      } catch (err) {
-        if (err instanceof Error && err.name === "AbortError") {
-          // 切换会话/页面只是解绑订阅，后台继续；只有显式停止才标记半截回答。
-          if (
-            stoppedControllersRef.current.has(controller) &&
-            viewEpochRef.current === runEpoch
-          ) {
-            patchMsg(asstId, (m) => ({
-              ...m,
-              truncated: true,
-              stalled: false,
-            }));
+      } catch (error) {
+        streamError = error;
+      }
+
+      try {
+        if (!isCurrent()) {
+          // 切换会话只解绑订阅；显式停止才在原消息上标记半截回答。
+          if (stoppedControllersRef.current.has(controller) && viewEpochRef.current === runEpoch) {
+            patchMsg(asstId, (m) => ({ ...m, truncated: true, stalled: false }));
           }
-        } else {
+          return;
+        }
+        if (terminalEvent) return;
+        if (!sessionId) throw streamError ?? new Error("连接已中断，请重试本次提问");
+
+        // 已收到会话 ID 时只恢复该会话，避免重复提交同一个模型任务。
+        patchMsg(asstId, (m) => ({ ...m, stalled: true }));
+        const history = await recoverChatHistory(sessionId, isCurrent, { signal: controller.signal });
+        if (!history || !isCurrent()) return;
+        const id = sessionId;
+        setSessionIndicators((prev) => {
+          if (!(id in prev)) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        if (history.at(-1)?.role !== "assistant" || history.at(-2)?.content !== text) {
+          throw new Error("未能取回这次回答，请重试本次提问");
+        }
+        setMessages(historyToMessages(history));
+        setActiveCitation(null);
+        setCitationMsgId(null);
+        void loadSessions();
+      } catch (err) {
+        if (isCurrent()) {
           const msg =
             err instanceof ApiError
               ? err.message
               : err instanceof Error
                 ? err.message
                 : "网络异常，请稍后重试";
-          patchMsg(asstId, (m) => ({ ...m, errorText: msg }));
-        }
-        if (!accepted && sentAttachments.length > 0) {
-          setAttachments((prev) => [...sentAttachments, ...prev]);
+          patchMsg(asstId, (m) => ({ ...m, errorText: msg, stalled: false }));
+          if (!sessionId && sentAttachments.length > 0) {
+            setAttachments((prev) => [...sentAttachments, ...prev]);
+          }
         }
       } finally {
-        if (viewEpochRef.current === runEpoch) {
+        if (viewEpochRef.current === runEpoch && (!abortRef.current || abortRef.current === controller)) {
           patchMsg(asstId, (m) => ({
             ...m,
             timeline: m.timeline.filter(

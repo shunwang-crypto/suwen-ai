@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import delete, select, text
 
 from ..db import tenant_session
-from ..deps import AuthContext, api_rate_limited
+from ..deps import AuthContext, api_rate_limited, status_poll_rate_limited
 from ..models import ChatAttachment, ChatMessage, ChatSession
 from ..schemas import MessageOut, SessionOut, SessionRename
 from .chat_support import _active_runs, _session_runs
@@ -15,7 +15,9 @@ router = APIRouter(prefix="/api/chat", tags=["chat"])
 
 
 @router.get("/sessions/{session_id}/run")
-async def session_run_status(session_id: uuid.UUID, ctx: AuthContext = Depends(api_rate_limited)):
+async def session_run_status(
+    session_id: uuid.UUID, ctx: AuthContext = Depends(status_poll_rate_limited)
+):
     """查询会话是否仍有后台生成，用于离开页面后恢复等待状态。"""
     async with tenant_session(ctx.tenant_id) as session:
         owner = await session.get(ChatSession, session_id)

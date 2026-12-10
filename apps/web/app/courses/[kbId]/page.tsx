@@ -150,9 +150,9 @@ function CourseWorkspaceView() {
         ? `${summary.source_processing} 份处理中`
         : "资料处理失败";
 
-  // 顶栏概览随计划变更实时刷新：勾选任务后静默重取 kb.summary（不清空 kb → 不闪烁）。
-  // GET /api/kb 的 summary 每次由计划结构实时算出，故重取即得最新 done/total。
+  // 资料、题目或计划进度变更后静默重取概览。
   const refreshSummary = useCallback(() => {
+    if (kbIdRef.current !== kbId) return;
     const epoch = ++summaryEpoch.current;
     void apiJson<KbOut[]>("/api/kb")
       .then((list) => {
@@ -267,7 +267,7 @@ function CourseWorkspaceView() {
 
       {tab === "materials" &&
         (kb ? (
-          <CourseMaterialsTab kb={kb} />
+          <CourseMaterialsTab kb={kb} onCourseChanged={refreshSummary} />
         ) : (
           <Card title="学习资料">
             <SkeletonList rows={3} />

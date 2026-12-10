@@ -66,11 +66,15 @@ class ResearchGateway:
                     },
                 )
             text = "finished" if not tool_calls else ""
-        elif req.feature == "qa_verify_support":
+        elif req.feature == "qa_verify_citations":
             text = json.dumps(
                 {
                     "supported": not self.unsupported,
                     "unsupported_claims": ["无法确认差异"] if self.unsupported else [],
+                    "citations": [
+                        {"label": 1, "quotes": ["primary 正文：原始资料与独立评测存在差异"]},
+                        {"label": 2, "quotes": ["independent 正文：原始资料与独立评测存在差异"]},
+                    ],
                 }
             )
         elif req.feature == "qa_followups":
@@ -136,6 +140,42 @@ async def login(client):
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
+async def test_run_status_polling_has_a_separate_rate_limit(client, monkeypatch):
+    from eduagents_api.db import tenant_session
+    from eduagents_api.models import ChatSession
+    from eduagents_core.config import get_settings
+
+    headers = await login(client)
+    me = await client.get("/api/auth/me", headers=headers)
+    assert me.status_code == 200, me.text
+    user_id = uuid.UUID(me.json()["id"])
+    session_id = uuid.uuid4()
+    async with tenant_session(user_id) as db:
+        db.add(ChatSession(id=session_id, tenant_id=user_id, user_id=user_id))
+
+    monkeypatch.setattr(get_settings(), "api_rate_limit_per_minute", 3)
+    monkeypatch.setattr(get_settings(), "status_poll_rate_limit_per_minute", 2)
+    run_path = f"/api/chat/sessions/{session_id}/run"
+    for _ in range(2):
+        response = await client.get(run_path, headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"status": "idle", "run_id": None}
+    limited = await client.get(run_path, headers=headers)
+    assert limited.status_code == 429
+    assert 1 <= int(limited.headers["Retry-After"]) <= 30
+
+    for _ in range(3):
+        response = await client.get("/api/chat/sessions", headers=headers)
+        assert response.status_code == 200, response.text
+    limited = await client.get("/api/chat/sessions", headers=headers)
+    assert limited.status_code == 429
+
+    monkeypatch.setattr(get_settings(), "api_rate_limit_per_minute", 0)
+    monkeypatch.setattr(get_settings(), "status_poll_rate_limit_per_minute", 0)
+    assert (await client.get(run_path, headers=headers)).status_code == 200
+    assert (await client.get("/api/chat/sessions", headers=headers)).status_code == 200
+
+
 async def web_search(query, **options):
     suffix = "primary" if query == "目标原始资料" else "independent"
     return (
@@ -179,7 +219,7 @@ async def test_research_progress_citations_regeneration_and_history(research_cli
         (1, "https://example.com/primary"),
         (2, "https://example.com/independent"),
     ]
-    generated = [req for req in gateway.requests if req.feature == "qa_verify_support"]
+    generated = [req for req in gateway.requests if req.feature == "qa_verify_citations"]
     assert len(generated) == (3 if unsupported else 1)
     if unsupported:
         assert {data["attempt"] for name, data in parsed if name == "token"} == {0}

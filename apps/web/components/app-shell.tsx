@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { BrandMark } from "@/components/ui/brand";
+import { FeedbackWidget } from "@/components/feedback-widget";
 import { RecentCourses } from "@/components/nav/recent-courses";
 import { RecentSessions } from "@/components/nav/recent-sessions";
 import { useAuth } from "@/lib/auth-context";
@@ -373,41 +374,45 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="relative z-30 h-14 shrink-0 border-b border-line bg-canvas">
             <div className="mx-auto flex h-full w-full max-w-[1480px] items-center justify-between px-4 sm:px-8 lg:px-12">
-            <div className="flex min-w-0 items-center gap-3">
-              <button type="button" onClick={() => setDrawerOpen(true)} className="-ml-1.5 rounded-control p-1.5 text-ink-secondary hover:bg-[#f1f0ed] md:hidden" aria-label="打开导航">
-                <Icon><path d="M4 6h16M4 12h16M4 18h16" /></Icon>
-              </button>
-              {pathname === "/today" ? (
-                <div className="min-w-0">
-                  <h1 className="truncate text-[14px] font-semibold leading-5 text-ink">{greeting}，{displayName}</h1>
-                  <p className="truncate text-caption leading-4 text-ink-muted">{todayLabel}</p>
-                </div>
-              ) : (
-                <h1 className="truncate text-[13px] font-semibold text-ink md:text-[14px]">{title}</h1>
-              )}
-            </div>
+              <div className="flex min-w-0 items-center gap-3">
+                <button type="button" onClick={() => setDrawerOpen(true)} className="-ml-1.5 rounded-control p-1.5 text-ink-secondary hover:bg-[#f1f0ed] md:hidden" aria-label="打开导航">
+                  <Icon><path d="M4 6h16M4 12h16M4 18h16" /></Icon>
+                </button>
+                {pathname === "/today" ? (
+                  <div className="min-w-0">
+                    <h1 className="truncate text-[14px] font-semibold leading-5 text-ink">{greeting}，{displayName}</h1>
+                    <p className="truncate text-caption leading-4 text-ink-muted">{todayLabel}</p>
+                  </div>
+                ) : (
+                  <h1 className="truncate text-[13px] font-semibold text-ink md:text-[14px]">{title}</h1>
+                )}
+              </div>
 
-            <div className="relative">
-              {menuOpen && <button type="button" aria-label="关闭账户菜单" className="fixed inset-0 z-40 cursor-default" onClick={() => setMenuOpen(false)} />}
-              <button
-                type="button"
-                onClick={() => setMenuOpen((value) => !value)}
-                aria-haspopup="menu"
-                aria-expanded={menuOpen}
-                className={`relative z-50 flex h-9 items-center gap-2 rounded-control px-1.5 text-ink transition-colors hover:bg-brand-50 ${menuOpen ? "bg-brand-50" : ""}`}
-              >
-                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#2f2f2c] text-body-sm font-semibold text-white">{initial}</span>
-                <span className="hidden max-w-40 truncate text-body-sm font-medium sm:block">{displayName}</span>
-                <ChevronIcon open={menuOpen} />
-              </button>
-              <AnimatePresence>
-                {menuOpen && <AccountMenu displayName={displayName} email={user?.email ?? ""} isAdmin={isAdmin} isTeacher={isTeacher} onClose={() => setMenuOpen(false)} onLogout={handleLogout} />}
-              </AnimatePresence>
-            </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {isChatRoute && <FeedbackWidget placement="header" />}
+                <div className="relative">
+                  {menuOpen && <button type="button" aria-label="关闭账户菜单" className="fixed inset-0 z-40 cursor-default" onClick={() => setMenuOpen(false)} />}
+                  <button
+                    type="button"
+                    onClick={() => setMenuOpen((value) => !value)}
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    className={`relative z-50 flex h-9 items-center gap-2 rounded-control px-1.5 text-ink transition-colors hover:bg-brand-50 ${menuOpen ? "bg-brand-50" : ""}`}
+                  >
+                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#2f2f2c] text-body-sm font-semibold text-white">{initial}</span>
+                    <span className="hidden max-w-40 truncate text-body-sm font-medium sm:block">{displayName}</span>
+                    <ChevronIcon open={menuOpen} />
+                  </button>
+                  <AnimatePresence>
+                    {menuOpen && <AccountMenu displayName={displayName} email={user?.email ?? ""} isAdmin={isAdmin} isTeacher={isTeacher} onClose={() => setMenuOpen(false)} onLogout={handleLogout} />}
+                  </AnimatePresence>
+                </div>
+              </div>
             </div>
           </header>
 
-          <main key={pathname} className={`min-h-0 flex-1 animate-fade-in ${isChatRoute ? "overflow-hidden" : "overflow-y-auto"}`}>{children}</main>
+          {/* Keep fixed drawers and dialogs in the same stacking context as the header. */}
+          <main key={pathname} className={`min-h-0 flex-1 ${isChatRoute ? "overflow-hidden" : "overflow-y-auto"}`}>{children}</main>
         </div>
 
       </div>

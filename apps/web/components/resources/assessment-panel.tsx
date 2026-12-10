@@ -295,7 +295,19 @@ export function AssessmentPanel({
         </header>
         <div className="grid min-h-0 flex-1 lg:grid-cols-[280px_minmax(0,1fr)]">
           <aside className="border-b border-line bg-white p-4 lg:border-b-0 lg:border-r">
-            <div className="flex items-center justify-between"><h3 className="text-body-sm font-semibold text-ink">历史记录</h3><span className="text-caption text-ink-muted">{attempts?.length ?? 0} 次</span></div>
+            <div className="flex items-center justify-between">
+              <h3 className="text-body-sm font-semibold text-ink">历史记录</h3>
+              <span className="text-caption text-ink-muted">{attempts?.length ?? 0} 次</span>
+            </div>
+            {detail?.status === "graded" && (
+              <button type="button" onClick={() => {
+                setDetail(null);
+                setSelectedAttemptId(null);
+                setTitle("");
+              }} className="mt-2 rounded-control border border-line-strong px-2.5 py-1.5 text-body-sm text-ink-secondary hover:bg-surface-muted">
+                新建作答记录
+              </button>
+            )}
             <div className="mt-3 space-y-1.5 lg:max-h-[calc(100dvh-190px)] lg:overflow-y-auto">
               {attempts === null && <p className="text-body-sm text-ink-muted">正在加载…</p>}
               {attempts?.length === 0 && <p className="rounded-control bg-surface-muted px-3 py-3 text-body-sm leading-5 text-ink-muted">还没有记录。可以在下方创建第一次作答。</p>}

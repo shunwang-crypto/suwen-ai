@@ -18,6 +18,7 @@ import { RetrieveDebug } from "@/components/kb/retrieve-debug";
 import { ALLOWED_SUFFIXES, UploadZone } from "@/components/kb/upload-zone";
 import { ResourceLibrary } from "@/components/resources/resource-library";
 import { ApiError, apiFetch, apiJson } from "@/lib/api";
+import { isRetryablePollError, pollDelay } from "@/lib/polling";
 import { createRequestEpoch } from "@/lib/request-epoch";
 import { toast } from "@/lib/toast";
 import type { DocumentOut, KbOut } from "@/lib/types";
@@ -47,7 +48,13 @@ function friendlyError(err: unknown, fallback: string) {
   return err instanceof Error ? err.message : fallback;
 }
 
-export function CourseMaterialsTab({ kb }: { kb: KbOut }) {
+export function CourseMaterialsTab({
+  kb,
+  onCourseChanged,
+}: {
+  kb: KbOut;
+  onCourseChanged: () => void;
+}) {
   const selectedId = kb.id;
   // 文档（docsKbId 标记 docs 属于哪个库：切库时自然呈现加载态）
   const [docs, setDocs] = useState<DocumentOut[] | null>(null);
@@ -61,75 +68,80 @@ export function CourseMaterialsTab({ kb }: { kb: KbOut }) {
   // latest-wins 边界：初始加载/轮询/变更刷新共用，旧库响应不会覆盖当前库
   const docsRequestsRef = useRef(createRequestEpoch());
   const selectedIdRef = useRef<string | null>(selectedId);
+  const documentStatesRef = useRef<string | null>(null);
 
-  const loadDocs = useCallback(async (kbId: string, silent = false) => {
+  const loadDocs = useCallback(async (kbId: string, silent = false, pollSignal?: AbortSignal) => {
     if (selectedIdRef.current !== kbId) return;
     const request = docsRequestsRef.current.begin();
     try {
-      const list = await apiJson<DocumentOut[]>(`/api/kb/${kbId}/documents`);
+      const path = `/api/kb/${kbId}/documents${pollSignal ? "/status" : ""}`;
+      const list = await apiJson<DocumentOut[]>(path, { signal: pollSignal });
       if (
         !docsRequestsRef.current.isCurrent(request) ||
-        selectedIdRef.current !== kbId
+        selectedIdRef.current !== kbId || pollSignal?.aborted
       )
         return;
       setDocs(list);
       setDocsKbId(kbId);
       setDocsError(null);
+      const documentStates = JSON.stringify([kbId, list.map(({ id, status }) => [id, status])]);
+      if (documentStatesRef.current !== documentStates) {
+        documentStatesRef.current = documentStates;
+        onCourseChanged();
+      }
     } catch (err) {
       if (
         !docsRequestsRef.current.isCurrent(request) ||
-        selectedIdRef.current !== kbId
+        selectedIdRef.current !== kbId || pollSignal?.aborted
       )
         return;
+      if (pollSignal) throw err;
       if (!silent) {
         setDocsError(err instanceof ApiError ? err.message : "文档列表加载失败");
         setDocs([]);
         setDocsKbId(kbId);
       }
     }
-  }, []);
+  }, [onCourseChanged]);
 
   // 首次加载（kb 变化即重置；docsKbId !== selectedId 期间自然呈现加载态）
   useEffect(() => {
     selectedIdRef.current = selectedId;
-    docsRequestsRef.current.invalidate();
     const requests = docsRequestsRef.current;
-    const request = requests.begin();
-    void (async () => {
-      try {
-        const list = await apiJson<DocumentOut[]>(`/api/kb/${selectedId}/documents`);
-        if (!requests.isCurrent(request) || selectedIdRef.current !== selectedId) return;
-        setDocs(list);
-        setDocsKbId(selectedId);
-        setDocsError(null);
-      } catch (err) {
-        if (!requests.isCurrent(request) || selectedIdRef.current !== selectedId) return;
-        setDocsError(err instanceof ApiError ? err.message : "文档列表加载失败");
-        setDocs([]);
-        setDocsKbId(selectedId);
-      }
-    })();
+    const timer = window.setTimeout(() => void loadDocs(selectedId), 0);
     return () => {
+      window.clearTimeout(timer);
       requests.invalidate();
     };
-  }, [selectedId]);
+  }, [loadDocs, selectedId]);
 
-  // 两阶段状态机轮询：存在处理中的文档时每 2s 静默刷新
-  const pollingRef = useRef(false);
+  const hasActiveDocuments = docs?.some((d) => isDocActive(d.status, d.recognition_meta_json));
   useEffect(() => {
-    const active = Boolean(
-      docs?.some((d) => isDocActive(d.status, d.recognition_meta_json)),
-    );
-    if (docsKbId !== selectedId || !active) return;
-    const timer = setInterval(() => {
-      if (pollingRef.current) return;
-      pollingRef.current = true;
-      void loadDocs(selectedId, true).finally(() => {
-        pollingRef.current = false;
-      });
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [docs, docsKbId, selectedId, loadDocs]);
+    if (docsKbId !== selectedId || !hasActiveDocuments) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let failures = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      let delay = 2_500;
+      if (!document.hidden) {
+        try {
+          await loadDocs(selectedId, true, signal);
+          failures = 0;
+        } catch (error) {
+          if (signal.aborted) return;
+          if (!isRetryablePollError(error)) {
+            setDocsError(error instanceof ApiError ? error.message : "文档状态读取失败");
+            return;
+          }
+          delay = pollDelay(error, ++failures);
+        }
+      }
+      if (!signal.aborted) timer = setTimeout(() => void poll(), delay);
+    };
+    timer = setTimeout(() => void poll(), 2_500);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [docsKbId, hasActiveDocuments, selectedId, loadDocs]);
 
   const uploadFiles = async (files: File[]) => {
     if (uploading) return;
@@ -307,7 +319,7 @@ export function CourseMaterialsTab({ kb }: { kb: KbOut }) {
         </aside>
       </div>
 
-      <ResourceLibrary key={selectedId} scopeKbId={selectedId} />
+      <ResourceLibrary key={selectedId} scopeKbId={selectedId} onResourcesChanged={onCourseChanged} />
 
       {previewDoc && (
         <ChunksDrawer

@@ -184,6 +184,45 @@ async def test_reply_requires_assessment_and_retry_does_not_advance_hint_again()
     assert record.state["hint_level"] == 0 and (not record.state.get("answer_requests"))
 
 
+async def test_explicit_solution_submission_checks_student_text_even_if_classifier_misses_it():
+    solution = "导数是 3x²−3，两根为 −1 和 1，代入并检查导数变号得极大值 2、极小值 −2。"
+    gateway = FakeGateway({"tutor_verify_solution": [{"complete": True, "correct": True, "independent": True}]})
+    record = TaskRecord(state={
+        "problem": PROBLEM, "_active_request": "explicit-turn", "check_solution": True,
+        "messages": [{"role": "user", "content": solution}],
+    }, status="running")
+    tools = TutorTools(EducationDeps(Settings(_env_file=None), gateway), record, lambda _: None)
+    assert (await tools.assess(classify(solved=False)))["solved"]
+    [review] = gateway.requests
+    assert json.loads(review.messages[-1].content)["student_solution"] == solution
+    assert not (await tools.submit({"reply": "答对了"}))["accepted"]
+    assert record.status == "running"
+    assert "summary" in tools.repair_tool_call()[2]["required"]
+    assert (await tools.submit({"reply": "答对了", "summary": SUMMARY}))["accepted"]
+    assert json.loads(record.state["session_summary"]) == SUMMARY
+
+
+async def test_verified_recap_keeps_an_observed_mistake_when_the_model_omits_it():
+    wrong = "导数等于零就一定是极值。"
+    correct = "驻点 x=-1 为极大值点，x=1 为极小值点，因为导数在这两点分别从正变负和从负变正。"
+    gateway = FakeGateway({"tutor_verify_solution": [
+        {"complete": False, "correct": False, "independent": True, "misconception_quote": wrong},
+        {"complete": True, "correct": True, "independent": True, "misconception_quote": ""},
+    ]})
+    deps = EducationDeps(Settings(_env_file=None), gateway)
+    record = TaskRecord(state={"problem": PROBLEM, "messages": [], "check_solution": True}, status="running")
+    for index, message in enumerate((wrong, correct)):
+        record.state["_active_request"] = f"answer-{index}"
+        record.state["messages"].append({"role": "user", "content": message})
+        tools = TutorTools(deps, record, lambda _: None)
+        tools.prepare_turn()
+        assert (await tools.assess(classify()))["solved"] is (index == 1)
+        await tools.submit({"reply": "反馈", "summary": {"misconceptions": [], "review_suggestions": []}})
+    summary = json.loads(record.state["session_summary"])
+    assert len(summary["misconceptions"]) == 1
+    assert summary["misconceptions"][0].endswith(wrong)
+
+
 async def test_tutor_repair_reads_only_material_from_the_current_authorized_search():
     class Retrieval:
         async def retrieve(self, owner, kb_id, query):

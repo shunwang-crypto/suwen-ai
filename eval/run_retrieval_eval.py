@@ -34,7 +34,7 @@ from eduagents_core.embedding.rerankers import create_reranker
 from eduagents_core.embedding.sparse import Bm25SparseEncoder
 from eduagents_core.retrieval.base import RetrievedChunk
 from eduagents_core.retrieval.service import RetrievalService
-from eduagents_core.vectorstore.qdrant_store import QdrantStore
+from eduagents_core.vectorstore import create_vector_store
 
 if __package__:
     from .local_model import prepare_ollama
@@ -153,6 +153,7 @@ def build_report(
     lines.append("")
     lines.append("| 配置项 | 值 |")
     lines.append("| --- | --- |")
+    lines.append(f"| 向量库 | {settings.vector_store_backend} |")
     lines.append(f"| sparse 通道 (retrieval_enable_sparse) | "
                  f"{'开' if settings.retrieval_enable_sparse else '关'} |")
     lines.append(f"| rerank 精排 (retrieval_enable_rerank) | "
@@ -269,6 +270,8 @@ async def index_corpus(directory, settings, store, embedder, sparse, tenant, kb)
 async def run_eval(args: argparse.Namespace) -> str:
     settings = get_settings()
     overrides: dict = {}
+    if args.vector_backend:
+        overrides["vector_store_backend"] = args.vector_backend
     if args.no_sparse:
         overrides["retrieval_enable_sparse"] = False
     if args.no_rerank:
@@ -276,15 +279,34 @@ async def run_eval(args: argparse.Namespace) -> str:
     if overrides:
         settings = settings.model_copy(update=overrides)
 
-    with tempfile.TemporaryDirectory(prefix="eduagents-retrieval-") as temp:
-        if args.corpus_dir:
+    if args.corpus_dir:
+        args.tenant_id, args.kb_id = "offline", "corpus"
+        if settings.vector_store_backend == "milvus":
+            from eduagents_core.vectorstore.milvus_store import MilvusStore
+
+            settings = settings.model_copy(update={"milvus_collection": f"eduagents_eval_{uuid.uuid4().hex}"})
+            store = MilvusStore(settings)
+            try:
+                return await measure(args, settings, store)
+            finally:
+                try:
+                    if await store.collection_exists():
+                        await store.drop_collection()
+                finally:
+                    store.close()
+        with tempfile.TemporaryDirectory(prefix="eduagents-retrieval-") as temp:
             settings = settings.model_copy(update={"qdrant_local_path": temp})
-            args.tenant_id, args.kb_id = "offline", "corpus"
-        store = QdrantStore(settings)
-        try:
-            return await measure(args, settings, store)
-        finally:
-            store.close()
+            store = create_vector_store(settings)
+            try:
+                return await measure(args, settings, store)
+            finally:
+                store.close()
+
+    store = create_vector_store(settings)
+    try:
+        return await measure(args, settings, store)
+    finally:
+        store.close()
 
 
 async def run_grounded_qa(args, settings, service, documents, items):
@@ -407,6 +429,7 @@ def main() -> None:
     parser.add_argument("--corpus-dir", type=Path, help="在临时索引评测此目录中的教材，无需应用数据库")
     parser.add_argument("--kb-id", help="知识库 id")
     parser.add_argument("--tenant-id", help="租户 id")
+    parser.add_argument("--vector-backend", choices=("milvus", "qdrant"), help="覆盖配置的向量库")
     parser.add_argument(
         "--output", default="/tmp/eduagents-evidence/retrieval_eval.md", help="markdown 报告输出路径"
     )

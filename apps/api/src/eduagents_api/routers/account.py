@@ -46,6 +46,7 @@ from ..models import (
     KnowledgeBase,
     LearningResource,
     PendingCleanup,
+    Plan,
     Question,
     Quiz,
     ResourceQuestion,
@@ -87,10 +88,15 @@ async def delete_account(
     async with tenant_session(ctx.user_id) as session:
         # reflect:{sid} 计数键在 Redis, 会话行马上级联删除 -> 先收集进 payload
         session_ids = [str(s) for s in (await session.scalars(select(ChatSession.id))).all()]
+        # Deleting the source KB cascades through its documents and chunks.
+        # Remove the departing learner's plan snapshots before those FK updates run.
+        await session.execute(delete(Plan).where(Plan.user_id == ctx.user_id))
         # 个人知识库无 users 外键 (tenant_id 语义列), 显式删 -> 级联 documents/
         # chunks/knowledge_components/kc_edges (RLS 写策略限定只删自己的行)
         await session.execute(
-            delete(KnowledgeBase).where(KnowledgeBase.owner_type == "user")
+            delete(KnowledgeBase).where(
+                KnowledgeBase.tenant_id == ctx.user_id, KnowledgeBase.owner_type == "user",
+            )
         )
         # 记录本账号产生的脱离 Quiz 的结构化题目；删除资源/RQ 后只回收
         # 仍无任何历史引用的题目，不能误删普通 Quiz 题或被其他资源共享的题。

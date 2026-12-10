@@ -11,9 +11,10 @@ from eduagents_core.mastery.thresholds import VALID_MASTERY_EVIDENCE_TYPES
 from eduagents_core.parsing.web import WebFetchError, fetch_and_extract
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import tenant_session
-from ..deps import AuthContext, api_rate_limited, get_app_settings
+from ..deps import AuthContext, api_rate_limited, get_app_settings, status_poll_rate_limited
 from ..kb_kc_graph import build_kb_kc_graph
 from ..kc_hierarchy import resolve_kc_meta
 from ..models import (
@@ -87,6 +88,17 @@ def _quota_used_bytes_stmt():
     return select(func.coalesce(func.sum(Document.size_bytes), 0)).where(
         Document.status != "failed"
     )
+
+
+async def _check_document_quota(session: AsyncSession, max_docs: int, quota_mb: int, new_bytes: int) -> None:
+    if max_docs > 0:
+        count = await session.scalar(select(func.count()).select_from(Document))
+        if count >= max_docs:
+            raise HTTPException(status_code=400, detail="DOC_QUOTA_EXCEEDED")
+    if quota_mb > 0:
+        used_bytes = (await session.scalar(_quota_used_bytes_stmt())) or 0
+        if used_bytes + new_bytes > quota_mb * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="STORAGE_QUOTA_EXCEEDED")
 
 
 def _validate_upload(filename: str, head: bytes, size: int, max_mb: int) -> str:
@@ -199,6 +211,7 @@ async def list_kbs(ctx: AuthContext = Depends(api_rate_limited)):
                     .where(
                         LearningResource.owner_id == ctx.user_id,
                         LearningResource.linked_kb_id.in_(kb_ids),
+                        ResourceQuestion.verification_status.in_(("pending", "verified")),
                     )
                     .group_by(
                         LearningResource.linked_kb_id,
@@ -318,7 +331,7 @@ async def upload_document(
     owner_id = kb.tenant_id
     # 存储配额上限: 个人库按全局设置, 机构库按 orgs.storage_quota_mb
     quota_mb = settings.max_storage_mb_per_user
-    if kb.owner_type == "org":
+    if kb.owner_type == "org" and not settings.usage_limits_disabled:
         async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
             org = await session.get(Org, owner_id)
             if org is not None:
@@ -327,14 +340,7 @@ async def upload_document(
     # 写事务以 owner 开启: RLS 写策略 owner 匹配; 配额统计天然按 owner 聚合
     async with tenant_session(owner_id) as session:
         # 配额 (真实运营约束, §3.0)
-        doc_count = await session.scalar(
-            select(func.count()).select_from(Document)
-        )
-        if doc_count >= settings.max_docs_per_user:
-            raise HTTPException(status_code=400, detail="DOC_QUOTA_EXCEEDED")
-        used_bytes = (await session.scalar(_quota_used_bytes_stmt())) or 0
-        if used_bytes + len(data) > quota_mb * 1024 * 1024:
-            raise HTTPException(status_code=400, detail="STORAGE_QUOTA_EXCEEDED")
+        await _check_document_quota(session, settings.max_docs_per_user, quota_mb, len(data))
         # 文件级去重 (§5.1): 同库同哈希 -> 幂等返回已有文档
         existing = await session.scalar(
             select(Document).where(
@@ -432,19 +438,14 @@ async def import_document_from_url(
     content_hash = xxhash.xxh64_hexdigest(data)
 
     quota_mb = settings.max_storage_mb_per_user
-    if kb.owner_type == "org":
+    if kb.owner_type == "org" and not settings.usage_limits_disabled:
         async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
             org = await session.get(Org, owner_id)
             if org is not None:
                 quota_mb = org.storage_quota_mb
 
     async with tenant_session(owner_id) as session:
-        doc_count = await session.scalar(select(func.count()).select_from(Document))
-        if doc_count >= settings.max_docs_per_user:
-            raise HTTPException(status_code=400, detail="DOC_QUOTA_EXCEEDED")
-        used_bytes = (await session.scalar(_quota_used_bytes_stmt())) or 0
-        if used_bytes + len(data) > quota_mb * 1024 * 1024:
-            raise HTTPException(status_code=400, detail="STORAGE_QUOTA_EXCEEDED")
+        await _check_document_quota(session, settings.max_docs_per_user, quota_mb, len(data))
         # 同库同哈希幂等 (重复粘同一网址且正文未变 -> 返回已有文档)
         existing = await session.scalar(
             select(Document).where(
@@ -508,6 +509,11 @@ async def list_documents(
             )
         ).all()
         return [DocumentOut.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.get("/{kb_id}/documents/status", response_model=list[DocumentOut])
+async def list_document_statuses(kb_id: uuid.UUID, ctx: AuthContext = Depends(status_poll_rate_limited)):
+    return await list_documents(kb_id, ctx)
 
 
 @router.delete("/{kb_id}/documents/{doc_id}", status_code=204)
@@ -882,15 +888,26 @@ async def get_kb_kc_graph(
 # 存储决策 (D16): 不加新表, 聚合到 kb 级 —— knowledge_bases.config_json["study_guide"]。
 
 
+def _study_guide_generation(config: dict) -> dict:
+    generation = config.get("study_guide_generation")
+    if isinstance(generation, dict):
+        return generation
+    return {"status": "completed" if config.get("study_guide") else "idle"}
+
+
+@router.get("/{kb_id}/study-guide/status")
+async def study_guide_status(kb_id: uuid.UUID, ctx: AuthContext = Depends(status_poll_rate_limited)):
+    kb = await _resolve_kb(ctx, kb_id)
+    return _study_guide_generation(kb.config_json or {})
+
+
 @router.get("/{kb_id}/study-guide")
 async def get_study_guide(kb_id: uuid.UUID, ctx: AuthContext = Depends(api_rate_limited)):
     """读取该库的学习指南; 未生成时 guide=None (前端据此显示"生成学习指南")。"""
     kb = await _resolve_kb(ctx, kb_id)
     config = kb.config_json or {}
     guide = config.get("study_guide")
-    generation = config.get("study_guide_generation")
-    if not isinstance(generation, dict):
-        generation = {"status": "completed" if guide else "idle"}
+    generation = _study_guide_generation(config)
     writable = kb.owner_type == "user" or str(kb.tenant_id) in ctx.admin_org_ids
     return {
         "kb_id": str(kb_id),

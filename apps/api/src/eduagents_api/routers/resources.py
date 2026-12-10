@@ -12,7 +12,7 @@ from sqlalchemy import delete, func, or_, select
 
 from .. import timectl
 from ..db import tenant_session
-from ..deps import AuthContext, api_rate_limited, get_app_settings
+from ..deps import AuthContext, api_rate_limited, get_app_settings, status_poll_rate_limited
 from ..models import (
     AssessmentAnswer,
     AssessmentAttempt,
@@ -593,6 +593,13 @@ async def get_resource(resource_id: uuid.UUID, ctx: AuthContext = Depends(api_ra
             or 0
         )
         return _resource_dict(row, question_count=question_count, pending_count=pending_count)
+
+
+@router.get("/{resource_id}/status")
+async def resource_status(resource_id: uuid.UUID, ctx: AuthContext = Depends(status_poll_rate_limited)):
+    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
+        row = await _owned_resource(session, resource_id, ctx)
+        return {"status": row.status, "extraction_stage": (row.metadata_json or {}).get("extraction_stage")}
 
 
 @router.patch("/{resource_id}")

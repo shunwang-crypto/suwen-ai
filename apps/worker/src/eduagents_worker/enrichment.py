@@ -141,8 +141,8 @@ async def enrich_document(
         section_heading_names,
         section_topic_name,
     )
+    from eduagents_core.vectorstore import create_vector_store
     from eduagents_core.vectorstore.base import VectorPoint
-    from eduagents_core.vectorstore.qdrant_store import QdrantStore
 
     from .vector_lock import document_vector_lock
 
@@ -576,7 +576,7 @@ async def enrich_document(
         # against the same generation and payload contract.
         with_prefix = [c for c in enriched if c["prefix"]]
         if enriched:
-            await ensure_current("before-qdrant-upsert")
+            await ensure_current("before-vector-upsert")
 
             def embedding_text(child: dict) -> str:
                 prefix_text = f"{child['prefix']}\n" if child["prefix"] else ""
@@ -585,7 +585,7 @@ async def enrich_document(
             texts = [embedding_text(child) for child in enriched]
             vectors = await embedder.embed(texts)
             sparse_encoder = Bm25SparseEncoder()
-            store = QdrantStore(settings)
+            store = create_vector_store(settings)
             points = [
                 VectorPoint(
                     id=c["id"],
@@ -612,7 +612,7 @@ async def enrich_document(
                 await store.ensure_ready()
                 await store.upsert(points)
                 try:
-                    await ensure_current("after-qdrant-upsert")
+                    await ensure_current("after-vector-upsert")
                 except _StaleEnrichment:
                     # Reindex may already have written replacement points for the
                     # same document; only remove this generation's exact IDs.

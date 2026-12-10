@@ -11,7 +11,7 @@ import asyncpg
 import pytest
 from sqlalchemy.engine import make_url
 
-from .test_migration_0012 import _alembic, _fetch, _run_in_database
+from .test_migration_0012 import _alembic, _connect_as_app, _fetch, _run_in_database
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("MIGRATION_TESTS") != "1",
@@ -74,14 +74,7 @@ async def _assert_edu_app_can_write_new_columns(
 ) -> None:
     """Exercise owner writes after the org-read policy split."""
 
-    url = make_url(database_url)
-    conn = await asyncpg.connect(
-        user="edu_app",
-        password="edu",
-        host=url.host,
-        port=url.port or 5432,
-        database=url.database,
-    )
+    conn = await _connect_as_app(database_url)
     kc_id = str(uuid.uuid4())
     try:
         await conn.execute("SELECT set_config('app.tenant_id', $1, false)", tenant_id)

@@ -42,12 +42,9 @@ PointRef = VectorPointRef
 
 
 class VectorStore(Protocol):
-    """Qdrant 实现见 vectorstore/qdrant_store.py。
-    - 单 collection + named vectors {dense, sparse} + tenant_id/kb_id payload 索引
-    - settings.qdrant_local_path 非空 -> qdrant-client 本地模式 (dev, 零服务依赖)
-    - 所有查询强制携带 tenant_id 过滤 (§14 禁止无租户查询)
-    - scan_point_refs 是仅供管理员对账的 metadata-only 全量扫描例外
-    """
+    """Tenant-scoped dense and sparse retrieval with metadata-only audit scans."""
+
+    def close(self) -> None: ...
 
     async def ensure_ready(self) -> None: ...
 
@@ -58,6 +55,8 @@ class VectorStore(Protocol):
     async def delete_points(self, point_ids: list[str]) -> None: ...
 
     async def delete_by_kb(self, tenant_id: str, kb_id: str) -> None: ...
+
+    async def delete_by_tenant(self, tenant_id: str) -> None: ...
 
     async def count_by_kb(self, tenant_id: str, kb_id: str) -> int: ...
 

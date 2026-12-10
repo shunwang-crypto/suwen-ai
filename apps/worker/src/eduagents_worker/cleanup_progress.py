@@ -14,6 +14,7 @@ from typing import Any
 
 _COMPONENT_CODES = {
     "qdrant": "QDRANT_DELETE_FAILED",
+    "milvus": "MILVUS_DELETE_FAILED",
     "storage": "STORAGE_DELETE_FAILED",
     "redis": "REDIS_CLEANUP_FAILED",
     "checkpoint": "CHECKPOINT_CLEANUP_FAILED",

@@ -1,0 +1,37 @@
+services:
+  milvus:
+    image: milvusdb/milvus:v3.0.7
+    command: [milvus, run, standalone]
+    restart: unless-stopped
+    environment:
+      DEPLOY_MODE: STANDALONE
+      ETCD_USE_EMBED: 'true'
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      ETCD_CONFIG_PATH: /milvus/configs/embedEtcd.yaml
+      COMMON_STORAGETYPE: local
+    configs:
+      - source: milvus_etcd
+        target: /milvus/configs/embedEtcd.yaml
+    ports:
+      - '127.0.0.1:${MILVUS_PORT:-19530}:19530'
+    volumes:
+      - milvus_data:/var/lib/milvus
+    mem_limit: ${MILVUS_MEMORY_LIMIT:-4g}
+    healthcheck:
+      test: [CMD, curl, -f, 'http://127.0.0.1:9091/healthz']
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+configs:
+  milvus_etcd:
+    content: |
+      listen-client-urls: http://127.0.0.1:2379
+      advertise-client-urls: http://127.0.0.1:2379
+      quota-backend-bytes: 4294967296
+      auto-compaction-mode: revision
+      auto-compaction-retention: '1000'
+
+volumes:
+  milvus_data:

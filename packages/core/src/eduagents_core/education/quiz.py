@@ -289,6 +289,7 @@ class QuizTools(EducationTools):
     def __init__(self, deps, record, emit):
         super().__init__(deps, record, emit)
         self.max_tokens = quiz_generation_max_tokens(int(self.state.get("num_questions") or 5), 0)
+        self.repair_max_tokens = self.max_tokens
         self.add_learning_context()
         self.add_evidence_tools(web=not bool(self.state.get("kb_id")))
         if not self.state.get("blueprint_confirmed"):
@@ -311,6 +312,36 @@ class QuizTools(EducationTools):
                 ),
                 self.submit_quiz,
             )
+
+    def should_repair_tool_call(self):
+        return self.state.get("blueprint_confirmed") and bool(
+            self.state.get("kb_searched") or self.state.get("validation_errors") or self.state.get("critic_issues")
+        )
+
+    def repair_tool_call(self):
+        if not self.state.get("blueprint_confirmed"):
+            return None
+        blueprint = (self.state.get("blueprint") or {}).get("items") or []
+        context = {"topic": self.state.get("topic", ""), "blueprint": blueprint}
+        if "search_knowledge_base" in self.handlers and not self.state.get("kb_searched"):
+            spec = next(item for item in self.schemas if item["name"] == "search_knowledge_base")
+            return spec["name"], context, spec["parameters"]
+        sources = [
+            {"chunk_id": item["chunk_id"], "heading": item["heading_path"], "text": item["text"][:650]}
+            for item in (self.state.get("evidences") or [])[:8]
+        ]
+        questions = {
+            "type": "array", "items": QUESTION_SCHEMA, "minItems": len(blueprint), "maxItems": len(blueprint),
+        }
+        context.update(
+            sources=sources,
+            instructions=(
+                "按已确认蓝图顺序每条写一题，逐项遵守知识点、题型和难度。"
+                "用相关资料设计题目，只填写实际采用的 chunk_id。"
+                "单选题四项只有一个正确答案，answer 填 A、B、C 或 D。"
+            ),
+        )
+        return "submit_quiz", context, schema("submit_quiz", "", {"questions": questions}, ("questions",))["parameters"]
 
     def policy(self):
         return (

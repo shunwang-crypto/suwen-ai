@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+runtime.env
+**/.venv
+**/node_modules
+**/.next
+**/__pycache__
+.pytest_cache
+objects
+backups

@@ -464,7 +464,8 @@ async def recognize_tutor_problem(
                 return "already-recognized"
             if draft.status != "recognizing" or not draft.resource_id:
                 return "not-runnable"
-            if draft.recognition_attempts > settings.max_tutor_recognition_attempts:
+            attempts_limit = settings.max_tutor_recognition_attempts
+            if attempts_limit > 0 and draft.recognition_attempts > attempts_limit:
                 raise ValueError("TUTOR_RECOGNITION_LIMIT_REACHED")
             resource = await session.get(LearningResource, draft.resource_id)
             if (

@@ -106,8 +106,8 @@ export function ResourceUploadDialog({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
-      <button type="button" aria-label="关闭创建题目资料" className="absolute inset-0 bg-ink/40" onClick={saving ? undefined : onClose} />
-      <section role="dialog" aria-modal="true" aria-labelledby="resource-upload-title" className="relative w-full max-w-[560px] overflow-hidden rounded-overlay border border-line bg-canvas shadow-floating">
+      <button type="button" aria-label="关闭创建题目资料" className="absolute inset-0 bg-ink/40 motion-safe:animate-overlay-fade-in" onClick={saving ? undefined : onClose} />
+      <section role="dialog" aria-modal="true" aria-labelledby="resource-upload-title" className="relative w-full max-w-[560px] overflow-hidden rounded-overlay border border-line bg-canvas shadow-floating motion-safe:animate-dialog-in">
         <header className="flex items-start justify-between border-b border-line bg-white px-5 py-4">
           <div>
             <p className="text-caption font-medium uppercase tracking-[0.1em] text-ink-muted">题目资料</p>

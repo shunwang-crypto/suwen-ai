@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from arq import cron
+from arq import cron, func
 from arq.connections import RedisSettings
 from eduagents_api.budget import replay_budget_usage
 from eduagents_api.vector_audit import run_vector_audit
@@ -28,6 +28,7 @@ from .retention import purge_retention
 from .study_guide import build_study_guide
 from .tutor_cleanup import reap_stale_tutor_drafts
 from .tutor_recognition import recognize_tutor_problem
+from .tutor_turns import run_tutor_turn_job, stop_tutor_runtime
 
 log = get_logger("worker")
 
@@ -47,6 +48,7 @@ async def startup(ctx: dict) -> None:
 
 
 async def shutdown(ctx: dict) -> None:
+    await stop_tutor_runtime(ctx)
     # M3-D1: Langfuse OTel 后台队列冲干净 (未启用时零操作, 内部 try/except)
     flush_langfuse()
     log.info("worker_stopped")
@@ -74,6 +76,7 @@ class WorkerSettings:
         refresh_learning_report,
         extract_learning_resource,
         recognize_tutor_problem,
+        func(run_tutor_turn_job, timeout=660, keep_result=86_400),
         build_study_guide,
         export_user_data,
         purge_tenant,

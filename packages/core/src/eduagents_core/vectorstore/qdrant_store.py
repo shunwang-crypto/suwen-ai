@@ -136,11 +136,16 @@ class QdrantStore:
     async def delete_by_kb(self, tenant_id: str, kb_id: str) -> None:
         await self._delete(self._filter(tenant_id=tenant_id, kb_id=kb_id))
 
+    async def delete_by_tenant(self, tenant_id: str) -> None:
+        await self._delete(self._filter(tenant_id=tenant_id))
+
     async def _delete(self, flt: models.Filter) -> None:
         selector = models.FilterSelector(filter=flt)
-        await asyncio.to_thread(self._client.delete, self._collection, points_selector=selector, wait=True)
-        if self._retired and await asyncio.to_thread(self._client.collection_exists, self._retired):
-            await asyncio.to_thread(self._client.delete, self._retired, points_selector=selector, wait=True)
+        for collection in (self._collection, self._retired):
+            if collection and await asyncio.to_thread(self._client.collection_exists, collection):
+                await asyncio.to_thread(
+                    self._client.delete, collection, points_selector=selector, wait=True
+                )
 
     # --- read path ---
 

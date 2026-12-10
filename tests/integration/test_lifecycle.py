@@ -104,6 +104,7 @@ async def test_account_deletion_wipes_all_tables(client):
         PendingCleanup,
         Plan,
         PlanAdjustment,
+        PlanResource,
         Question,
         Quiz,
         RefreshToken,
@@ -247,12 +248,16 @@ async def test_account_deletion_wipes_all_tables(client):
                 response="作答",
             )
         )
-        s.add(
-            Chunk(
-                tenant_id=uid, doc_id=doc_id, text="chunk 文本",
-                content_hash="h", embedding_status="done",
-            )
+        chunk = Chunk(
+            tenant_id=uid, doc_id=doc_id, text="chunk 文本",
+            content_hash="h", embedding_status="done",
         )
+        s.add(chunk)
+        await s.flush()
+        s.add(PlanResource(
+            tenant_id=uid, plan_id=plan.id, source_type="kb_chunk", title="教材原文",
+            kb_id=kb_id, doc_id=doc_id, chunk_id=chunk.id,
+        ))
         session_id = sess.id
 
     # Harness checkpoint contains plaintext learning state and must be deleted too.

@@ -25,7 +25,7 @@ from eduagents_core.mastery.thresholds import (
     evidence_state,
     zone_label,
 )
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 
 from .budget import CN_TZ
 from .models import (
@@ -472,6 +472,15 @@ async def _weak_kcs(
     session, user_id: uuid.UUID, kb_id: uuid.UUID
 ) -> list[tuple[str, str, float]]:
     """Only observed, below-threshold KC rows, ordered from weak to strong."""
+    heading_binding = exists(
+        select(Chunk.id).join(Document, Chunk.doc_id == Document.id).where(
+            Document.kb_id == kb_id,
+            Document.status.in_(("ready", "partial_ready")),
+            Document.recognition_meta_json["enrichment_policy"].astext == "headings",
+            Chunk.parent_id.isnot(None),
+            Chunk.kc_ids.contains(func.jsonb_build_array(KnowledgeComponent.id)),
+        )
+    )
     rows = (
         await session.execute(
             select(
@@ -493,7 +502,9 @@ async def _weak_kcs(
                 MasteryRecord.p_mastery < REINFORCE_THRESHOLD,
                 KnowledgeComponent.kb_id == kb_id,
                 KnowledgeComponent.superseded_by_id.is_(None),
-                KnowledgeComponent.source_kind != "chapter_fallback",
+                # Explicit heading-only courses use chapter bindings for verified
+                # quizzes. A provisional fallback on other courses stays excluded.
+                or_(KnowledgeComponent.source_kind != "chapter_fallback", heading_binding),
             )
             .group_by(MasteryRecord.kc_id, KnowledgeComponent.canonical_name, MasteryRecord.p_mastery)
             .order_by(MasteryRecord.p_mastery.asc())

@@ -112,6 +112,8 @@ class HarnessGateway:
         self._policy = None
         self._task_complete: Callable[[], bool] | None = None
         self._repair_tool_call = None
+        self._should_repair_tool_call = None
+        self._repair_max_tokens = 1000
         self._repairing = False
         self.context_window = 32768
         self._workspace = None
@@ -332,14 +334,18 @@ class HarnessGateway:
                 json_mode=False if compaction else self._req.json_mode,
                 max_tokens=2048 if compaction else self._req.max_tokens,
             )
-            submission = self._repair_tool_call() if self._repairing and tools and self._repair_tool_call else None
+            repairing = self._repairing or (
+                self._should_repair_tool_call is not None and self._should_repair_tool_call()
+            )
+            submission = self._repair_tool_call() if repairing and tools and self._repair_tool_call else None
             if submission:
                 name, evidence, argument_schema = submission
                 spec = next(s for s in self._schemas if s["name"] == name)
                 feedback = messages[-1].content if messages and messages[-1].role == "tool" else ""
                 req = replace(
                     req, tools=(), tool_choice=None, json_mode=True, temperature=0.0,
-                    response_schema=argument_schema, max_tokens=min(req.max_tokens or 1000, 1000),
+                    response_schema=argument_schema,
+                    max_tokens=min(req.max_tokens or self._repair_max_tokens, self._repair_max_tokens),
                     messages=(
                         ChatMessage("system", policy + "\n输出工具参数 JSON，只填参数本身。简明回答。"),
                         ChatMessage("user", json.dumps(
@@ -548,6 +554,8 @@ class HarnessGateway:
         context_window=32768,
         is_complete: Callable[[], bool] | None = None,
         repair_tool_call=None,
+        should_repair_tool_call=None,
+        repair_max_tokens=1000,
     ):
         """Run one turn of a durable native agent; DSH chooses and dispatches tools."""
         self.native_session_id = session_id
@@ -559,6 +567,8 @@ class HarnessGateway:
         self._checkpoint = checkpoint
         self._task_complete = is_complete
         self._repair_tool_call = repair_tool_call
+        self._should_repair_tool_call = should_repair_tool_call
+        self._repair_max_tokens = repair_max_tokens
         self.context_window = context_window
         return await self._run(req)
 

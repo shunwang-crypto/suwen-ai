@@ -8,7 +8,7 @@ import pytest
 from eduagents_core.config import Settings
 from eduagents_core.education.context import EducationDeps
 from eduagents_core.education.guided_plan import _edited_plan, compile_activities
-from eduagents_core.education.plan import _iter_days
+from eduagents_core.education.plan import _MAX_TASK_INSTRUCTION, _iter_days
 from eduagents_core.education.plan_checks import plan_issues
 from eduagents_core.gateway.base import GatewayError
 from eduagents_core.harness.task import AgentTask, MemoryTaskStore
@@ -31,6 +31,15 @@ UNITS = [
         "resource_ref": 1,
     },
 ]
+
+
+def test_long_practice_survives_compilation_and_edited_confirmation():
+    practice = "对比两个完整的计时过程：\n".ljust(_MAX_TASK_INSTRUCTION - 7, "示") + "解释同步位置。"
+    plan = compile_activities([{**UNITS[0], "practice": practice}], None, {"total_days": 4})
+    tasks = {task["learning_phase"]: task for day in _iter_days(_edited_plan(plan)) for task in day["tasks"]}
+    assert tasks["practice"]["instructions"][0] == practice
+    assert tasks["baseline"]["instructions"][1] == practice
+    assert tasks["review"]["instructions"][1] == practice
 
 
 def test_activities_are_scheduled_in_prerequisite_order_with_real_durations():
@@ -122,11 +131,27 @@ class PlanRetrieval:
         )
 
 
-async def test_native_default_draft_and_edited_confirmation_use_trusted_resources_only(monkeypatch):
+@pytest.mark.parametrize("local_model", [False, True])
+async def test_native_default_draft_and_edited_confirmation_use_trusted_resources_only(
+    monkeypatch, local_model
+):
     monkeypatch.delenv("PLAN_GENERATION_MODE", raising=False)
-    model = ScriptedModel([("submit_learning_activities", {"units": UNITS}), "finished"])
+    monkeypatch.delenv("OLLAMA_CHAT_MODEL", raising=False)
+    units = deepcopy(UNITS)
+    if local_model:
+        units[0]["practice"] += "\n" + "\n".join(
+            f"记录第 {sample} 次运行时是否同步，以及记录时间的位置。" for sample in range(24)
+        )
+    content = {"units": units}
+    submission = (
+        json.dumps(content, ensure_ascii=False)
+        if local_model
+        else ("submit_learning_activities", content)
+    )
+    model = ScriptedModel([submission, "finished"])
     retrieval, store = PlanRetrieval(), MemoryTaskStore()
-    deps = EducationDeps(Settings(_env_file=None), model, retrieval=retrieval)
+    settings = Settings(_env_file=None, ollama_chat_model="local-test" if local_model else "")
+    deps = EducationDeps(settings, model, retrieval=retrieval)
     task = AgentTask("plan", deps, store)
     thread = "plan:owner:guided"
     payload = {
@@ -142,7 +167,12 @@ async def test_native_default_draft_and_edited_confirmation_use_trusted_resource
     draft = await task.run(thread, payload)
     assert draft.state["_architecture"] == "guided" and draft.status == "awaiting_confirmation"
     assert retrieval.calls == [("tenant", "authorized-kb", payload["goal"])]
-    context = " ".join(message.content for message in model.requests[0].messages)
+    first = model.requests[0]
+    if local_model:
+        assert not first.tools and first.json_mode and first.response_schema["required"] == ["units"]
+    else:
+        assert first.tools and first.response_schema is None
+    context = " ".join(message.content for message in first.messages)
     assert "逐条记录，避免事后补写。" in context and "没有授权的内容" not in context
     assert [resource["chunk_id"] for resource in draft.pending["resources"]] == ["read"]
     assert not draft.state.get("plan_confirmed")
@@ -150,6 +180,8 @@ async def test_native_default_draft_and_edited_confirmation_use_trusted_resource
     days = _iter_days(draft.pending["plan"])
     lesson = next(work for work in days[0]["tasks"] if work["learning_phase"] == "learn")
     assert lesson["resource_ref"] == 0 and lesson["action_type"] == "read"
+    practice = next(work for day in days for work in day["tasks"] if work["step_key"] == "practice-2")
+    assert practice["instructions"][0] == units[0]["practice"]
 
     invalid = deepcopy(draft.pending["plan"])
     _iter_days(invalid)[0]["tasks"][0]["minutes"] = 31

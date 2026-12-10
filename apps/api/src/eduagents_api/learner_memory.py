@@ -7,12 +7,14 @@ import math
 import uuid
 from datetime import UTC, datetime
 
+from eduagents_core.config import Settings
 from eduagents_core.education.memory import (
     effective_status,
     fingerprint,
     latest_observations,
     recall,
 )
+from eduagents_core.logging import get_logger
 from sqlalchemy import select, text
 
 from .db import tenant_session
@@ -23,6 +25,22 @@ from .models import (
     OrgMember,
     UserPreference,
 )
+
+log = get_logger("learner_memory")
+
+
+async def create_learner_memory(settings: Settings, embedder=None) -> LearnerMemoryService:
+    semantic_enabled = settings.embedding_mode in {"live", "ollama"} and settings.memory_semantic_mode != "disabled"
+    if settings.memory_semantic_mode == "local":
+        try:
+            from eduagents_core.embedding.memory_local import LocalMemoryEmbedder
+
+            embedder = await asyncio.to_thread(LocalMemoryEmbedder, settings.memory_model_cache_dir)
+            semantic_enabled = True
+        except Exception:
+            log.warning("local_memory_embeddings_unavailable")
+            embedder, semantic_enabled = None, False
+    return LearnerMemoryService(embedder, semantic_enabled=semantic_enabled)
 
 
 async def lock_memory(session, user_id):

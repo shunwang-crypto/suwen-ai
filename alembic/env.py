@@ -11,9 +11,9 @@ from alembic import context
 
 config = context.config
 _settings = get_settings()
-config.set_main_option(
-    "sqlalchemy.url", _settings.migration_database_url or _settings.database_url
-)
+database_url = _settings.migration_database_url or _settings.database_url
+# ConfigParser treats percent escapes in URL-encoded credentials as interpolation.
+config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 target_metadata = Base.metadata
 
 

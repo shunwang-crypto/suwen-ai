@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
 
 from arq import create_pool
@@ -54,6 +53,7 @@ from .routers import (
     reviews,
     teacher,
     threads,
+    tutor,
     tutor_attachments,
 )
 from .routers import (
@@ -92,7 +92,7 @@ async def lifespan(app: FastAPI):
         credential_resolver=lambda req: resolve_user_credential(req, settings),
     )
     app.state.storage = create_storage(settings)
-    # 两级语义缓存 (包B): L1 Redis 精确 + L2 Qdrant answer_cache
+    # 两级语义缓存: L1 Redis 精确 + L2 向量检索
     try:
         from eduagents_core.cache import AnswerCache
         from eduagents_core.embedding.providers import create_embedder
@@ -109,13 +109,13 @@ async def lifespan(app: FastAPI):
         from eduagents_core.embedding.rerankers import create_reranker
         from eduagents_core.embedding.sparse import Bm25SparseEncoder
         from eduagents_core.retrieval.service import RetrievalService
-        from eduagents_core.vectorstore.qdrant_store import QdrantStore
+        from eduagents_core.vectorstore import create_vector_store
 
         app.state.retrieval = RetrievalService(
             settings,
             create_embedder(settings),
             Bm25SparseEncoder(),
-            QdrantStore(settings),
+            create_vector_store(settings),
             create_reranker(settings),
         )
     except Exception:  # noqa: BLE001 — 检索栈缺失时 API 其余功能照常, kb 问答 503
@@ -125,8 +125,8 @@ async def lifespan(app: FastAPI):
         from eduagents_core.education.context import EducationDeps
         from eduagents_core.tools.web_search import TavilySearch
 
-        from .harness_runtime import HarnessRuntime
-        from .learner_memory import LearnerMemoryService
+        from .harness_runtime import HarnessRuntime, section_sources
+        from .learner_memory import create_learner_memory
 
         tavily = TavilySearch(settings)
 
@@ -145,22 +145,13 @@ async def lifespan(app: FastAPI):
             )
             return (results, from_cache) if results else None
 
-        memory_embedder = getattr(app.state, "embedder", None)
-        semantic_enabled = settings.embedding_mode in {"live", "ollama"} and settings.memory_semantic_mode != "disabled"
-        if settings.memory_semantic_mode == "local":
-            try:
-                from eduagents_core.embedding.memory_local import LocalMemoryEmbedder
-                memory_embedder = await asyncio.to_thread(LocalMemoryEmbedder, settings.memory_model_cache_dir)
-                semantic_enabled = True
-            except Exception:
-                log.warning("local_memory_embeddings_unavailable")
-                memory_embedder, semantic_enabled = None, False
         deps = EducationDeps(
             settings=settings,
             gateway=app.state.gateway,
             retrieval=app.state.retrieval,
             web_search=_web_search if tavily.available else None,
-            memory=LearnerMemoryService(memory_embedder, semantic_enabled=semantic_enabled),
+            memory=await create_learner_memory(settings, getattr(app.state, "embedder", None)),
+            section_sources=section_sources,
         )
         app.state.harness = HarnessRuntime(settings, deps)
         await app.state.harness.start()
@@ -210,7 +201,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Chat-Session-ID", "X-Chat-Run-ID"],
+        expose_headers=["X-Chat-Session-ID", "X-Chat-Run-ID", "Retry-After"],
     )
     install_error_handlers(app)
     app.include_router(health.router)
@@ -225,7 +216,7 @@ def create_app() -> FastAPI:
     app.include_router(quiz.router)
     app.include_router(practice.router)
     app.include_router(plans.router)
-    app.include_router(plans.tutor_router)
+    app.include_router(tutor.router)
     app.include_router(tutor_attachments.router)
     app.include_router(profile.router)
     app.include_router(answer_ratings.router)  # 0031 M2 回答级评分 (画像遥测)

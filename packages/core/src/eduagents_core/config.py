@@ -106,11 +106,13 @@ class Settings(BaseSettings):
     smtp_reply_to: str = ""
 
     # --- rate limits (token bucket, per minute capacity) ---
+    local_unlimited_usage: bool = False
     auth_rate_limit_per_minute: int = 5
     # refresh 单独更宽的桶: 每次整页刷新都会静默续期, 5/min 会把正常刷新用户
     # 锁出登录态 (UI 巡检实测发现); 撞库风险在 login/register, refresh 仅凭有效 cookie
     auth_refresh_rate_limit_per_minute: int = 60
-    api_rate_limit_per_minute: int = 120
+    api_rate_limit_per_minute: int = 240
+    status_poll_rate_limit_per_minute: int = 120
 
     # --- budget ---
     user_daily_budget_cny: float = 5.0
@@ -374,13 +376,25 @@ class Settings(BaseSettings):
     embedding_model: str = "BAAI/bge-m3"
     embedding_dim: int = Field(default=1024, ge=1)
     ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_embedding_base_url: str = ""
+    ollama_embedding_require_gpu: bool | None = None
     ollama_chat_model: str = ""
     ollama_require_gpu: bool = False
 
     @property
+    def ollama_embedding_url(self) -> str:
+        return (self.ollama_embedding_base_url or self.ollama_base_url).rstrip("/")
+
+    @property
+    def vector_collection(self) -> str:
+        return self.milvus_collection if self.vector_store_backend == "milvus" else self.qdrant_collection
+
+    @property
     def retired_chunk_collection(self) -> str | None:
         if self.embedding_mode == "ollama":
-            return self.qdrant_collection.removesuffix("_ollama_bge_m3_v1")
+            retired = self.vector_collection.removesuffix("_ollama_bge_m3_v1")
+            if retired != self.vector_collection:
+                return retired
         return None
 
     @model_validator(mode="after")
@@ -400,14 +414,22 @@ class Settings(BaseSettings):
             self.embedding_model = "bge-m3:latest"
             self.embedding_dim = 1024
             suffix = "_ollama_bge_m3_v1"
-            if not self.qdrant_collection.endswith(suffix):
-                self.qdrant_collection += suffix
+            for field in ("qdrant_collection", "milvus_collection"):
+                collection = getattr(self, field)
+                if not collection.endswith(suffix):
+                    setattr(self, field, collection + suffix)
         return self
 
     rerank_mode: Literal["live", "stub"] = "stub"
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
 
     # --- vector store (M2) ---
+    # Keep existing .env deployments on their indexed backend. New deployments
+    # select Milvus explicitly in .env.example.
+    vector_store_backend: Literal["qdrant", "milvus"] = "qdrant"
+    milvus_uri: str = "http://127.0.0.1:19530"
+    milvus_token: str = ""
+    milvus_collection: str = "eduagents_chunks"
     # qdrant_local_path 非空 -> qdrant-client 纯本地模式 (无服务依赖);
     # 为空 -> 连 qdrant_url 服务端
     qdrant_local_path: str = ""
@@ -423,6 +445,7 @@ class Settings(BaseSettings):
     rrf_k: int = 60
     retrieval_enable_sparse: bool = True
     retrieval_enable_rerank: bool = True
+    retrieval_local_evidence: bool = False
     retrieval_confidence_threshold: float = 0.35
 
     # --- chunking (M2) ---
@@ -488,6 +511,30 @@ class Settings(BaseSettings):
     # 配额必须与成本同单位; 超限置 failed 而非静默截断。<=0 关闭对应配额。
     max_chunks_per_doc: int = 3000
     max_chunks_per_user: int = 20000
+
+    @property
+    def usage_limits_disabled(self) -> bool:
+        return self.app_env == "dev" and self.local_unlimited_usage
+
+    @model_validator(mode="after")
+    def apply_local_usage_settings(self):
+        if self.usage_limits_disabled:
+            self.api_rate_limit_per_minute = 0
+            self.status_poll_rate_limit_per_minute = 0
+            self.auth_rate_limit_per_minute = 0
+            self.auth_refresh_rate_limit_per_minute = 0
+            self.user_daily_budget_cny = 0
+            self.global_daily_budget_cny = 0
+            self.max_docs_per_user = 0
+            self.max_storage_mb_per_user = 0
+            self.max_chunks_per_doc = 0
+            self.max_chunks_per_user = 0
+            self.max_learning_resources_per_user = 0
+            self.max_pending_learning_resources = 0
+            self.max_learning_resource_questions = 0
+            self.max_error_import_drafts = 0
+            self.max_tutor_recognition_attempts = 0
+        return self
 
     def tier(self, name: str) -> TierConfig:
         return TierConfig(

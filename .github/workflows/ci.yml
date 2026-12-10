@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [course-learning]
+  pull_request:
+    branches: [main, course-learning]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: edu
+          POSTGRES_PASSWORD: edu
+          POSTGRES_DB: eduagents
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U edu -d eduagents"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      APP_ENV: dev
+      PY_ENV: ${{ github.workspace }}/.venv
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Configure isolated PostgreSQL
+        env:
+          TEST_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          printf 'DATABASE_URL=postgresql+asyncpg://edu_app:edu@127.0.0.1:%s/eduagents\n' "$TEST_PG_PORT" >> "$GITHUB_ENV"
+          printf 'MIGRATION_DATABASE_URL=postgresql+asyncpg://edu:edu@127.0.0.1:%s/eduagents\n' "$TEST_PG_PORT" >> "$GITHUB_ENV"
+      - name: Install
+        run: |
+          python -m venv "$PY_ENV"
+          make install
+      - name: Static checks
+        run: make docs-check lint compile migration-check
+      - name: Unit tests
+        run: make test-unit
+      - name: Integration tests
+        run: make test-integration
+      - name: Migration regressions
+        run: make test-migration TEST='tests/integration/test_migration_*.py'
+      - name: Milvus regressions
+        env:
+          MILVUS_PORT: '19531'
+          MILVUS_MEMORY_LIMIT: 2560m
+          EDUAGENTS_TEST_MILVUS_URI: http://127.0.0.1:19531
+        run: |
+          trap 'docker compose -p suwen-ci-vector -f compose.milvus.yml down --volumes' EXIT
+          docker compose -p suwen-ci-vector -f compose.milvus.yml up -d --wait --wait-timeout 120
+          make test-integration TEST='tests/unit/test_milvus_store.py tests/integration/test_org_kb.py tests/integration/test_lifecycle.py::test_doc_delete_bumps_kb_version_and_kills_cache tests/integration/test_lifecycle.py::test_account_deletion_wipes_all_tables'
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm --prefix apps/web ci
+      - run: make test-web build-web

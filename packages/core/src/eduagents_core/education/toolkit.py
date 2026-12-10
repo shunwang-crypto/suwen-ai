@@ -71,8 +71,9 @@ def argument_errors(value, spec, path="arguments"):
     if isinstance(value, str):
         if len(value) < spec.get("minLength", 0):
             errors.append(f"{path}: too short")
-        if len(value) > spec.get("maxLength", 50000):
-            errors.append(f"{path}: too long")
+        max_length = spec.get("maxLength", 50000)
+        if len(value) > max_length:
+            errors.append(f"{path}: too long (maximum {max_length} characters)")
         if "pattern" in spec and re.search(spec["pattern"], value) is None:
             errors.append(f"{path}: must match {spec['pattern']}")
     return errors[:20]
@@ -186,7 +187,7 @@ class EducationTools:
             else [],
         }
 
-    async def review(self, feature, system, body, max_tokens=700):
+    async def review(self, feature, system, body, max_tokens=700, *, response_schema=None):
         result = await self.deps.gateway.chat(
             ChatRequest(
                 messages=(
@@ -196,6 +197,7 @@ class EducationTools:
                 tier=Tier.cheap,
                 temperature=0.0,
                 json_mode=True,
+                response_schema=response_schema,
                 max_tokens=max_tokens,
                 feature=feature,
                 tenant_id=self.state.get("tenant_id", ""),
@@ -318,6 +320,9 @@ class EducationTools:
                 existing.add(chunk.chunk_id)
                 text, hits = sanitize_retrieved_text(chunk.text)
                 heading, _ = sanitize_retrieved_text(str(chunk.heading_path or ""))
+                quote = (chunk.payload or {}).get("matched_quote")
+                quoted = ({"matched_quote": quote} if isinstance(quote, str) and quote
+                          and quote in " ".join(text.split()) else {})
                 evidence.append(
                     {
                         "chunk_id": chunk.chunk_id,
@@ -328,6 +333,7 @@ class EducationTools:
                         "page_start": chunk.page_start,
                         "score": chunk.score,
                         "sanitized": bool(hits),
+                        **quoted,
                     }
                 )
             self.state["confident"] = bool(result.confident)
@@ -340,7 +346,8 @@ class EducationTools:
         )
         return {
             "sources": [
-                {"id": item["chunk_id"], "title": item["heading_path"], "text": item["text"][:1600]}
+                {"id": item["chunk_id"], "title": item["heading_path"], "text": item["text"][:1600],
+                 **({"matched_quote": item["matched_quote"]} if item.get("matched_quote") else {})}
                 for item in evidence
             ]
         }

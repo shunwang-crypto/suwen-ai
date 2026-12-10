@@ -128,8 +128,8 @@ export function PlanTaskDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/35 p-0 sm:items-center sm:p-5" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="plan-task-title" className="max-h-[92vh] w-full overflow-y-auto rounded-t-[18px] bg-white p-5 shadow-2xl sm:max-w-[620px] sm:rounded-card">
+    <div className="fixed inset-0 z-50 flex items-end justify-center p-0 before:pointer-events-none before:absolute before:inset-0 before:bg-black/35 motion-safe:before:animate-overlay-fade-in sm:items-center sm:p-5" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="plan-task-title" className="relative max-h-[92vh] w-full overflow-y-auto rounded-t-[18px] bg-white p-5 shadow-2xl [--drawer-from-y:18px] motion-safe:animate-drawer-in sm:max-w-[620px] sm:rounded-card sm:motion-safe:animate-dialog-in">
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
             <p className="text-caption font-medium text-brand-700">{stageName} · 第 {day} 天</p>

@@ -8,11 +8,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ErrorBanner, SkeletonList, Spinner, fmtDateTime } from "@/components/common";
 import { ApiError, apiJson } from "@/lib/api";
+import { isRetryablePollError, pollDelay } from "@/lib/polling";
 import { MathText } from "@/lib/katex";
 import type { StudyGuide, StudyGuideOut } from "@/lib/types";
 
 const POLL_INTERVAL_MS = 3000;
-const POLL_MAX_TICKS = 200; // 最长约 10 分钟，覆盖排队时间与较长资料
+const POLL_MAX_TICKS = 200; // 可见页面上的最多查询次数
 
 function generationActive(status?: string): boolean {
   return status === "queued" || status === "running";
@@ -54,9 +55,10 @@ export function StudyGuidePanel({
   const pollTicksRef = useRef(0);
 
   const load = useCallback(
-    async (silent = false): Promise<StudyGuide | null> => {
+    async (signal?: AbortSignal): Promise<void> => {
       try {
-        const res = await apiJson<StudyGuideOut>(`/api/kb/${kbId}/study-guide`);
+        const res = await apiJson<StudyGuideOut>(`/api/kb/${kbId}/study-guide`, { signal });
+        if (signal?.aborted) return;
         setGuide(res.guide);
         setGenerating(generationActive(res.generation.status));
         if (res.generation.status === "failed") {
@@ -64,14 +66,13 @@ export function StudyGuidePanel({
         } else {
           setError(null);
         }
-        return res.guide;
       } catch (err) {
-        if (!silent) {
+        if (!signal?.aborted) {
           setError(err instanceof ApiError ? err.message : "学习指南加载失败");
+          setGenerating(false);
         }
-        return null;
       } finally {
-        if (!silent) setLoading(false);
+        if (!signal?.aborted) setLoading(false);
       }
     },
     [kbId],
@@ -80,24 +81,51 @@ export function StudyGuidePanel({
   // 首屏加载（A5 收敛: 复用 load; 父组件用 key={kbId} 挂载本组件，切库即重挂载，无需在 effect 里重置状态）
   /* eslint-disable react-hooks/set-state-in-effect -- 首屏复用 load, 其 setState 均在 await 之后作为加载反馈 */
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
   /* eslint-enable react-hooks/set-state-in-effect */
 
   // 生成中轮询：后台 ARQ 任务完成后指南出现即停
   useEffect(() => {
     if (!generating) return;
-    const timer = setInterval(() => {
-      pollTicksRef.current += 1;
-      if (pollTicksRef.current > POLL_MAX_TICKS) {
-        setGenerating(false);
-        setError("生成超时，请稍后重试（后台任务可能仍在运行）");
-        return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let failures = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      let delay = POLL_INTERVAL_MS;
+      if (!document.hidden) {
+        pollTicksRef.current += 1;
+        if (pollTicksRef.current > POLL_MAX_TICKS) {
+          setGenerating(false);
+          setError("生成超时，请稍后重试（后台任务可能仍在运行）");
+          return;
+        }
+        try {
+          const generation = await apiJson<StudyGuideOut["generation"]>(`/api/kb/${kbId}/study-guide/status`, { signal });
+          if (signal.aborted) return;
+          if (!generationActive(generation.status)) {
+            await load(signal);
+            return;
+          }
+          failures = 0;
+        } catch (err) {
+          if (signal.aborted) return;
+          if (!isRetryablePollError(err)) {
+            setGenerating(false);
+            setError(err instanceof ApiError ? err.message : "学习指南状态加载失败");
+            return;
+          }
+          delay = pollDelay(err, ++failures);
+        }
       }
-      void load(true);
-    }, POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [generating, load]);
+      if (!signal.aborted) timer = setTimeout(() => void poll(), delay);
+    };
+    timer = setTimeout(() => void poll(), POLL_INTERVAL_MS);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [generating, kbId, load]);
 
   const rebuild = async () => {
     setError(null);

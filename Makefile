@@ -7,6 +7,7 @@ export LD_LIBRARY_PATH := $(PY_ENV)/lib
 # Serialize checks across terminals and across independent make invocations.
 CHECK_LOCK ?= $(CURDIR)/.eduagents-check.lock
 CHECK := flock "$(CHECK_LOCK)"
+WEB_TEST_WORKERS ?= 1
 
 .PHONY: env-check install install-memory dev-infra migrate migrate-legacy migration-check test-migration api worker compile test test-backend test-unit test-integration test-integration-isolated test-web build-web lint docs-check gen-corpus seed eval-retrieval eval-prompts-smoke eval-agents-smoke eval-memory time-travel
 
@@ -20,7 +21,7 @@ install: env-check
 install-memory: env-check
 	$(PIP) install -e 'packages/core[memory-local]'
 
-dev-infra:     ## 启动本机 PostgreSQL、Redis 和 Qdrant
+dev-infra:     ## 启动 PostgreSQL、Redis 和已配置的旧 Qdrant 服务
 	bash scripts/dev_infra.sh
 
 migrate: env-check
@@ -59,7 +60,7 @@ test-integration: env-check  ## 创建一次性 PG/Redis/Qdrant 测试资源后�
 test-integration-isolated: test-integration
 
 test-web:
-	$(CHECK) sh -c 'cd apps/web && npm run test:unit && npx tsc --noEmit && npm run lint'
+	$(CHECK) sh -c 'cd apps/web && npm run test:unit -- --maxWorkers=$(WEB_TEST_WORKERS) && npx tsc --noEmit && npm run lint'
 
 build-web:
 	$(CHECK) npm --prefix apps/web run build

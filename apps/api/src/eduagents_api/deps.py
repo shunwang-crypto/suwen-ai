@@ -39,6 +39,8 @@ async def _ensure_account_active(redis, user_id: uuid.UUID) -> None:
     """status != 'active' -> 403 ACCOUNT_DISABLED (用户行已删按 'deleted' 处理)。"""
     key = account_status_key(user_id)
     status = await redis.get(key)
+    if isinstance(status, bytes):
+        status = status.decode()
     if status is None:
         from sqlalchemy import select
 
@@ -152,14 +154,34 @@ async def require_teacher(ctx: AuthContext = Depends(current_user)) -> AuthConte
     return ctx
 
 
+async def _limit_authenticated_request(
+    request: Request,
+    ctx: AuthContext,
+    bucket: str,
+    per_minute: int,
+) -> AuthContext:
+    limiter = request.app.state.rate_limiter
+    retry_after = await limiter.retry_after(f"user:{ctx.user_id}:{bucket}", per_minute)
+    if retry_after:
+        raise HTTPException(
+            status_code=429, detail="RATE_LIMITED", headers={"Retry-After": str(retry_after)}
+        )
+    return ctx
+
+
 async def api_rate_limited(
     request: Request,
     ctx: AuthContext = Depends(current_user),
     settings: Settings = Depends(get_app_settings),
 ) -> AuthContext:
-    limiter = request.app.state.rate_limiter
-    if not await limiter.allow(f"user:{ctx.user_id}:api", settings.api_rate_limit_per_minute):
-        raise HTTPException(
-            status_code=429, detail="RATE_LIMITED", headers={"Retry-After": "10"}
-        )
-    return ctx
+    return await _limit_authenticated_request(request, ctx, "api", settings.api_rate_limit_per_minute)
+
+
+async def status_poll_rate_limited(
+    request: Request,
+    ctx: AuthContext = Depends(current_user),
+    settings: Settings = Depends(get_app_settings),
+) -> AuthContext:
+    return await _limit_authenticated_request(
+        request, ctx, "status-poll", settings.status_poll_rate_limit_per_minute
+    )

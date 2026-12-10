@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
-from ..deps import AuthContext, api_rate_limited
+from ..deps import AuthContext, api_rate_limited, status_poll_rate_limited
 from ..services import QuizKCError, finalize_plan, finalize_quiz
 
 router = APIRouter(prefix="/api/threads", tags=["threads"])
@@ -280,7 +280,7 @@ def _owned_root(runtime, thread_id, ctx):
 
 
 @router.get("/{thread_id}/agents")
-async def task_agents(thread_id: str, request: Request, ctx: AuthContext = Depends(api_rate_limited)):
+async def task_agents(thread_id: str, request: Request, ctx: AuthContext = Depends(status_poll_rate_limited)):
     runtime = getattr(request.app.state, "harness", None)
     if runtime is None:
         raise HTTPException(status_code=503, detail="HARNESS_UNAVAILABLE")

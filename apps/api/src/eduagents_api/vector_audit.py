@@ -16,7 +16,7 @@ from typing import Any
 
 from eduagents_core.config import get_settings
 from eduagents_core.logging import get_logger
-from eduagents_core.vectorstore.qdrant_store import QdrantStore
+from eduagents_core.vectorstore import create_vector_store
 
 from .vector_reconcile import reconcile_vectors
 
@@ -232,7 +232,7 @@ async def run_vector_audit(ctx: dict) -> dict[str, Any] | None:
         return None
     started = _now()
     settings = ctx.get("settings") or get_settings()
-    store = QdrantStore(settings)
+    store = create_vector_store(settings)
     try:
         try:
             report = await reconcile_vectors(store, _ADMIN_TENANT)

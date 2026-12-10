@@ -33,6 +33,7 @@ from qdrant_client import models
 from ..config import Settings
 from ..embedding.base import EmbeddingProvider
 from ..logging import get_logger
+from ..vectorstore.base import VectorPoint
 
 # 复用 chunks 库的进程级 client 单例: 本地嵌入模式同一路径只允许一个客户端 (文件锁),
 # answer_cache collection 必须与 eduagents_chunks 共享同一个 client。
@@ -109,12 +110,22 @@ class AnswerCache:
         ).hexdigest()[:16]
         self._dim = settings.embedding_dim
         self._local = bool(settings.qdrant_local_path)
-        self._client = _get_client(settings)
+        self._milvus = None
+        self._client = None
+        if settings.vector_store_backend == "milvus":
+            from ..vectorstore.milvus_store import MilvusStore
+
+            self._milvus = MilvusStore(settings, answer_cache=True)
+        else:
+            self._client = _get_client(settings)
         self._ready = False
         self._fills: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def close(self) -> None:
         """关闭共享 client (与 QdrantStore 共用, 只应在进程退出/测试清理时调用)。"""
+        if self._milvus is not None:
+            self._milvus.close()
+            return
         from ..vectorstore.qdrant_store import _client_cache
 
         for key, value in list(_client_cache.items()):
@@ -144,7 +155,10 @@ class AnswerCache:
     async def ensure_ready(self) -> None:
         if self._ready:
             return
-        await asyncio.to_thread(self._ensure_ready_sync)
+        if self._milvus is not None:
+            await self._milvus.ensure_ready()
+        else:
+            await asyncio.to_thread(self._ensure_ready_sync)
         self._ready = True
 
     def _ensure_ready_sync(self) -> None:
@@ -194,7 +208,7 @@ class AnswerCache:
 
         ``semantic_timeout_seconds`` deliberately applies only to L2. Exact Redis
         hits remain available to latency-sensitive callers without putting the
-        remote embedding and Qdrant round trips on their critical path forever.
+        remote embedding and vector search round trips on their critical path forever.
         A timed-out L2 read is a normal cache miss; it never changes cache data.
         """
         kb_version = int(kb_version)
@@ -238,17 +252,26 @@ class AnswerCache:
         # L2 语义命中: 同租户同库同版本 filter + 余弦阈值 + 数字/否定词复核
         [vector] = await embedder.embed([normalize_query(query)])
         await self.ensure_ready()
-        response = await asyncio.to_thread(
-            self._client.query_points,
-            COLLECTION,
-            query=vector,
-            using="dense",
-            query_filter=self._scope_filter(tenant_id, kb_id, kb_version),
-            limit=3,
-            with_payload=True,
-            score_threshold=SCORE_THRESHOLD,
-        )
-        for point in response.points:
+        if self._milvus is not None:
+            points = await self._milvus.search_dense(
+                tenant_id, kb_id, vector, 3,
+                payload_equals={"kb_version": kb_version, "cache_space": self._space},
+            )
+        else:
+            response = await asyncio.to_thread(
+                self._client.query_points,
+                COLLECTION,
+                query=vector,
+                using="dense",
+                query_filter=self._scope_filter(tenant_id, kb_id, kb_version),
+                limit=3,
+                with_payload=True,
+                score_threshold=SCORE_THRESHOLD,
+            )
+            points = response.points
+        for point in points:
+            if point.score < SCORE_THRESHOLD:
+                continue
             payload = point.payload or {}
             cached_query = str(payload.get("query", ""))
             if payload.get("cache_space") != self._space or not guard_consistent(query, cached_query):
@@ -315,28 +338,24 @@ class AnswerCache:
         normalized = normalize_query(query)
         [vector] = await embedder.embed([normalized])
         await self.ensure_ready()
-        point = models.PointStruct(
-            # 同一 (tenant, kb, version, 归一化query) 幂等覆盖, 不产生重复点位
-            id=str(
-                uuid.uuid5(
-                    uuid.NAMESPACE_URL,
-                    _key_material(tenant_id, kb_id, kb_version, normalized),
-                )
-            ),
-            vector={"dense": vector},
-            payload={
-                **value,
-                "cache_space": self._space,
-                "query": query,
-                "tenant_id": tenant_id,
-                "kb_id": kb_id,
-                "kb_version": kb_version,
-                "at_ts": at.timestamp(),
-            },
+        # 同一租户、知识库版本和归一化问题使用相同 ID。
+        point_id = str(
+            uuid.uuid5(uuid.NAMESPACE_URL, _key_material(tenant_id, kb_id, kb_version, normalized))
         )
-        await asyncio.to_thread(
-            self._client.upsert, COLLECTION, points=[point], wait=True
-        )
+        payload = {
+            **value,
+            "cache_space": self._space,
+            "query": query,
+            "tenant_id": tenant_id,
+            "kb_id": kb_id,
+            "kb_version": kb_version,
+            "at_ts": at.timestamp(),
+        }
+        if self._milvus is not None:
+            await self._milvus.upsert([VectorPoint(point_id, vector, {}, payload)])
+        else:
+            point = models.PointStruct(id=point_id, vector={"dense": vector}, payload=payload)
+            await asyncio.to_thread(self._client.upsert, COLLECTION, points=[point], wait=True)
 
     # ---------- cleanup ----------
 
@@ -347,27 +366,34 @@ class AnswerCache:
         可见性校验 (库已删 -> 404 到不了缓存), 24h TTL 自净; 删文档路径靠
         kb_version 自增让 L1 键与 L2 filter 同时落空。
         """
-        await asyncio.to_thread(self._delete_by_kb_sync, str(tenant_id), str(kb_id))
+        tenant_id, kb_id = str(tenant_id), str(kb_id)
+        if self._milvus is not None:
+            await self._milvus.delete_by_kb(tenant_id, kb_id)
+        else:
+            await asyncio.to_thread(self._delete_scope, tenant_id, kb_id)
 
-    def _delete_by_kb_sync(self, tenant_id: str, kb_id: str) -> None:
+    async def delete_by_tenant(self, tenant_id: str) -> None:
+        if self._milvus is not None:
+            await self._milvus.delete_by_tenant(tenant_id)
+        else:
+            await asyncio.to_thread(self._delete_scope, tenant_id)
+
+    def _delete_scope(self, tenant_id: str, kb_id: str | None = None) -> None:
         if not self._client.collection_exists(COLLECTION):
             return
-        scope = models.Filter(
-            must=[
-                models.FieldCondition(
-                    key="tenant_id", match=models.MatchValue(value=tenant_id)
-                ),
-                models.FieldCondition(key="kb_id", match=models.MatchValue(value=kb_id)),
-            ]
-        )
+        conditions = [models.FieldCondition(key="tenant_id", match=models.MatchValue(value=tenant_id))]
+        if kb_id is not None:
+            conditions.append(models.FieldCondition(key="kb_id", match=models.MatchValue(value=kb_id)))
         self._client.delete(
             COLLECTION,
-            points_selector=models.FilterSelector(filter=scope),
+            points_selector=models.FilterSelector(filter=models.Filter(must=conditions)),
             wait=True,
         )
 
     async def cleanup_older_than(self, cutoff: datetime) -> int:
         """删除 at 早于 cutoff 的 L2 点位, 返回删除数量 (L1 有 24h TTL 自净)。"""
+        if self._milvus is not None:
+            return await self._milvus.delete_older_than(cutoff.timestamp())
         return await asyncio.to_thread(self._cleanup_sync, cutoff.timestamp())
 
     def _cleanup_sync(self, cutoff_ts: float) -> int:
