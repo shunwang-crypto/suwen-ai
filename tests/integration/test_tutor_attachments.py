@@ -48,13 +48,17 @@ async def _register(client, prefix: str):
 
 
 def _pdf(page_count: int) -> bytes:
-    document = pymupdf.open()
-    for index in range(page_count):
-        page = document.new_page()
-        page.insert_text((72, 72), f"Question on page {index + 1} " * 5)
-    data = document.tobytes()
-    document.close()
-    return data
+    with pymupdf.open() as document:
+        for page_number in range(1, page_count + 1):
+            page = document.new_page()
+            question = (
+                f"{page_number}. A fair six-sided die is rolled twice.\n"
+                "A student records the sum of the two results for each trial.\n"
+                "List the ordered pairs that produce a sum of seven.\n"
+                "Calculate the probability of that sum and explain your reasoning."
+            )
+            page.insert_text((72, 144), question, fontsize=12)
+        return document.tobytes()
 
 
 async def test_pdf_upload_page_selection_queue_payload_and_owner_isolation(client):
@@ -139,14 +143,17 @@ async def test_worker_recognizes_multiple_questions_for_explicit_selection(clien
             {"question_no": "2", "page_no": 2, "type": "short", "stem": "第二题"},
         ]
     )
-    settings = get_settings().model_copy(update={"gateway_mode": "live"})
+    settings = get_settings().model_copy(
+        update={"gateway_mode": "live", "model_routing_enabled": False, "vision_model": ""}
+    )
     result = await recognize_tutor_problem(
         {"settings": settings}, user_id, draft_id, gateway=gateway, settings=settings
     )
-    assert result == "review"
     reviewed = await client.get(f"/api/tutor/drafts/{draft_id}", headers=headers)
     assert reviewed.status_code == 200
-    assert [question["stem"] for question in reviewed.json()["questions"]] == ["第一题", "第二题"]
+    draft = reviewed.json()
+    assert result == "review", draft.get("error_code")
+    assert [question["stem"] for question in draft["questions"]] == ["第一题", "第二题"]
     selected = await client.patch(
         f"/api/tutor/drafts/{draft_id}",
         headers=headers,
