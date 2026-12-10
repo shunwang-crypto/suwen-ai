@@ -9,16 +9,21 @@ import json
 import time
 from importlib.metadata import version
 from pathlib import Path
+from statistics import median
 from tempfile import NamedTemporaryFile
 
 import httpx
 from eduagents_core.config import get_settings
+from eduagents_core.education.context import EducationDeps
+from eduagents_core.education.guided_plan import GuidedPlanTools
 from eduagents_core.education.plan import _coerce_plan
+from eduagents_core.education.plan_requirements import requirement_coverage
 from eduagents_core.education.prompt_evolution import (
     JUDGE_POLICY,
     CaseOutcome,
     EvaluationGateway,
     EvolutionCase,
+    FixtureRetrieval,
     all_live_results,
     case_digest,
     evaluate_case,
@@ -28,6 +33,7 @@ from eduagents_core.education.prompt_evolution import (
 from eduagents_core.education.prompts import load_prompt_bundle
 from eduagents_core.gateway import OpenAIGateway
 from eduagents_core.gateway.base import ChatMessage, ChatRequest, GatewayError, Tier
+from eduagents_core.harness.task import TaskRecord
 from eduagents_core.json_utils import parse_json_object
 
 if __package__:
@@ -39,7 +45,7 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ("direct", "single", "team")
-ARCHITECTURES = (*MODES, "default")
+ARCHITECTURES = (*MODES, "default", "activities")
 ARTIFACT_KEYS = {"qa": "answer", "quiz": "questions", "plan": "plan", "tutor": "reply"}
 PLAN_FORMAT = """plan 是 {stages:[{name,days:[{day,tasks:[{title,minutes,kc_names,action_type,
 objective,instructions,completion_criteria,resource_ref,step_key,learning_phase,depends_on}]}]}]}。
@@ -54,11 +60,12 @@ PLAN_JUDGE_RUBRIC = (
 )
 
 
-async def direct_case(case, bundle, gateway, *, repetition, judge):
+async def direct_case(case, bundle, gateway, *, repetition, judge, activity_settings=None):
     start = len(gateway.results)
     request_start = len(gateway.requests)
     judgment, artifact, error = None, None, ""
     plan_draft = None
+    draft_wall_ms, error_detail = None, ""
     judge_status = "unobserved" if judge else "not_requested"
     resources = [
         {"type": "kb", "kb_id": case.payload.get("kb_id"), "chunk_id": source.id, "title": source.title}
@@ -77,16 +84,40 @@ async def direct_case(case, bundle, gateway, *, repetition, judge):
         if hint < 3:
             policy += "\n禁止完整解答和最终答案。"
     policy += f"\n本次只进行一次直接生成。输出 JSON：{{\"{key}\":...}}；无需调用工具或执行确认流程。"
+    payload = {"task": case.task, "input": case.payload, "sources": [s.model_dump() for s in case.sources]}
+    tools, schema = None, None
+    started = time.monotonic()
     try:
+        if activity_settings is not None:
+            deps = EducationDeps(
+                activity_settings, gateway, retrieval=FixtureRetrieval(case.sources), prompt_bundle=bundle
+            )
+            record = TaskRecord(state={**case.payload}, status="running")
+            tools = GuidedPlanTools(deps, record, lambda _event: None)
+            await tools.prepare_context()
+            name, context, schema = tools.repair_tool_call()
+            policy = tools.policy() + "\n一次输出工具参数 JSON，只填参数本身。"
+            description = next(spec["description"] for spec in tools.schemas if spec["name"] == name)
+            payload = {"instructions": description, "input": context, "last_tool_feedback": ""}
+            if not activity_settings.ollama_chat_model:
+                payload["schema"] = schema
         response = await gateway.chat(ChatRequest(
-            messages=(ChatMessage("system", policy), ChatMessage("user", json.dumps({
-                "task": case.task, "input": case.payload, "sources": [s.model_dump() for s in case.sources],
-            }, ensure_ascii=False))),
+            messages=(ChatMessage("system", policy), ChatMessage("user", json.dumps(payload, ensure_ascii=False))),
             tier=Tier.plan if case.task == "plan" else Tier.standard,
-            temperature=0.2, max_tokens=8000 if case.task == "plan" else 4000,
-            json_mode=True, feature="agent_ablation_direct",
+            temperature=0.0 if tools else 0.2,
+            max_tokens=tools.max_tokens if tools else (8000 if case.task == "plan" else 4000),
+            json_mode=True, feature="agent_ablation_activities" if tools else "agent_ablation_direct",
+            response_schema=schema,
         ))
-        artifact = (parse_json_object(response.text) or {}).get(key)
+        arguments = parse_json_object(response.text) or {}
+        if tools:
+            decision = await tools.handlers[name](arguments)
+            artifact = record.state.get("plan")
+            resources = record.state.get("resources") or []
+            if not decision.get("accepted"):
+                error_detail = "；".join(str(item) for item in decision.get("errors") or [])
+        else:
+            artifact = arguments.get(key)
         if case.task == "plan":
             plan_draft = artifact if isinstance(artifact, dict) else None
             artifact = _coerce_plan(artifact)
@@ -96,6 +127,8 @@ async def direct_case(case, bundle, gateway, *, repetition, judge):
             valid = isinstance(artifact, list) and bool(artifact) and all(isinstance(q, dict) for q in artifact)
         else:
             valid = isinstance(artifact, dict) and bool(artifact)
+        if valid and case.task == "plan":
+            draft_wall_ms = round(1000 * (time.monotonic() - started))
         if not valid:
             error = "EVAL_ARTIFACT_INVALID"
         elif judge:
@@ -125,10 +158,12 @@ async def direct_case(case, bundle, gateway, *, repetition, judge):
         sum(r.prompt_tokens + r.completion_tokens for r in results),
         sorted({f"{r.provider}:{r.model}:{r.tier}" for r in results}),
         all_live_results(results, len(gateway.requests) - request_start),
-        observed_architecture="direct" if results else None,
+        error_detail=error_detail,
+        observed_architecture=("activities" if activity_settings is not None else "direct") if results else None,
         plan_draft=plan_draft,
         plan_resources=resources,
         generation_live=all_live_results(results[:1], 1), judge_status=judge_status,
+        draft_wall_ms=draft_wall_ms,
     )
 
 
@@ -141,6 +176,7 @@ def summarize(rows, architectures=MODES):
                           and not r["contract_errors"]) for r in selected)
         generation_calls = sum(r.get("generation_calls", 0) for r in selected)
         generation_ms = sum(r.get("generation_wall_ms", 0) for r in selected)
+        draft_ms = [r["draft_wall_ms"] for r in selected if r.get("draft_wall_ms") is not None]
         summary[mode] = {
             "samples": len(selected), "completed": sum(r["completed"] for r in selected),
             "clean": clean,
@@ -152,6 +188,10 @@ def summarize(rows, architectures=MODES):
             "judge_scored": len(scores), "quality_violations": sum(bool(r["violations"]) for r in selected),
             "tool_error_cases": sum(bool(r["tool_errors"]) for r in selected),
             "generation_calls": generation_calls,
+            "generation_tokens": sum(r.get("generation_tokens", 0) for r in selected),
+            "median_draft_wall_ms": median(draft_ms) if draft_ms else None,
+            "requirement_checked_cases": sum(bool(r.get("requirement_coverage")) for r in selected),
+            "requirement_passed": sum(r.get("requirement_status") == "passed" for r in selected),
             "generation_calls_per_clean": generation_calls / clean if clean else None,
             "generation_wall_ms_per_clean": generation_ms / clean if clean else None,
             "generation_cost_cny": sum(r.get("generation_cost_cny", 0.) for r in selected),
@@ -211,8 +251,8 @@ async def run(args):
         cases = [c for c in cases if c.split == args.split]
     if not cases:
         raise ValueError("no selected cases")
-    if "default" in architectures and any(case.task != "plan" for case in cases):
-        raise ValueError("--architecture default requires plan-only cases")
+    if {"default", "activities"}.intersection(architectures) and any(case.task != "plan" for case in cases):
+        raise ValueError("--architecture default and activities require plan-only cases")
     if not args.output.is_absolute() or args.output.resolve().is_relative_to(ROOT.resolve()):
         raise ValueError("reports must use an absolute output path outside the repository")
     if args.output.resolve() == args.golden.resolve():
@@ -222,7 +262,7 @@ async def run(args):
         settings, runtime_info = await prepare_ollama(settings, args.ollama_model)
     gateway = EvaluationGateway(OpenAIGateway(settings), max_calls=args.max_calls, max_cost_cny=args.max_cost_cny)
     report = {
-        "schema_version": 4, "mode": "smoke" if args.smoke else ("ollama" if args.ollama_model else "live"), "prompt": bundle.identity,
+        "schema_version": 5, "mode": "smoke" if args.smoke else ("ollama" if args.ollama_model else "live"), "prompt": bundle.identity,
         "case_ids": [case.id for case in cases], "architectures": architectures,
         "configured_plan_generation_mode": settings.plan_generation_mode,
         "expected_runs": len(cases) * args.repetitions * len(architectures), "status": "running",
@@ -247,9 +287,13 @@ async def run(args):
                     prior_judge_calls = gateway.judge_calls
                     prior_judge_cost = gateway.judge_cost_cny
                     prior_judge_seconds = gateway.judge_seconds
+                    prior_judge_tokens = gateway.judge_tokens
                     started = time.monotonic()
-                    if mode == "direct":
-                        outcome = await direct_case(case, bundle, gateway, repetition=repetition, judge=not args.smoke)
+                    if mode in ("direct", "activities"):
+                        outcome = await direct_case(
+                            case, bundle, gateway, repetition=repetition, judge=not args.smoke,
+                            activity_settings=settings if mode == "activities" else None,
+                        )
                     else:
                         configured = settings if mode == "default" else settings.model_copy(update={
                             "agent_collaboration_enabled": mode == "team", "plan_generation_mode": mode,
@@ -266,6 +310,7 @@ async def run(args):
                     row.update(judge_calls=gateway.judge_calls - prior_judge_calls,
                                judge_cost_cny=gateway.judge_cost_cny - prior_judge_cost, judge_wall_ms=judge_ms)
                     row.update(generation_calls=outcome.model_calls - row["judge_calls"],
+                               generation_tokens=outcome.tokens - (gateway.judge_tokens - prior_judge_tokens),
                                generation_cost_cny=max(0.0, outcome.cost_cny - row["judge_cost_cny"]),
                                generation_wall_ms=max(0, row["wall_ms"] - judge_ms))
                     row["contract_status"] = "not_applicable"
@@ -276,6 +321,12 @@ async def run(args):
                         row["contract_status"] = "failed" if row["contract_errors"] else (
                             "unobserved" if any(check["status"] != "passed" for check in checks.values()) else "passed"
                         )
+                        coverage = requirement_coverage(_coerce_plan(outcome.plan_draft), case.payload)
+                        row["requirement_coverage"] = coverage
+                        row["requirement_status"] = (
+                            "not_applicable" if not coverage else
+                            "passed" if all(item["tasks"] for item in coverage) else "failed"
+                        )
                         expected = configured.plan_generation_mode if mode == "default" else mode
                         if outcome.observed_architecture != expected:
                             row["generation_issue"] = "ARCHITECTURE_UNVERIFIED"
@@ -285,7 +336,8 @@ async def run(args):
                                            and outcome.score >= 3 and not outcome.violations)
                     row["clean"] = (not args.smoke and outcome.completed and row["generation_live"] and not outcome.error_code
                                     and not row.get("generation_issue")
-                                    and row["contract_status"] in {"passed", "not_applicable"} and row["judge_passed"])
+                                    and row["contract_status"] in {"passed", "not_applicable"}
+                                    and row.get("requirement_status") != "failed" and row["judge_passed"])
                     report["outcomes"].append(row)
                     save_report(args.output, report, gateway)
                     print(json.dumps({"case": case.id, "architecture": mode, "completed": outcome.completed,

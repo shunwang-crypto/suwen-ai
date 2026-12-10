@@ -11,6 +11,11 @@ export interface PlanGoalAnalysis {
   outcomes: string[];
   success_criteria: string[];
   constraints: string[];
+  requirement_coverage?: Array<{
+    requirement: string;
+    phase: "practice" | "assessment";
+    tasks: Array<{ day: number; step_key: string }>;
+  }>;
   missing_information: Array<
     "scope" | "current_level" | "target_outcome" | "success_criteria"
   >;

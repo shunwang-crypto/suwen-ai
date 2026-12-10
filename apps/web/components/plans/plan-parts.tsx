@@ -445,12 +445,39 @@ export function PlanCalendar({
   );
 }
 
-/** 草案编辑器（F3「生成后供用户编辑确认」）：本地副本编辑，确认时整份回传。
- *
- * 作用域刻意收窄——只做标题 / 分钟数 / 删除 / 同天上下移，不做拖拽与跨天移动：
- * 服务端 confirm_plan 会对回传计划重跑硬校验链（总天数 / 日预算 / 资源引用 /
- * 先修序），保存后以服务端返回为准，故前端只需拦住明显非法输入。
- */
+export function PlanRequirementList({
+  coverage,
+  structure,
+}: {
+  coverage: PlanGoalAnalysis["requirement_coverage"];
+  structure: PlanStructure;
+}) {
+  if (!coverage?.length) return null;
+  const locations = new Map(
+    structure.stages.flatMap((stage) =>
+      stage.days.flatMap((day) =>
+        day.tasks.map((task) => [task.step_key, `第 ${day.day} 天 · ${task.title}`] as const),
+      ),
+    ),
+  );
+  return (
+    <dl className="mt-3 space-y-1.5 text-body-sm" aria-label="要求对应的任务">
+      {coverage.map((item) => {
+        const steps = item.tasks.map((task) => locations.get(task.step_key)).filter(Boolean);
+        return (
+          <div key={item.requirement} className="grid gap-x-3 sm:grid-cols-[minmax(5rem,1fr)_2fr]">
+            <dt className="font-medium text-ink">{item.requirement}</dt>
+            <dd className={steps.length ? "text-ink-secondary" : "text-warning-700"}>
+              {steps.length ? steps.join("、") : "当前计划未安排"}
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+/** 草案编辑器。本地编辑标题、时长和顺序，确认时由服务端复核整份计划。 */
 export function PlanConfirmCard({
   plan,
   initialEdits,
@@ -592,6 +619,7 @@ export function PlanConfirmCard({
               ) : <p className="mt-1 text-body-sm text-warning-700">未提供，系统不会自行编造</p>}
             </div>
           </div>
+          <PlanRequirementList coverage={goalAnalysis.requirement_coverage} structure={draft} />
           {goalAnalysis.missing_information.length > 0 && (
             <p className="mt-2 text-body-sm text-warning-700">
               待明确：{goalAnalysis.missing_information.map((item) => MISSING_GOAL_LABELS[item] ?? item).join("、")}。计划已在前段安排基线任务，也可返回补充后重新生成。

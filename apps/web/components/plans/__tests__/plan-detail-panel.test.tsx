@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PlanDetailPanel } from "@/components/plans/plan-detail-panel";
+import { PlanRequirementList } from "@/components/plans/plan-parts";
 import { TodayPlanSection } from "@/components/plans/today-plan-section";
 import { ApiError, apiJson } from "@/lib/api";
 import type { PlanDetail, PlanToggleResult } from "@/lib/types";
@@ -38,6 +39,21 @@ function deferred<T>() {
 
 const props = { planId: "plan-a", goal: "目标 plan-a", status: "active" as const, budgetHours: 1 };
 beforeEach(() => { vi.mocked(apiJson).mockReset(); });
+
+it("locates required work by its current step and reports deletions", () => {
+  const { structure } = plan();
+  const tasks = structure.stages[0].days[0].tasks;
+  tasks[1].step_key = "practice-1";
+  const coverage = [{
+    requirement: "重复值", phase: "practice" as const, tasks: [{ day: 1, step_key: "practice-1" }],
+  }];
+  const { rerender } = render(<PlanRequirementList coverage={coverage} structure={structure} />);
+  expect(screen.getByText("重复值")).toBeInTheDocument();
+  expect(screen.getByText("第 1 天 · 任务 2")).toBeInTheDocument();
+  tasks.splice(1, 1);
+  rerender(<PlanRequirementList coverage={coverage} structure={structure} />);
+  expect(screen.getByText("当前计划未安排")).toBeInTheDocument();
+});
 
 describe("plan editing sessions", () => {
   it.each([false, true])("keeps a successful update when another response is late (failure=%s)", async (failure) => {

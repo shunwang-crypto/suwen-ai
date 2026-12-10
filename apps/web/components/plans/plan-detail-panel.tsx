@@ -26,6 +26,7 @@ import {
   flattenDays,
   mergePlanSnapshot,
   normalizedTaskStatus,
+  PlanRequirementList,
   withTaskStatus,
   withTaskResult,
   type PlanTaskStatus,
@@ -557,6 +558,10 @@ function PlanDetailContent({
                 )}
               </div>
             </div>
+            <PlanRequirementList
+              coverage={view.structure.goal_analysis.requirement_coverage}
+              structure={view.structure}
+            />
             {view.structure.skill_gaps && view.structure.skill_gaps.length > 0 && (
               <p className="mt-2 text-body-sm text-warning-700">
                 创建时优先补强：{view.structure.skill_gaps.map((gap) => `${gap.skill}（${gap.zone}）`).join("、")}

@@ -12,12 +12,20 @@ from pathlib import Path
 
 import httpx
 
+from eval.course_answer_checks import grade_course_answer
+
 GOLDEN = Path(__file__).parent / "golden_set/deep-learning-course.jsonl"
 
 
 async def run(args):
     receipt = json.loads(args.receipt.expanduser().read_text())
     cases = [json.loads(line) for line in GOLDEN.read_text().splitlines() if line]
+    selected_ids = set(getattr(args, "case_id", None) or ())
+    if selected_ids:
+        unknown = selected_ids - {case["id"] for case in cases}
+        if unknown:
+            raise ValueError(f"unknown case ids: {sorted(unknown)}")
+        cases = [case for case in cases if case["id"] in selected_ids]
     api_root = "/api/kb/" + receipt["course_id"]
     mapping = {item["id"]: item["pages"][0].split("/")[0] for item in receipt["documents"]}
     report = {
@@ -32,7 +40,9 @@ async def run(args):
         temp.write_text(json.dumps(report, indent=2, ensure_ascii=False))
         temp.replace(args.output)
 
-    async with httpx.AsyncClient(base_url="http://127.0.0.1:8000", timeout=240) as api:
+    async with httpx.AsyncClient(
+        base_url=getattr(args, "api_base", "http://127.0.0.1:8000"), timeout=240
+    ) as api:
         token = os.getenv("EDUAGENTS_TOKEN")
         if not token and args.demo:
             from scripts.seed_demo import DEMO_EMAIL, DEMO_PASSWORD
@@ -129,7 +139,7 @@ async def run(args):
             last_event = ""
             attempt = None
             answer, citations, done, error = "", [], None, None
-            text = case["q"] + " 请仅依据本课程教材回答，若缺少依据请明确说明。"
+            text = case.get("chat_question", case["q"]) + " 请仅依据本课程教材回答，若缺少依据请明确说明。"
             async with api.stream(
                 "POST",
                 "/api/chat",
@@ -179,27 +189,17 @@ async def run(args):
                 if row["answerable"]
                 else False
             )
-            terms = all(any(term in answer for term in group) for group in case.get("terms", []))
-            contradictions = [claim for claim in case.get("contradictions", []) if claim in answer]
-            correct = (
-                (not refused and verified and terms and not contradictions)
-                if row["answerable"]
-                else (
-                    refused
-                    and not resolved
-                    and reason in {"insufficient_evidence", "no_evidence", "unsupported_answer"}
-                )
+            scores = grade_course_answer(
+                case, answer, section_match=verified, refused=refused, refusal_reason=reason,
             )
             row["chat"] = {
-                "passed": bool(done and answer and not error and correct),
+                **scores,
+                "passed": bool(done and not error and scores["passed"] and (row["answerable"] or not resolved)),
                 "refused": refused,
                 "error": error,
                 "answer": answer,
                 "refusal_reason": reason,
                 "citations": resolved,
-                "section_match": verified,
-                "term_match": terms,
-                "contradictions": contradictions,
                 "session_id": (done or {}).get("session_id"),
                 "cache": (done or {}).get("usage", {}).get("mode") == "cache",
                 "wall_s": round(time.monotonic() - began, 1),
@@ -236,5 +236,7 @@ if __name__ == "__main__":
         default=Path("~/.local/share/eduagents/course-imports/d2l-zh/import.json"),
     )
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--api-base", default="http://127.0.0.1:8000")
+    parser.add_argument("--case-id", action="append", help="select an individual course question")
     parser.add_argument("--demo", action="store_true")
     asyncio.run(run(parser.parse_args()))

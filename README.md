@@ -26,6 +26,8 @@ npm --prefix apps/web ci
 make migrate
 ~~~
 
+需要调用真实模型时，在 `.env` 中设置 `GATEWAY_MODE=live` 和 `DEEPSEEK_API_KEY`。默认使用关闭思考的 DeepSeek Flash。
+
 在两个终端中运行以下命令，分别启动 API 和 Worker。
 
 ~~~bash
@@ -51,7 +53,7 @@ npm --prefix apps/web run dev
 | 场景 | 已记录结果 | 范围 |
 | --- | --- | --- |
 | 教材检索消融 | 纯向量到混合检索，正确来源排第一从 41/54 到 48/54，MRR 从 0.8500 到 0.9290。 | 三本合成教材的 54 道可答题。[语料与复现方式](docs/development.md#教材检索与-ollama) |
-| 计划交付对照 | 直接生成 0/12 满足全部约束，Guided Harness 12/12。每份平均生成调用由 1 次增至 6.25 次。 | 同一 Qwen 4B 的 12 道计划约束题。[评测数据](eval/results/course-learning.json) |
+| 计划交付对照 | 版本复测中直接生成 0/12 满足全部程序约束，Guided Harness 12/12。Guided 共用 26 次生成调用，平均每份 2.17 次。 | 同一 Qwen 4B 的 12 道计划约束题。[实测记录](eval/results/coverage-and-retrieval.json) · [复现方式](docs/development.md) |
 | 学习证据审计 | 20 条掌握度变更均能追溯到真实作答或复习。 | 四门自编课程的端到端验证。[评测数据](eval/results/course-learning.json) |
 
 检索实验的命令、课程问答回归和并发重放故障测试见[开发与评测指南](docs/development.md)。

@@ -74,6 +74,8 @@ def test_plan_fallback_cost_warning_uses_active_prices(monkeypatch):
 
     settings = Settings(
         _env_file=None,
+        cheap_input_price_per_m=0.35,
+        cheap_output_price_per_m=0.35,
         plan_input_price_per_m=1.0,
         plan_output_price_per_m=2.0,
         strong_input_price_per_m=4.0,

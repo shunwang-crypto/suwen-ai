@@ -19,6 +19,7 @@ from .plan import (
     normalize_goal,
 )
 from .plan_checks import plan_issues
+from .plan_requirements import requested_requirements, requirement_coverage
 from .toolkit import EducationTools, argument_errors, schema
 
 log = logging.getLogger(__name__)
@@ -248,7 +249,8 @@ class GuidedPlanTools(PlanTools):
         self.add(
             schema(
                 "submit_learning_activities",
-                "提交针对学习目标的教学和独立练习活动。服务端安排天数、分钟数、阶段和依赖，再等待用户确认。",
+                "提交针对学习目标的教学和独立练习活动。required_activities 的练习要求写进 practice 或 assessment，"
+                "验收要求写进 assessment，并说明学生要完成的动作。服务端安排天数、分钟数、阶段和依赖，再等待用户确认。",
                 {
                     "units": {"type": "array", "minItems": 1, "maxItems": 8, "items": unit},
                     "review": {
@@ -300,6 +302,10 @@ class GuidedPlanTools(PlanTools):
             **EducationTools.input(self, messages),
             "kc_order": (self.state.get("kc_order") or [])[:100],
             "diagnosis": dict(list((self.state.get("diagnosis") or {}).items())[:20]),
+            "required_activities": [
+                {"requirement": item.text, "phase": item.phase}
+                for item in requested_requirements(self.state)
+            ],
             "materials": [
                 {
                     "resource_ref": index,
@@ -311,14 +317,21 @@ class GuidedPlanTools(PlanTools):
         }
 
     def policy(self):
+        requirements = requested_requirements(self.state)
         return (
             EducationTools.policy(self)
             + "\n你负责给定目标的教学内容。根据 learning context 和资料，每个相关知识点只提交一次。"
             "直接调用 submit_learning_activities。每个单元填 topic、learn、practice、check。用户需要综合成果时加 assessment。"
             "写具体可执行的练习和验收。请为实际支持该教学活动的资料填写 resource_ref，有材料缺口时在活动里说明。"
+            "required_activities 中的每项要求都要落实为具体动作，不能只写在单元标题里。"
             f"practice 最多 {_MAX_TASK_INSTRUCTION} 字符。需要对比时可写短伪代码；"
             f"learn、check、baseline、review、assessment 各最多 {_ACTIVITY['maxLength']} 字符。"
             "安排日期、分钟数、阶段、步骤键和依赖由服务端负责。"
+            + (
+                "\n写练习或验收指令时保留 required_activities 的要求原词，并在同一条指令给出具体操作。"
+                "可把多个要求放进同一个知识点的练习，逐项描述所用条件和需要交出的结果。"
+                if requirements else ""
+            )
         )
 
     def repair_tool_call(self):
@@ -355,6 +368,9 @@ class GuidedPlanTools(PlanTools):
             return {"accepted": False, "errors": [item["message"] for item in errors]}
         resources = _used_resources(plan, resources)
         outline = normalize_goal(self.state, {"key_topics": [unit["topic"] for unit in units]})
+        coverage = requirement_coverage(plan, self.state)
+        if coverage:
+            outline["goal_analysis"]["requirement_coverage"] = coverage
         self.state.update(
             plan=plan,
             resources=resources,
@@ -390,6 +406,9 @@ class GuidedPlanTools(PlanTools):
                 errors.append(f"第 {day['day']} 天超出学习时长上限。")
         if errors:
             raise GatewayError("PLAN_EDIT_INVALID", " ".join(dict.fromkeys(errors)))
+        coverage = requirement_coverage(plan, self.state)
+        if coverage:
+            self.state.setdefault("goal_analysis", {})["requirement_coverage"] = coverage
         self.state.update(
             plan=plan, resources=_used_resources(plan, resources), plan_confirmed=True
         )

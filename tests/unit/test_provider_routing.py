@@ -87,6 +87,19 @@ def test_production_requires_the_single_provider():
         Settings(_env_file=None, app_env="prod", model_routing_enabled=True, trenddao_api_key="")
 
 
+def test_shared_deepseek_key_only_fills_official_provider_tiers():
+    configured = Settings(_env_file=None, deepseek_api_key="shared-key")
+    for tier in ("cheap", "standard", "strong", "plan"):
+        assert configured.tier(tier).api_key == "shared-key"
+        assert configured.tier(tier).model == "deepseek-flash"
+        assert configured.tier(tier).enable_thinking is False
+
+    custom = Settings(_env_file=None, deepseek_api_key="shared-key", standard_api_key="specific-key",
+                      cheap_base_url="https://other.example/v1")
+    assert custom.tier("standard").api_key == "specific-key"
+    assert not custom.tier("cheap").api_key
+
+
 async def test_ollama_text_uses_the_standard_provider_only_for_images(monkeypatch, tmp_path):
     import eduagents_core.gateway.openai_gateway as module
 

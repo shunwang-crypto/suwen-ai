@@ -103,6 +103,7 @@ class CaseOutcome:
     draft_events: list[dict] = field(default_factory=list)
     generation_live: bool = False
     judge_status: str = "not_requested"
+    draft_wall_ms: int | None = None
 
     def to_dict(self):
         return asdict(self)
@@ -130,6 +131,7 @@ class EvaluationGateway:
         self.judge_calls = 0
         self.judge_cost_cny = 0.0
         self.judge_seconds = 0.0
+        self.judge_tokens = 0
 
     def clear_trace(self):
         """Release model transcripts after collecting the case's evidence and metrics."""
@@ -154,6 +156,7 @@ class EvaluationGateway:
                 self.judge_seconds += time.monotonic() - started
         if judge:
             self.judge_cost_cny += result.cost_cny
+            self.judge_tokens += result.prompt_tokens + result.completion_tokens
         self.results.append(result)
         self.cost_cny += result.cost_cny
         self.reasoning_response_count += bool(result.reasoning_content)
@@ -257,9 +260,12 @@ async def evaluate_case(
     task = AgentTask(case.task, deps)
     error_code, error_detail, record, judgment = "", "", None, None
     plan_draft, plan_resources, draft_events = None, [], []
+    draft_wall_ms = None
+    started = time.monotonic()
     try:
         record = await task.run(request_id, payload)
         if case.task == "plan" and record.status == "awaiting_confirmation":
+            draft_wall_ms = round(1000 * (time.monotonic() - started))
             plan_draft = deepcopy(record.state.get("plan"))
             plan_resources = deepcopy(record.state.get("resources") or [])
             draft_events = deepcopy([
@@ -317,7 +323,7 @@ async def evaluate_case(
         error_detail,
         observed_architecture=record.state.get("_architecture") if record else None,
         plan_draft=plan_draft, plan_resources=plan_resources, draft_events=draft_events,
-        generation_live=generation_live, judge_status=judge_status,
+        generation_live=generation_live, judge_status=judge_status, draft_wall_ms=draft_wall_ms,
     )
 
 

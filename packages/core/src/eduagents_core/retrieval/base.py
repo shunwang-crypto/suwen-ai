@@ -29,6 +29,8 @@ class RetrievalResult:
     # debug 模式下的四阶段中间列表 (dense/sparse/fused/reranked + chunk_meta);
     # 默认 None — 常规检索路径零额外开销 (命中测试页专用)
     stages: dict | None = None
+    evidence_model_calls: int = 0
+    evidence_wall_ms: int = 0
 
 
 def rrf_fuse(

@@ -754,6 +754,8 @@ async def debug_retrieve(
         "sparse_hits": result.sparse_hits,
         "used_sparse": result.used_sparse,
         "used_rerank": result.used_rerank,
+        "evidence_model_calls": result.evidence_model_calls,
+        "evidence_wall_ms": result.evidence_wall_ms,
         "confident": result.confident,
         "chunks": [
             {

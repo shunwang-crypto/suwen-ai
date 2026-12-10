@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -12,8 +13,8 @@ from eduagents_core.education.qa import (
     WEB_NO_RESULTS_ANSWER,
     QuestionAnswerTools,
 )
-from eduagents_core.gateway.base import ChatRequest, ChatResult, StreamDelta
-from eduagents_core.harness.task import TaskRecord
+from eduagents_core.gateway.base import ChatRequest, ChatResult, GatewayError, StreamDelta
+from eduagents_core.harness.task import AgentTask, MemoryTaskStore, TaskRecord
 from eduagents_core.retrieval.base import RetrievalResult, RetrievedChunk
 from eduagents_core.retrieval.sanitize import FILTERED_MARKER
 
@@ -173,6 +174,76 @@ async def test_course_scope_limits_recovery_to_retrieved_material():
     name, evidence, parameters = tools.repair_tool_call()
     assert name == "submit_answer" and evidence["sources"][0]["id"] == "current-course"
     assert parameters["properties"]["source_ids"]["items"]["enum"] == ["current-course"]
+
+
+async def test_local_course_prefetch_keeps_the_full_answer_to_a_two_part_question():
+    question = "为什么 CPU 时钟会低估耗时？怎样同步计时？"
+    explanation = "GPU 异步执行，CPU 在运算完成前返回。"
+    method = "等待 GPU 同步后再读取结束时钟。"
+    source = chunk("source", explanation + method)
+    source.payload["matched_quote"] = explanation
+    retrieval = FakeRetrieval([rr([source])])
+    model = FakeGateway({"qa_verify_support": ['{"supported":true,"unsupported_claims":[]}']})
+    deps = make_deps(model, retrieval)
+    deps.settings.gateway_mode = "live"
+    deps.settings.ollama_chat_model = "local"
+    deps.settings.retrieval_local_evidence = True
+    record = TaskRecord(state=init_state(question, "kb") | {"requested_route": "kb"}, status="running")
+    tools = QuestionAnswerTools(deps, record, lambda _: None)
+    tools.prepare_turn()
+    await tools.prepare_context()
+    await tools.prepare_context()
+    assert [call[2] for call in retrieval.calls] == [question]
+    assert model.requests == []
+    assert tools.should_repair_tool_call()
+    assert tools.repair_tool_call()[0] == "submit_answer"
+    assert (await tools.handlers["submit_answer"]({
+        "answer": f"{explanation}{method} [来源 1]", "source_ids": ["source"],
+    }))["accepted"]
+    assert method in record.state["answer"]
+
+
+async def test_local_course_prefetch_is_charged_to_the_existing_harness_deadline():
+    class SlowRetrieval:
+        async def retrieve(self, *_args):
+            await asyncio.sleep(5)
+
+    model = FakeGateway()
+    deps = make_deps(model, SlowRetrieval())
+    deps.settings.gateway_mode = "live"
+    deps.settings.ollama_chat_model = "local"
+    deps.settings.retrieval_local_evidence = True
+    deps.settings.harness_timeout_seconds = 0.03
+    store = MemoryTaskStore()
+    task = AgentTask("qa", deps, store)
+    with pytest.raises(GatewayError, match="HARNESS_TIMEOUT"):
+        await task.run("qa:prefetch", init_state("怎样计时？", "kb") | {"requested_route": "kb"})
+    failed = await store.load("qa:prefetch")
+    assert failed.status == "failed" and not failed.state["kb_searched"]
+    assert model.requests == []
+
+
+async def test_fast_course_repair_passes_verification_feedback_to_cloud_model():
+    source = chunk("source", "运算完成后再停止计时。")
+    bad_claim = "可以在运算完成前停止计时"
+    model = FakeGateway({"qa_verify_support": [
+        json.dumps({"supported": False, "unsupported_claims": [bad_claim]}),
+        '{"supported":true,"unsupported_claims":[]}',
+    ]})
+    deps = make_deps(model, FakeRetrieval([rr([source])]))
+    deps.settings.gateway_mode = "live"
+    record = TaskRecord(state=init_state("什么时候停止计时？", "kb") | {"requested_route": "kb"}, status="running")
+    tools = QuestionAnswerTools(deps, record, lambda _: None)
+    tools.prepare_turn()
+    assert tools.repair_failed_submission and not tools.should_repair_tool_call()
+    await tools.handlers["search_knowledge_base"]({"queries": ["停止计时"]})
+    denied = await tools.handlers["submit_answer"]({"answer": bad_claim, "source_ids": ["source"]})
+    assert not denied["accepted"] and tools.should_repair_tool_call()
+    name, context, _ = tools.repair_tool_call()
+    assert name == "submit_answer" and context["verification_errors"] == [bad_claim]
+    assert [row["id"] for row in context["sources"]] == ["source"]
+    accepted = await tools.handlers[name]({"answer": f"{source.text} [来源 1]", "source_ids": ["source"]})
+    assert accepted["accepted"] and record.state["source_ids"] == ["source"]
 
 
 @pytest.mark.parametrize("tool_name", ["submit_quoted_answer", "submit_answer"])
@@ -436,3 +507,16 @@ async def test_untraceable_citation_requires_resubmission(bindings):
     await tools.search_kb({"queries": ["方向"]})
     assert not (await tools.submit({"answer": "方向与结果有关 [1]", "source_ids": ["x", "y"]}))["accepted"]
     assert record.status == "running"
+
+
+@pytest.mark.parametrize("value, accepted", [("4", True), ("3", False)])
+async def test_display_math_quote_must_match_the_source_expression(value, accepted):
+    passages = [chunk("formula", "$$\n" + r"\max(1, 4)=4,\\" + "\n$$"), chunk("definition", "取每个窗口的最大值。")]
+    bindings = [{"label": 1, "quotes": [rf"$$\max(1, 4)={value},$$"]}]
+    tools, _, _ = qa_tools(
+        state=init_state("窗口最大值", "kb"), retrieval=FakeRetrieval([rr(passages)]),
+        scripts={"qa_verify_citations": [json.dumps({"citations": bindings, "supported": True})]},
+    )
+    await tools.search_kb({"queries": ["窗口最大值"]})
+    result = await tools.submit({"answer": f"结果为 {value} [来源 1]", "source_ids": ["formula", "definition"]})
+    assert result["accepted"] is accepted

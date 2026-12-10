@@ -174,9 +174,21 @@ class AgentTask:
             try:
                 if self.kind == "plan" and record.state.get("_architecture") == "guided":
                     await tools.prepare_context()
+                elif self.kind == "qa":
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + runtime.timeout
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            await tools.prepare_context()
+                    except TimeoutError as exc:
+                        raise GatewayError("HARNESS_TIMEOUT", "AI 运行超时，请重试") from exc
+                    runtime.timeout = max(0.0, deadline - loop.time())
                 prompt = json.dumps(
                     {"task": self.kind, "input": tools.input(messages), "confirmation": resume},
                     ensure_ascii=False,
+                )
+                repair_enabled = bool(self.deps.settings.ollama_chat_model) or (
+                    self.kind == "qa" and tools.repair_failed_submission
                 )
                 async with runtime:
                     await runtime.run_task(
@@ -192,11 +204,11 @@ class AgentTask:
                         is_complete=lambda: record.status != "running",
                         repair_tool_call=(
                             getattr(tools, "repair_tool_call", None)
-                            if self.deps.settings.ollama_chat_model else None
+                            if repair_enabled else None
                         ),
                         should_repair_tool_call=(
                             getattr(tools, "should_repair_tool_call", None)
-                            if self.deps.settings.ollama_chat_model else None
+                            if repair_enabled else None
                         ),
                         repair_max_tokens=getattr(tools, "repair_max_tokens", 1000),
                     )

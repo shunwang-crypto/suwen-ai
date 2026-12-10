@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 from eduagents_core.config import Settings
-from eduagents_core.retrieval.evidence import _pick, select_evidence
+from eduagents_core.retrieval.evidence import EvidenceSelection, _pick, select_evidence
 from eduagents_core.retrieval.service import RetrievalService
 from eduagents_core.vectorstore.base import SearchHit
 
@@ -133,12 +133,28 @@ async def test_malformed_later_batch_preserves_an_already_verified_quote(monkeyp
                         lambda **options: original(transport=transport, **options))
     chunks = [SimpleNamespace(heading_path="小节", text=f"其他段落 {i}") for i in range(12)]
     chunks[3].text = "原文给出了直接依据。"
-    assert await select_evidence(make_settings(ollama_chat_model="local"), "问题", chunks) == [(3, "原文给出了直接依据。")]
+    selected = await select_evidence(make_settings(ollama_chat_model="local"), "问题", chunks)
+    assert selected.matches == [(3, "原文给出了直接依据。")]
+    assert selected.model_calls == 2
+
+
+async def test_evidence_counts_each_batch_and_the_comparison(monkeypatch):
+    replies = iter([*(f"直接证据 {n}" for n in range(0, 32, 8)), "直接证据 0"])
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={
+        "message": {"content": json.dumps({"index": 1, "support": "direct", "quote": next(replies)})},
+    }))
+    original = httpx.AsyncClient
+    monkeypatch.setattr("eduagents_core.retrieval.evidence.httpx.AsyncClient",
+                        lambda **options: original(transport=transport, **options))
+    chunks = [SimpleNamespace(heading_path="小节", text=f"直接证据 {n}") for n in range(32)]
+    selected = await select_evidence(make_settings(ollama_chat_model="local"), "问题", chunks)
+    assert selected.model_calls == 5
+    assert [index for index, _ in selected.matches] == [0, 8, 16, 24]
 
 
 async def test_local_evidence_preserves_hybrid_leader_and_does_not_open_confidence_gate(monkeypatch):
     async def select(_settings, _query, chunks):
-        return [(next(i for i, chunk in enumerate(chunks) if chunk.chunk_id == "C"), "text-C")]
+        return EvidenceSelection([(next(i for i, chunk in enumerate(chunks) if chunk.chunk_id == "C"), "text-C")], 1, 20)
 
     monkeypatch.setattr("eduagents_core.retrieval.service.select_evidence", select)
     settings = make_settings(ollama_chat_model="local", retrieval_local_evidence=True, retrieval_enable_rerank=False)
@@ -149,10 +165,12 @@ async def test_local_evidence_preserves_hybrid_leader_and_does_not_open_confiden
     ids = [c.chunk_id for c in result.chunks]
     assert ids == ["A", "C", "B"] and result.used_rerank and not result.confident
     assert result.chunks[1].payload["matched_quote"] == "text-C"
+    assert (result.evidence_model_calls, result.evidence_wall_ms) == (1, 20)
     assert [r["chunk_id"] for r in result.stages["reranked"]] == ids
     store.sparse = dense
     result = await service.retrieve("tenant", "kb", "问题")
     assert not result.used_rerank and [c.chunk_id for c in result.chunks] == ["A", "B", "D"]
+    assert result.evidence_model_calls == 0
 
 
 async def test_sparse_off_uses_dense_order_only():

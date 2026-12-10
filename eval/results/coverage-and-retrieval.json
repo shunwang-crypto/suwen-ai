@@ -1,0 +1,1177 @@
+{
+  "date": "2026-12-10",
+  "baseline": {
+    "commit": "94a4a53667660b5f288372de2272934f77b7c092",
+    "model": "qwen3:4b-instruct-2507-q4_K_M",
+    "model_digest": "0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0",
+    "raw_report_sha256": "a18ae192b245aa32f29a70e6b9aace7fd81e16acbededfad9f71ce205c55be94",
+    "groups": {
+      "direct": {
+        "samples": 12,
+        "contract_passed": 0,
+        "clean": 0,
+        "generation_calls": 12
+      },
+      "default": {
+        "samples": 12,
+        "contract_passed": 12,
+        "clean": 12,
+        "generation_calls": 26
+      }
+    }
+  },
+  "plan": {
+    "experiment": "Same Qwen 4B, GPU-only, serial. Default is Guided. Clean requires program checks and an anonymized model-judge pass.",
+    "original_12": {
+      "raw_report_sha256": "8c550cc8f61945a625eef7945b4d3041a30688198c0746658e45ee8bcc354b10",
+      "paired_rows": 36,
+      "groups": {
+        "direct": {
+          "samples": 12,
+          "contract_passed": 1,
+          "clean": 1,
+          "generation_calls": 12,
+          "generation_tokens": 16332,
+          "median_draft_wall_ms": 9802.5
+        },
+        "activities": {
+          "samples": 12,
+          "contract_passed": 10,
+          "clean": 10,
+          "generation_calls": 12,
+          "generation_tokens": 13158,
+          "median_draft_wall_ms": 7113.0
+        },
+        "default": {
+          "samples": 12,
+          "contract_passed": 12,
+          "clean": 12,
+          "generation_calls": 24,
+          "generation_tokens": 23572,
+          "median_draft_wall_ms": 6816.0
+        }
+      }
+    },
+    "first_results_on_4_new_cases": {
+      "raw_report_sha256": "6e04918d6c6fa222ca2dc525089ab90cc9346666c67362771d80a8ad4bb25189",
+      "groups": {
+        "direct": {
+          "samples": 4,
+          "contract_passed": 0,
+          "clean": 0,
+          "generation_calls": 4,
+          "generation_tokens": 6661,
+          "median_draft_wall_ms": 13037.5
+        },
+        "activities": {
+          "samples": 4,
+          "contract_passed": 2,
+          "clean": 2,
+          "generation_calls": 4,
+          "generation_tokens": 4647,
+          "median_draft_wall_ms": 5849.5
+        },
+        "default": {
+          "samples": 4,
+          "contract_passed": 3,
+          "clean": 3,
+          "generation_calls": 22,
+          "generation_tokens": 19753,
+          "median_draft_wall_ms": 9285
+        }
+      },
+      "outcomes": [
+        {
+          "case": "activities-holdout-count",
+          "arm": "direct",
+          "passed": false,
+          "calls": 1,
+          "error": "",
+          "detail": ""
+        },
+        {
+          "case": "activities-holdout-count",
+          "arm": "activities",
+          "passed": true,
+          "calls": 1,
+          "error": "",
+          "detail": ""
+        },
+        {
+          "case": "activities-holdout-count",
+          "arm": "default",
+          "passed": true,
+          "calls": 2,
+          "error": "",
+          "detail": ""
+        },
+        {
+          "case": "activities-holdout-unit-testing",
+          "arm": "activities",
+          "passed": false,
+          "calls": 1,
+          "error": "EVAL_ARTIFACT_INVALID",
+          "detail": "尚未在练习或验收步骤中安排「普通除法」"
+        },
+        {
+          "case": "activities-holdout-unit-testing",
+          "arm": "default",
+          "passed": false,
+          "calls": 16,
+          "error": "HARNESS_STEP_LIMIT",
+          "detail": "AI 工具调用已到上限"
+        },
+        {
+          "case": "activities-holdout-unit-testing",
+          "arm": "direct",
+          "passed": false,
+          "calls": 1,
+          "error": "",
+          "detail": ""
+        },
+        {
+          "case": "activities-holdout-lens",
+          "arm": "default",
+          "passed": true,
+          "calls": 2,
+          "error": "",
+          "detail": ""
+        },
+        {
+          "case": "activities-holdout-lens",
+          "arm": "direct",
+          "passed": false,
+          "calls": 1,
+          "error": "",
+          "detail": ""
+        },
+        {
+          "case": "activities-holdout-lens",
+          "arm": "activities",
+          "passed": false,
+          "calls": 1,
+          "error": "EVAL_ARTIFACT_INVALID",
+          "detail": "尚未在验收步骤中安排「对照图」"
+        },
+        {
+          "case": "activities-holdout-fractions",
+          "arm": "direct",
+          "passed": false,
+          "calls": 1,
+          "error": "",
+          "detail": ""
+        },
+        {
+          "case": "activities-holdout-fractions",
+          "arm": "activities",
+          "passed": true,
+          "calls": 1,
+          "error": "",
+          "detail": ""
+        },
+        {
+          "case": "activities-holdout-fractions",
+          "arm": "default",
+          "passed": true,
+          "calls": 2,
+          "error": "",
+          "detail": ""
+        }
+      ]
+    },
+    "deepseek_flash_original_activity_rejections": {
+      "raw_report_sha256": "cd521b7635fad0ce1bf2eb5f18059cb4fecc646c8c66fd5307ebe2b831e843cc",
+      "non_thinking": true,
+      "groups": {
+        "activities": {
+          "samples": 2,
+          "contract_passed": 2,
+          "clean": 2,
+          "generation_calls": 2,
+          "generation_tokens": 2697,
+          "median_draft_wall_ms": 2249.0
+        }
+      },
+      "outcomes": [
+        {
+          "case": "plan-simple-loop",
+          "arm": "activities",
+          "passed": true,
+          "calls": 1,
+          "error": "",
+          "detail": ""
+        },
+        {
+          "case": "plan-simple-ratio",
+          "arm": "activities",
+          "passed": true,
+          "calls": 1,
+          "error": "",
+          "detail": ""
+        }
+      ]
+    },
+    "targeted_retest_after_clarifying_activity_format": {
+      "deepseek_flash": {
+        "raw_report_sha256": "6a9dd6f7855aa05d4f8a86c985915d6b83788a2fde998d288c9bca422064db1f",
+        "groups": {
+          "activities": {
+            "samples": 2,
+            "contract_passed": 2,
+            "clean": 2,
+            "generation_calls": 2,
+            "generation_tokens": 2912,
+            "median_draft_wall_ms": 2252.0
+          },
+          "default": {
+            "samples": 2,
+            "contract_passed": 2,
+            "clean": 2,
+            "generation_calls": 10,
+            "generation_tokens": 22445,
+            "median_draft_wall_ms": 10473.5
+          }
+        },
+        "outcomes": [
+          {
+            "case": "activities-holdout-unit-testing",
+            "arm": "activities",
+            "passed": true,
+            "calls": 1,
+            "error": "",
+            "detail": ""
+          },
+          {
+            "case": "activities-holdout-unit-testing",
+            "arm": "default",
+            "passed": true,
+            "calls": 4,
+            "error": "",
+            "detail": ""
+          },
+          {
+            "case": "activities-holdout-lens",
+            "arm": "default",
+            "passed": true,
+            "calls": 6,
+            "error": "",
+            "detail": ""
+          },
+          {
+            "case": "activities-holdout-lens",
+            "arm": "activities",
+            "passed": true,
+            "calls": 1,
+            "error": "",
+            "detail": ""
+          }
+        ]
+      }
+    }
+  },
+  "retrieval": {
+    "qa_scope": "Measured before prefetch and multi-part synthesis changes.",
+    "dataset_revision": "e6b18ccea71451a55fcd861d7b96fddf2587b09a",
+    "golden_sha256": "6141e56145fbf843e2025bc58fb9bf88508f667126c1e7682db1a2f4ed65e4cc",
+    "raw_report_sha256": "50eb2e96360506bbb32296eb05afb3e4f1be852cfe47ae752674194230a33a24",
+    "vector_backend": "milvus",
+    "embedding": "bge-m3:latest",
+    "qa_model": "qwen3:4b-instruct-2507-q4_K_M",
+    "gpu_residency": {
+      "embedding": {
+        "bge-m3:latest": {
+          "size": 689187061,
+          "size_vram": 689187061,
+          "context_length": 8192
+        }
+      },
+      "qa": {
+        "digest": "0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0",
+        "context_length": 8192,
+        "size": 3877571133,
+        "size_vram": 3877571133
+      }
+    },
+    "profiles": {
+      "20": {
+        "ranked_cases": 15,
+        "hit1": 14,
+        "hit3": 14,
+        "retrieval_evidence_calls": 0,
+        "median_retrieval_ms": 6834.5,
+        "chat_cases": 2,
+        "chat_passed": 1,
+        "chat_generation_calls": 14,
+        "chat_evidence_calls": 0,
+        "median_chat_ms": 41743.0
+      },
+      "64": {
+        "ranked_cases": 15,
+        "hit1": 14,
+        "hit3": 14,
+        "retrieval_evidence_calls": 0,
+        "median_retrieval_ms": 4866.5,
+        "chat_cases": 2,
+        "chat_passed": 1,
+        "chat_generation_calls": 17,
+        "chat_evidence_calls": 0,
+        "median_chat_ms": 49460.5
+      },
+      "64+evidence": {
+        "ranked_cases": 15,
+        "hit1": 14,
+        "hit3": 15,
+        "retrieval_evidence_calls": 51,
+        "median_retrieval_ms": 13336.0,
+        "chat_cases": 2,
+        "chat_passed": 0,
+        "chat_generation_calls": 14,
+        "chat_evidence_calls": 5,
+        "median_chat_ms": 38113.5
+      }
+    },
+    "timing_question": {
+      "20": {
+        "ranks": {
+          "dense": null,
+          "sparse": null,
+          "fused": null,
+          "final": null
+        },
+        "evidence_ranks": {
+          "将任务返回到后端队列": {
+            "dense": null,
+            "sparse": null,
+            "fused": null,
+            "final": null
+          },
+          "等待直到所有计算完成": {
+            "dense": null,
+            "sparse": null,
+            "fused": null,
+            "final": null
+          }
+        },
+        "evidence_model_calls": 0
+      },
+      "64": {
+        "ranks": {
+          "dense": 31,
+          "sparse": 27,
+          "fused": 17,
+          "final": null
+        },
+        "evidence_ranks": {
+          "将任务返回到后端队列": {
+            "dense": null,
+            "sparse": null,
+            "fused": null,
+            "final": null
+          },
+          "等待直到所有计算完成": {
+            "dense": null,
+            "sparse": null,
+            "fused": null,
+            "final": null
+          }
+        },
+        "evidence_model_calls": 0
+      },
+      "64+evidence": {
+        "ranks": {
+          "dense": 31,
+          "sparse": 27,
+          "fused": 17,
+          "final": 3
+        },
+        "evidence_ranks": {
+          "将任务返回到后端队列": {
+            "dense": null,
+            "sparse": null,
+            "fused": null,
+            "final": null
+          },
+          "等待直到所有计算完成": {
+            "dense": null,
+            "sparse": null,
+            "fused": null,
+            "final": null
+          }
+        },
+        "evidence_model_calls": 5
+      }
+    },
+    "qa_probes": {
+      "20": [
+        {
+          "case": "dl12",
+          "passed": false,
+          "error": null,
+          "refusal_reason": null,
+          "section_match": false,
+          "answer_checks": {
+            "async_submission_precedes_execution_end": false,
+            "synchronize_before_reading_elapsed_time": false
+          },
+          "generation_calls": 7,
+          "evidence_model_calls": 0,
+          "wall_ms": 52141
+        },
+        {
+          "case": "dl13",
+          "passed": true,
+          "error": null,
+          "refusal_reason": null,
+          "section_match": true,
+          "answer_checks": {
+            "iou_identical_is_one": true,
+            "iou_disjoint_is_zero": true
+          },
+          "generation_calls": 7,
+          "evidence_model_calls": 0,
+          "wall_ms": 31345
+        }
+      ],
+      "64": [
+        {
+          "case": "dl12",
+          "passed": false,
+          "error": null,
+          "refusal_reason": "unsupported_answer",
+          "section_match": false,
+          "answer_checks": {
+            "async_submission_precedes_execution_end": false,
+            "synchronize_before_reading_elapsed_time": false
+          },
+          "generation_calls": 9,
+          "evidence_model_calls": 0,
+          "wall_ms": 57838
+        },
+        {
+          "case": "dl13",
+          "passed": true,
+          "error": null,
+          "refusal_reason": null,
+          "section_match": true,
+          "answer_checks": {
+            "iou_identical_is_one": true,
+            "iou_disjoint_is_zero": true
+          },
+          "generation_calls": 8,
+          "evidence_model_calls": 0,
+          "wall_ms": 41083
+        }
+      ],
+      "64+evidence": [
+        {
+          "case": "dl12",
+          "passed": false,
+          "error": null,
+          "refusal_reason": null,
+          "section_match": true,
+          "answer_checks": {
+            "async_submission_precedes_execution_end": true,
+            "synchronize_before_reading_elapsed_time": false
+          },
+          "generation_calls": 9,
+          "evidence_model_calls": 5,
+          "wall_ms": 52370
+        },
+        {
+          "case": "dl13",
+          "passed": false,
+          "error": null,
+          "refusal_reason": null,
+          "section_match": true,
+          "answer_checks": {
+            "iou_identical_is_one": true,
+            "iou_disjoint_is_zero": true
+          },
+          "generation_calls": 5,
+          "evidence_model_calls": 0,
+          "wall_ms": 23857
+        }
+      ]
+    },
+    "deployed_cpu_http": {
+      "raw_report_sha256": "6e6c12479f7163eb1c4f2657c02f53974dc548c1ab2d54a0aba761cb80151a52",
+      "cases": [
+        {
+          "case": "dl12",
+          "error": "HARNESS_TIMEOUT",
+          "wall_s": 178.5
+        },
+        {
+          "case": "dl13",
+          "error": "HARNESS_TIMEOUT",
+          "wall_s": 178.8
+        }
+      ]
+    },
+    "deepseek_flash_64_candidate_probe": {
+      "raw_report_sha256": "4fad1bac9094de121008db62946fb4ef453614dba462c5b4890c0e167de4c9a0",
+      "question_variant": "Original timing question before adding an explicit request for synchronization instructions.",
+      "cases": [
+        {
+          "id": "dl12",
+          "passed": false,
+          "error": null,
+          "refusal_reason": "unsupported_answer",
+          "generation_calls": 10,
+          "wall_ms": 26455
+        },
+        {
+          "id": "dl13",
+          "passed": false,
+          "error": null,
+          "refusal_reason": "unsupported_answer",
+          "generation_calls": 14,
+          "wall_ms": 35396
+        }
+      ]
+    },
+    "course_qa_retest": {
+      "scope": "Read-only Milvus corpus and CPU BGE-M3 for the cloud runs, isolated native Harness sessions, serial execution.",
+      "harness_timeout_seconds": 180,
+      "gateway_call_count_includes": "Answer generation, tool selection, citation verification, compaction and acknowledgments. Evidence selection is separate.",
+      "cpu_ollama_after_prefetch": {
+        "model": "qwen3:4b-instruct-2507-q4_K_M",
+        "case": "dl12",
+        "error": "HARNESS_TIMEOUT",
+        "wall_ms": 180271,
+        "retrieval_ms": 38264,
+        "evidence_wall_ms": 35068,
+        "interrupted_generation_ms": 139635
+      },
+      "qwen_gpu_after_prefetch": {
+        "model": "qwen3:4b-instruct-2507-q4_K_M",
+        "raw_report_sha256": "8a98b52882dae6fda4947e82bf33df19d75ec8c5e11c62c1c8170f3346f7dbe5",
+        "passed": 0,
+        "tested": 2,
+        "cases": {
+          "dl12": {
+            "passed": false,
+            "error": null,
+            "section_match": false,
+            "term_match": true,
+            "answer_checks": {
+              "async_submission_precedes_execution_end": true,
+              "synchronize_before_reading_elapsed_time": true
+            },
+            "contradictions": [],
+            "refusal_reason": null,
+            "citation_headings": [
+              "深度学习计算 > GPU > 张量与GPU > 旁注",
+              "深度学习计算 > GPU > 小结"
+            ],
+            "wall_ms": 37928,
+            "generation_calls": 3,
+            "retrieval_calls": 1,
+            "evidence_model_calls": 4
+          },
+          "dl13": {
+            "passed": false,
+            "error": null,
+            "section_match": true,
+            "term_match": true,
+            "answer_checks": {
+              "iou_identical_is_one": true,
+              "iou_disjoint_is_zero": true
+            },
+            "contradictions": [
+              "交集面积等于两个边界框的面积之和"
+            ],
+            "refusal_reason": null,
+            "citation_headings": [
+              "计算机视觉 > 锚框 > [**交并比（IoU）**]"
+            ],
+            "wall_ms": 18481,
+            "generation_calls": 3,
+            "retrieval_calls": 1,
+            "evidence_model_calls": 0
+          }
+        }
+      },
+      "cloud": {
+        "model": "deepseek-flash",
+        "enable_thinking": false,
+        "candidate_k": 64,
+        "local_evidence_selection": false,
+        "timing_question_query_variants": [
+          {
+            "query": "测量 GPU 实际执行耗时时，为什么仅在提交运算前后读取 CPU 时钟可能低估耗时？",
+            "ranks": {
+              "dense": 31,
+              "sparse": 27,
+              "fused": 17,
+              "final": null
+            },
+            "phrase_ranks": {
+              "将任务返回到后端队列": {
+                "dense": null,
+                "sparse": null,
+                "fused": null,
+                "final": null
+              },
+              "等待直到所有计算完成": {
+                "dense": null,
+                "sparse": null,
+                "fused": null,
+                "final": null
+              }
+            }
+          },
+          {
+            "query": "测量 GPU 实际执行耗时时，为什么仅在提交运算前后读取 CPU 时钟可能低估耗时？应怎样同步并正确计时？",
+            "ranks": {
+              "dense": 26,
+              "sparse": 18,
+              "fused": 15,
+              "final": null
+            },
+            "phrase_ranks": {
+              "将任务返回到后端队列": {
+                "dense": null,
+                "sparse": null,
+                "fused": null,
+                "final": null
+              },
+              "等待直到所有计算完成": {
+                "dense": null,
+                "sparse": null,
+                "fused": null,
+                "final": null
+              }
+            }
+          },
+          {
+            "query": "GPU 异步执行 同步 计时 等待计算完成",
+            "ranks": {
+              "dense": 2,
+              "sparse": 1,
+              "fused": 3,
+              "final": 3
+            },
+            "phrase_ranks": {
+              "将任务返回到后端队列": {
+                "dense": 26,
+                "sparse": 7,
+                "fused": 14,
+                "final": null
+              },
+              "等待直到所有计算完成": {
+                "dense": 15,
+                "sparse": 10,
+                "fused": 8,
+                "final": null
+              }
+            }
+          }
+        ],
+        "before_citation_contract_and_repair": {
+          "raw_report_sha256": "53a343b34acfd147f1966ab6f4f98a5b9d0651529be1678acc47766fb8623964",
+          "passed": 0,
+          "tested": 2,
+          "cases": {
+            "dl12": {
+              "passed": false,
+              "error": null,
+              "section_match": false,
+              "term_match": true,
+              "answer_checks": {
+                "async_submission_precedes_execution_end": false,
+                "synchronize_before_reading_elapsed_time": false
+              },
+              "contradictions": [],
+              "refusal_reason": "unsupported_answer",
+              "citation_headings": [],
+              "wall_ms": 33561,
+              "generation_calls": 12,
+              "retrieval_calls": 3,
+              "evidence_model_calls": 0
+            },
+            "dl13": {
+              "passed": false,
+              "error": null,
+              "section_match": false,
+              "term_match": false,
+              "answer_checks": {
+                "iou_identical_is_one": false,
+                "iou_disjoint_is_zero": false
+              },
+              "contradictions": [],
+              "refusal_reason": "unsupported_answer",
+              "citation_headings": [],
+              "wall_ms": 23086,
+              "generation_calls": 10,
+              "retrieval_calls": 2,
+              "evidence_model_calls": 0
+            }
+          }
+        },
+        "after_structured_repair": {
+          "raw_report_sha256": "5aa991ec128f3d048eae79108fea389385faa69a8c2fe9d8b0b7ef766f4293d9",
+          "passed": 5,
+          "tested": 5,
+          "cases": {
+            "dl12": {
+              "passed": true,
+              "error": null,
+              "section_match": true,
+              "term_match": true,
+              "answer_checks": {
+                "async_submission_precedes_execution_end": true,
+                "synchronize_before_reading_elapsed_time": true
+              },
+              "contradictions": [],
+              "refusal_reason": null,
+              "citation_headings": [
+                "计算性能 > 自动并行 > 基于GPU的并行计算",
+                "计算性能 > 异步计算 > 改进计算",
+                "计算性能 > 异步计算 > 小结",
+                "计算性能 > 自动并行 > 基于GPU的并行计算"
+              ],
+              "wall_ms": 21420,
+              "generation_calls": 8,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 1120,
+              "model_wall_ms": 18139,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 26525,
+              "completion_tokens": 3016,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.077178
+            },
+            "dl13": {
+              "passed": true,
+              "error": null,
+              "section_match": true,
+              "term_match": true,
+              "answer_checks": {
+                "iou_identical_is_one": true,
+                "iou_disjoint_is_zero": true
+              },
+              "contradictions": [],
+              "refusal_reason": null,
+              "citation_headings": [
+                "计算机视觉 > 锚框 > [**交并比（IoU）**]",
+                "计算机视觉 > 锚框 > [**交并比（IoU）**]"
+              ],
+              "wall_ms": 10914,
+              "generation_calls": 5,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 223,
+              "model_wall_ms": 8596,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 17045,
+              "completion_tokens": 1266,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.044218
+            },
+            "dl16": {
+              "passed": true,
+              "error": null,
+              "section_match": false,
+              "term_match": true,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": "insufficient_evidence",
+              "citation_headings": [],
+              "wall_ms": 14701,
+              "generation_calls": 7,
+              "retrieval_calls": 5,
+              "retrieval_wall_ms": 546,
+              "model_wall_ms": 12074,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 25427,
+              "completion_tokens": 1767,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.06499
+            },
+            "dl17": {
+              "passed": true,
+              "error": null,
+              "section_match": false,
+              "term_match": true,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": "insufficient_evidence",
+              "citation_headings": [],
+              "wall_ms": 14312,
+              "generation_calls": 7,
+              "retrieval_calls": 5,
+              "retrieval_wall_ms": 589,
+              "model_wall_ms": 11621,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 24574,
+              "completion_tokens": 1740,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.063068
+            },
+            "dl18": {
+              "passed": true,
+              "error": null,
+              "section_match": false,
+              "term_match": true,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": "insufficient_evidence",
+              "citation_headings": [],
+              "wall_ms": 7066,
+              "generation_calls": 4,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 226,
+              "model_wall_ms": 4821,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 9688,
+              "completion_tokens": 452,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.022992
+            }
+          }
+        },
+        "first_full_course_qa_run": {
+          "raw_report_sha256": "ae10ca286776fe16c8f8c139fee7feaf5f4c3f669010d79b5c23e968cdc1b64b",
+          "passed": 7,
+          "tested": 9,
+          "cases": {
+            "dl03": {
+              "passed": true,
+              "error": null,
+              "section_match": true,
+              "term_match": true,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": null,
+              "citation_headings": [
+                "线性神经网络 > 线性回归 > 线性回归的基本元素 > 损失函数",
+                "线性神经网络 > 线性回归的从零开始实现 > [**定义损失函数**]",
+                "线性神经网络 > 线性回归 > 线性回归的基本元素 > 损失函数"
+              ],
+              "wall_ms": 13537,
+              "generation_calls": 5,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 227,
+              "model_wall_ms": 11242,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 16577,
+              "completion_tokens": 1312,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.04365
+            },
+            "dl04": {
+              "passed": true,
+              "error": null,
+              "section_match": true,
+              "term_match": true,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": null,
+              "citation_headings": [
+                "多层感知机 > 前向传播、反向传播和计算图 > 小结",
+                "多层感知机 > 前向传播、反向传播和计算图 > 训练神经网络",
+                "多层感知机 > 前向传播、反向传播和计算图 > 反向传播",
+                "多层感知机 > 前向传播、反向传播和计算图 > 反向传播",
+                "多层感知机 > 前向传播、反向传播和计算图 > 反向传播"
+              ],
+              "wall_ms": 21963,
+              "generation_calls": 6,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 223,
+              "model_wall_ms": 19644,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 20744,
+              "completion_tokens": 2665,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.062808
+            },
+            "dl06": {
+              "passed": false,
+              "error": null,
+              "section_match": false,
+              "term_match": false,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": "unsupported_answer",
+              "citation_headings": [],
+              "wall_ms": 20996,
+              "generation_calls": 8,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 219,
+              "model_wall_ms": 18666,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 17373,
+              "completion_tokens": 1461,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.046434
+            },
+            "dl10": {
+              "passed": false,
+              "error": null,
+              "section_match": true,
+              "term_match": false,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": null,
+              "citation_headings": [
+                "注意力机制 > 注意力评分函数 > [**缩放点积注意力**]"
+              ],
+              "wall_ms": 19395,
+              "generation_calls": 7,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 250,
+              "model_wall_ms": 17065,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 17006,
+              "completion_tokens": 1148,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.043196
+            },
+            "dl12": {
+              "passed": true,
+              "error": null,
+              "section_match": true,
+              "term_match": true,
+              "answer_checks": {
+                "async_submission_precedes_execution_end": true,
+                "synchronize_before_reading_elapsed_time": true
+              },
+              "contradictions": [],
+              "refusal_reason": null,
+              "citation_headings": [
+                "计算性能 > 硬件 > 更多延迟",
+                "计算性能 > 异步计算 > 改进计算",
+                "计算性能 > 异步计算 > 改进计算",
+                "计算性能 > 异步计算 > 通过后端异步处理"
+              ],
+              "wall_ms": 26055,
+              "generation_calls": 7,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 236,
+              "model_wall_ms": 23746,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 23780,
+              "completion_tokens": 2479,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.067392
+            },
+            "dl13": {
+              "passed": true,
+              "error": null,
+              "section_match": true,
+              "term_match": true,
+              "answer_checks": {
+                "iou_identical_is_one": true,
+                "iou_disjoint_is_zero": true
+              },
+              "contradictions": [],
+              "refusal_reason": null,
+              "citation_headings": [
+                "计算机视觉 > 锚框 > [**交并比（IoU）**]",
+                "计算机视觉 > 锚框 > [**交并比（IoU）**]",
+                "计算机视觉 > 锚框 > 在训练数据中标注锚框 > 一个例子"
+              ],
+              "wall_ms": 14439,
+              "generation_calls": 5,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 224,
+              "model_wall_ms": 12166,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 15586,
+              "completion_tokens": 1205,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.040812
+            },
+            "dl16": {
+              "passed": true,
+              "error": null,
+              "section_match": false,
+              "term_match": true,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": "insufficient_evidence",
+              "citation_headings": [],
+              "wall_ms": 8501,
+              "generation_calls": 4,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 210,
+              "model_wall_ms": 6236,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 12181,
+              "completion_tokens": 462,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.028058
+            },
+            "dl17": {
+              "passed": true,
+              "error": null,
+              "section_match": false,
+              "term_match": true,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": "insufficient_evidence",
+              "citation_headings": [],
+              "wall_ms": 17818,
+              "generation_calls": 7,
+              "retrieval_calls": 5,
+              "retrieval_wall_ms": 589,
+              "model_wall_ms": 15115,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 23979,
+              "completion_tokens": 2072,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.064534
+            },
+            "dl18": {
+              "passed": true,
+              "error": null,
+              "section_match": false,
+              "term_match": true,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": "insufficient_evidence",
+              "citation_headings": [],
+              "wall_ms": 7081,
+              "generation_calls": 4,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 216,
+              "model_wall_ms": 4776,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 8869,
+              "completion_tokens": 430,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.021178
+            }
+          },
+          "golden_sha256": "bf961a7032833d8912fdc7913742ca0f6ee0f70292756743e601bf26d7492574"
+        },
+        "targeted_retest_after_formula_citations_and_synonym_check": {
+          "raw_report_sha256": "42283ad25bf5cb89c61746a3c0a7220e79bb7f4114aa65fa8716310a5a05c6ee",
+          "passed": 2,
+          "tested": 2,
+          "cases": {
+            "dl06": {
+              "passed": true,
+              "error": null,
+              "section_match": true,
+              "term_match": true,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": null,
+              "citation_headings": [
+                "卷积神经网络 > 汇聚层 > 最大汇聚层和平均汇聚层",
+                "卷积神经网络 > 汇聚层 > 最大汇聚层和平均汇聚层",
+                "卷积神经网络 > 汇聚层 > 小结"
+              ],
+              "wall_ms": 8577,
+              "generation_calls": 4,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 212,
+              "model_wall_ms": 5404,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 9549,
+              "completion_tokens": 894,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.02625
+            },
+            "dl10": {
+              "passed": true,
+              "error": null,
+              "section_match": true,
+              "term_match": true,
+              "answer_checks": {},
+              "contradictions": [],
+              "refusal_reason": null,
+              "citation_headings": [
+                "注意力机制 > 注意力评分函数 > [**缩放点积注意力**]"
+              ],
+              "wall_ms": 9070,
+              "generation_calls": 5,
+              "retrieval_calls": 2,
+              "retrieval_wall_ms": 237,
+              "model_wall_ms": 6772,
+              "evidence_model_calls": 0,
+              "evidence_wall_ms": 0,
+              "prompt_tokens": 11554,
+              "completion_tokens": 819,
+              "reasoning_responses": 0,
+              "estimated_cost_cny": 0.02966
+            }
+          },
+          "golden_sha256": "a4a497c484a3f3d230dbe34171f9eedec79901658f743be6e5a7bee73aae8d47"
+        },
+        "passed_case_ids_across_runs": [
+          "dl03",
+          "dl04",
+          "dl06",
+          "dl10",
+          "dl12",
+          "dl13",
+          "dl16",
+          "dl17",
+          "dl18"
+        ],
+        "vision": {
+          "passed": true,
+          "latency_ms": 1375,
+          "input": "Synthetic red PNG",
+          "reasoning_response": false
+        }
+      },
+      "groq_probe": {
+        "model": "openai/gpt-oss-120b",
+        "short_text": {
+          "status": 200,
+          "wall_ms": 481,
+          "reported_token_limit": 8000
+        },
+        "course_qa": {
+          "raw_report_sha256": "f8cd5efaa38a26b4c1cd05fc05606f4ee7aceb7e89bf94c670576f91304d527f",
+          "case": "dl13",
+          "provider_failure_code": "UPSTREAM_RATE_LIMITED",
+          "rate_limited_call": 4,
+          "passed": false,
+          "error": null,
+          "section_match": true,
+          "term_match": true,
+          "answer_checks": {
+            "iou_identical_is_one": true,
+            "iou_disjoint_is_zero": false
+          },
+          "contradictions": [],
+          "refusal_reason": null,
+          "citation_headings": [
+            "计算机视觉 > 锚框 > 小结",
+            "计算机视觉 > 锚框 > [**交并比（IoU）**]"
+          ],
+          "wall_ms": 11526,
+          "generation_calls": 4,
+          "retrieval_calls": 2,
+          "retrieval_wall_ms": 1158,
+          "model_wall_ms": 4996,
+          "evidence_model_calls": 0,
+          "evidence_wall_ms": 0,
+          "prompt_tokens": 5674,
+          "completion_tokens": 1590,
+          "reasoning_responses": 0,
+          "estimated_cost_cny": 0.0
+        }
+      }
+    }
+  }
+}

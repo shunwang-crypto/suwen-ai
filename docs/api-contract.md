@@ -155,7 +155,7 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 | POST | /api/kb/{id}/documents/{doc}/reindex | 重新摄取 |
 | POST | /api/kb/{id}/documents/{doc}/re-enrich | 重新触发知识增强；返回 `{status: queued|already_running, job_id?}`。任务绑定提交时的 `Document.version` 与 job claim；重建索引或删除资料会使旧任务失效。已增强文档采用 stale-while-revalidate，刷新失败仍保留旧内容 |
 | GET | /api/kb/{id}/documents/{doc}/chunks | 分块预览器（text/页码/heading_path/向量化状态） |
-| POST | /api/kb/{id}/debug/retrieve | 检索调试面板：dense/sparse 命中、融合重排、置信度全透明 |
+| POST | /api/kb/{id}/debug/retrieve | 返回稠密与稀疏召回、融合与重排列表。启用本地引文选择时，`evidence_model_calls` 和 `evidence_wall_ms` 分别记录该阶段的模型请求次数和耗时 |
 | GET | /api/kb/{id}/kc-graph | 课程知识图（Learning Map full 模式，只读派生，不落新表）：该库全部存活 KC + 全部 `prerequisite` 边 + 按章聚合 + 本人证据档。节点带 `kc_id/kc_name/chapter/evidence_state/evidence_state_label/band`；**`band` 定性档只在 `evidence_state=observed` 时给出**（未观测/估计中不叙述成薄弱或已掌握），全程不出 `p_mastery`/百分比。章序按 `chapter_sort_key`，节点序 `(created_at, id)`（确定性可重复，同批 enrich 内不等于插入序）；被 `superseded_by_id` 归并的 KC 及其边不出境；他人库 404 |
 | GET · POST | /api/kb/{id}/kc/{kc}/explanation | 按知识点的结构化讲解（0033）。block 只允许 `concept/worked_example/misconception/diagram`，**每块必须引用本人资料里的真实 chunk**（`source_refs` 只能取自本次候选片段，编造 id 的块被丢弃；一块都不剩则 502 `EXPLANATION_UNAVAILABLE`，不写库、不清空已有内容）；`diagram` 过最小结构校验（节点非空、id 唯一；**edges 允许为空** —— 单节点概念图不算错，有边时两端必须存在、无自环、无环）。按 `(kb, kc, 掌握档)` 缓存；掌握档取 `mastery_band`，证据不足（evidence_state≠observed）一律按 `unobserved` 讲。`generator_version` 或 `context_hash` 不匹配 → 返回 `stale=true` 与 `stale_reason`（teaching_contract_changed / material_changed），**内容仍然返回**（过期不等于清空）。该 KC 在资料里没有对应片段 → 409 `NO_SOURCE_MATERIAL`（不生成无出处内容）。讲解不含题目/选项/答案/判分 |
 
@@ -246,6 +246,11 @@ Chunk/向量。重试先清理本文档旧向量与 Chunk，并在落库和向�
   （review_grade/quiz_grade）永不注入画像**。
 
 ### AI 工作流（用户级鉴权 + 限流；SSE 流均含 node_update/trace_event/interrupt/done/error）
+
+Guided 草案的 `goal_analysis.requirement_coverage` 记录学生明确提出的练习和验收要求。
+每条包含 `requirement`、`phase` 和匹配的 `tasks[{day,step_key}]`。
+校验检查练习或验收的任务指令，并在确认编辑后的草案时重新计算映射。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | /api/threads/{thread_id}/resume | `{value}` interrupt 恢复协议；thread_id=`kind:user:local`，跨用户 404 |

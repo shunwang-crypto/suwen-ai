@@ -7,11 +7,12 @@ from dataclasses import replace
 import pytest
 from eduagents_core.config import Settings
 from eduagents_core.education.context import EducationDeps
-from eduagents_core.education.guided_plan import _edited_plan, compile_activities
+from eduagents_core.education.guided_plan import GuidedPlanTools, _edited_plan, compile_activities
 from eduagents_core.education.plan import _MAX_TASK_INSTRUCTION, _iter_days
 from eduagents_core.education.plan_checks import plan_issues
+from eduagents_core.education.plan_requirements import requested_requirements, requirement_coverage
 from eduagents_core.gateway.base import GatewayError
-from eduagents_core.harness.task import AgentTask, MemoryTaskStore
+from eduagents_core.harness.task import AgentTask, MemoryTaskStore, TaskRecord
 from eduagents_core.retrieval.base import RetrievalResult, RetrievedChunk
 
 from .test_native_agent_tasks import ScriptedModel
@@ -101,6 +102,67 @@ def test_confirm_edit_rejects_dropped_practice_wrong_day_numbers_and_malformed_e
     day["tasks"].pop()
     with pytest.raises(GatewayError, match="PLAN_EDIT_INVALID"):
         _edited_plan(candidate)
+
+
+@pytest.mark.parametrize(("topic", "practice", "missing"), [
+    ("二分查找", "用空数组测试退出条件。再用含重复元素的数组查找目标，解释返回位置。", ()),
+    ("二分查找", "用空数组测试退出条件，并记录结果。", ("重复值",)),
+    ("二分查找：空数组与重复值", "在 [1, 3, 5] 中查找 3，记录每轮左右端点。", ("空输入", "重复值")),
+])
+async def test_draft_requires_executable_tasks_for_the_named_input_cases(topic, practice, missing):
+    state = {
+        "goal": "四天学会二分查找。输入可能为空或有重复值，最后要提交能解释边界的验证表。",
+        "success_criteria": "验收覆盖两个边界并写出不变量",
+        "total_days": 4,
+        "budget_hours_per_day": 0.5,
+    }
+    record = TaskRecord(state=state, status="running")
+    tools = GuidedPlanTools(EducationDeps(Settings(_env_file=None), ScriptedModel([])), record, lambda _: None)
+    result = await tools.submit_activities({
+        "units": [{
+            "topic": topic,
+            "learn": "理解如何移动边界。",
+            "practice": practice,
+            "check": "记录每步并核对输出。",
+        }],
+        "assessment": "提交验证表，并写出区间不变量。",
+    })
+    if missing:
+        assert not result["accepted"]
+        assert record.status == "running" and record.pending is None
+        assert {message.split("「")[1].split("」")[0] for message in result["errors"]} == set(missing)
+        return
+
+    assert result["accepted"] and record.status == "awaiting_confirmation"
+    coverage = record.pending["goal_analysis"]["requirement_coverage"]
+    assert {row["requirement"]: row["tasks"][0]["step_key"] for row in coverage} == {
+        "空输入": "practice-1", "重复值": "practice-1", "验证表": "assessment", "不变量": "assessment",
+    }
+    edited = deepcopy(record.pending["plan"])
+    step = next(task for day in _iter_days(edited) for task in day["tasks"] if task["step_key"] == "practice-1")
+    step["instructions"] = ["测试空数组。", "记录结果并核对退出条件。"]
+    step["title"] = "练习重复值"
+    step["completion_criteria"] = "写出含重复值用例的结果"
+    with pytest.raises(GatewayError, match="PLAN_EDIT_INVALID") as error:
+        tools.confirm({"approved": True, "plan": edited})
+    assert "重复值" in error.value.message
+    assert record.status == "awaiting_confirmation"
+
+
+def test_identifies_named_cases_from_explicit_request_without_promoting_negated_cases():
+    requirements = requested_requirements({
+        "goal": "要练到空数组和重复值，最后提交一张验证表。不用练习覆盖未找到。",
+    })
+    assert [(item.text, item.phase) for item in requirements] == [
+        ("空数组", "practice"), ("重复值", "practice"), ("验证表", "assessment"),
+    ]
+
+
+def test_missing_draft_has_no_covering_steps():
+    assert requirement_coverage(None, {"goal": "练到空数组和重复值。"}) == [
+        {"requirement": "空数组", "phase": "practice", "tasks": []},
+        {"requirement": "重复值", "phase": "practice", "tasks": []},
+    ]
 
 
 class PlanRetrieval:

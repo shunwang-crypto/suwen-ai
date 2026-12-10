@@ -7,6 +7,7 @@ import json
 import re
 
 from .plan import LEARNING_PHASES, STEP_KEY_PATTERN, _iter_days, normalize_kc_name
+from .plan_requirements import requirement_coverage
 
 CHECKS = ("prerequisites", "baseline", "time_budget", "resources", "outcomes", "review_timeline")
 
@@ -113,4 +114,12 @@ def plan_issues(plan, state, *, resources=None):
     actual = [first_learning[name] for name in ordered if name in first_learning]
     if actual != sorted(actual):
         issue("PREREQUISITE_LEARNING_ORDER", "知识点教学顺序违背服务端提供的先修排序")
+    for row in requirement_coverage(plan, state):
+        if not row["tasks"]:
+            label = "练习或验收" if row["phase"] == "practice" else "验收"
+            issue(
+                "PLAN_REQUIREMENT_MISSING",
+                f"尚未在{label}步骤中安排「{row['requirement']}」",
+                suggestion=f"增加实际要求学生完成「{row['requirement']}」的{label}步骤",
+            )
     return issues[:24]

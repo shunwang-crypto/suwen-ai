@@ -11,6 +11,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 RegistrationMode = Literal["closed", "invite", "open"]
 RegistrationModeSource = Literal["REGISTRATION_MODE", "PUBLIC_REGISTRATION", "default"]
+_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+_DEEPSEEK_FLASH = "deepseek-flash"
 
 
 class TierConfig(BaseModel):
@@ -193,7 +195,7 @@ class Settings(BaseSettings):
     user_model_credentials_encryption_key: str = ""
     user_model_credentials_key_version: int = Field(default=1, ge=1, le=2**31 - 1)
     deepseek_byok_base_url: str = "https://api.deepseek.com"
-    deepseek_byok_allowed_models: str = "deepseek-chat,deepseek-reasoner"
+    deepseek_byok_allowed_models: str = "deepseek-flash,deepseek-chat,deepseek-reasoner"
     # Production keeps the admin fault-injection surface off unless an
     # operator explicitly enables it on a private management network.
     enable_fault_injection: bool = True
@@ -323,39 +325,39 @@ class Settings(BaseSettings):
     breaker_open_seconds: float = 30.0
 
     # tiers (flattened env: CHEAP_API_KEY, STANDARD_MODEL, ...)
+    deepseek_api_key: str = Field(default="", repr=False)
     cheap_api_key: str = ""
-    cheap_base_url: str = "https://api.siliconflow.cn/v1"
-    cheap_model: str = "Qwen/Qwen2.5-7B-Instruct"
-    cheap_input_price_per_m: float = 0.35
-    cheap_output_price_per_m: float = 0.35
-    cheap_enable_thinking: bool | None = None
+    cheap_base_url: str = _DEEPSEEK_BASE_URL
+    cheap_model: str = _DEEPSEEK_FLASH
+    cheap_input_price_per_m: float = 2.0
+    cheap_output_price_per_m: float = 8.0
+    cheap_enable_thinking: bool | None = False
 
     standard_api_key: str = ""
-    standard_base_url: str = "https://api.deepseek.com"
-    standard_model: str = "deepseek-chat"
+    standard_base_url: str = _DEEPSEEK_BASE_URL
+    standard_model: str = _DEEPSEEK_FLASH
     standard_input_price_per_m: float = 2.0
     standard_output_price_per_m: float = 8.0
-    standard_enable_thinking: bool | None = None
+    standard_enable_thinking: bool | None = False
 
     # Multimodal chat attachments use the standard provider credentials and an
     # explicit VL model on that same OpenAI-compatible endpoint.
     vision_model: str = ""
 
     strong_api_key: str = ""
-    strong_base_url: str = "https://api.deepseek.com"
-    strong_model: str = "deepseek-reasoner"
-    strong_input_price_per_m: float = 4.0
-    strong_output_price_per_m: float = 16.0
-    strong_enable_thinking: bool | None = None
+    strong_base_url: str = _DEEPSEEK_BASE_URL
+    strong_model: str = _DEEPSEEK_FLASH
+    strong_input_price_per_m: float = 2.0
+    strong_output_price_per_m: float = 8.0
+    strong_enable_thinking: bool | None = False
 
-    # Learning plans use a dedicated provider instead of sharing the generic
-    # strong tier with thinking chat and other complex tasks.
+    # Learning plans can use independent provider credentials and pricing.
     plan_api_key: str = ""
-    plan_base_url: str = "https://api.deepseek.com"
-    plan_model: str = "deepseek-chat"
-    plan_input_price_per_m: float = 1.0
-    plan_output_price_per_m: float = 2.0
-    plan_enable_thinking: bool | None = None
+    plan_base_url: str = _DEEPSEEK_BASE_URL
+    plan_model: str = _DEEPSEEK_FLASH
+    plan_input_price_per_m: float = 2.0
+    plan_output_price_per_m: float = 8.0
+    plan_enable_thinking: bool | None = False
 
     # --- observability: Langfuse (M3-D1) ---
     # 三项齐全才启用; 未启用时不 import langfuse, 热路径零额外开销
@@ -399,7 +401,13 @@ class Settings(BaseSettings):
         return None
 
     @model_validator(mode="after")
-    def configure_ollama_embeddings(self):
+    def configure_models(self):
+        if self.deepseek_api_key:
+            for tier in ("cheap", "standard", "strong", "plan"):
+                endpoint = urlparse(getattr(self, f"{tier}_base_url"))
+                field = f"{tier}_api_key"
+                if endpoint.scheme == "https" and endpoint.netloc == "api.deepseek.com" and not getattr(self, field):
+                    setattr(self, field, self.deepseek_api_key)
         if self.ollama_chat_model:
             if self.vision_model and self._vision_tier is None:
                 self._vision_tier = self.tier("standard").model_copy(

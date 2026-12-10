@@ -116,15 +116,20 @@ docker compose -p suwen-ai-app -f compose.app.yml build api web
 docker compose -p suwen-ai-app -f compose.app.yml run --rm -e MIGRATION_DATABASE_URL api python -m alembic upgrade head
 ~~~
 
-如需 CPU 推理，先部署[独立 Embedding](#独立-embedding-服务)，再用以下命令启动聊天模型。
+部署[独立 Embedding 服务](#独立-embedding-服务)后，在 `runtime.env` 设置 `DEEPSEEK_API_KEY`。
+DeepSeek Flash 处理生成与图片，BGE-M3 在 CPU 服务中生成检索向量。已有课程沿用原来的 BGE-M3 索引。
 
-~~~bash
-docker compose -p suwen-ai-app -f compose.app.yml --profile cpu-chat up -d --wait chat
-docker compose -p suwen-ai-app -f compose.app.yml --profile cpu-chat exec chat ollama pull qwen3:4b-instruct-2507-q4_K_M
+~~~dotenv
+GATEWAY_MODE=live
+VISION_MODEL=deepseek-flash
+MODEL_ROUTING_ENABLED=false
+OLLAMA_CHAT_MODEL=
+EMBEDDING_MODE=ollama
+OLLAMA_EMBEDDING_BASE_URL=http://127.0.0.1:11434
+OLLAMA_EMBEDDING_REQUIRE_GPU=false
+OLLAMA_REQUIRE_GPU=false
+RETRIEVAL_LOCAL_EVIDENCE=false
 ~~~
-
-将 `OLLAMA_BASE_URL` 和 `OLLAMA_EMBEDDING_BASE_URL` 分别指向 `http://127.0.0.1:11436` 和
-`http://127.0.0.1:11434`，设置所用模型和运行模式，并为 CPU 实例将 GPU 校验设为 false。
 
 ~~~bash
 docker compose -p suwen-ai-app -f compose.app.yml up -d --no-build api worker web
@@ -145,16 +150,14 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:13000:127.0.0.1:13000 deploy@ser
 
 stub 输出不能用来判断模型质量。真实模型、嵌入、重排和联网搜索变量见 `.env.example`。
 
-使用官方 DeepSeek Flash 时，将相应档位的 `*_BASE_URL` 设为 `https://api.deepseek.com`、
-`*_MODEL` 设为 `deepseek-flash`，并通过 `*_ENABLE_THINKING=false` 关闭默认开启的思考模式。
-网关为官方接口发送 `thinking: {type: disabled}`，其他已配置的双模式接口继续使用
-`enable_thinking`。需要让所有教学任务使用同一 Flash 模型时，配置 cheap、standard、strong
-和 plan 四个档位，并关闭可选的 `MODEL_ROUTING_ENABLED` 路由。密钥只保存在本地 `.env`；
-token 单价用于预算估算，实际费用以模型提供方账单为准。
+默认的 cheap、standard、strong 和 plan 档位使用官方 `deepseek-flash`。`DEEPSEEK_API_KEY` 填充使用官方
+地址且留空凭据的档位，已配置的 `*_API_KEY` 优先。图片通过 `VISION_MODEL` 使用 standard 档的接口和凭据。
+`*_ENABLE_THINKING=false` 让网关向 DeepSeek 发送 `thinking: {type: disabled}`。
+Token 单价用于项目预算估算，实际费用以供应商账单为准。[DeepSeek 模型与计费](https://api-docs.deepseek.com/quick_start/pricing/)
 
 ## 教材检索与 Ollama
 
-Ollama 提供生成模型和 BGE-M3 Embedding。运行 `ollama pull bge-m3` 与
+以下配置用于比较 Ollama 生成和引文选择。运行 `ollama pull bge-m3` 与
 `ollama pull qwen3:4b-instruct-2507-q4_K_M` 下载模型。
 将以下配置写入 `.env`，并将 `OLLAMA_BASE_URL` 指向 API 和 Worker 都能访问的服务。
 
@@ -221,7 +224,7 @@ python -m eval.run_course_rag --demo --output /tmp/eduagents-deep-learning-cours
 导入器按固定版本的官方目录获取 140 份 Markdown 和一份书目文件，合并为 20 份课程资料。代码、公式和原文链接随章节保存。
 默认收据位于 `~/.local/share/eduagents/course-imports/d2l-zh/import.json`，重跑使用同一收据续传。使用其他账号时提供环境变量
 `EDUAGENTS_TOKEN`，每个课程可用单独的 `--work-dir` 并在评测端传 `--receipt`。题集覆盖 15 个教学章节和 3 个资料外问题；
-其中 5 道课程题和 3 道资料外题串行经过实际聊天接口。评测分别记录指定小节排名、答案关键词、引用打开结果、拒答原因和缓存命中。
+其中 6 道课程题和 3 道资料外题串行经过实际聊天接口。评测分别记录指定小节排名、答案事实检查、引用打开结果、拒答原因和缓存命中。
 原文与许可证见 [D2L 中文教材仓库](https://github.com/d2l-ai/d2l-zh/tree/e6b18ccea71451a55fcd861d7b96fddf2587b09a)。
 
 该评测的教材索引包含 1585 个父块和 3374 个可检索子块，逐个核对了 PostgreSQL 与 Qdrant 的子块 ID 和租户。
@@ -401,6 +404,51 @@ flock .eduagents-check.lock python -m eval.run_agent_ablation \
 直接生成 0/12 份全部通过，默认 guided 12/12 份全部通过。两组的同模型匿名裁判都给 12/12 份及格；
 只用裁判分数会漏掉这些失败。guided 的 12 次交付共用 75 次生成调用，每份 6.25 次，
 另有 12 次评审调用。直接生成每份用 1 次生成、1 次评审。题目由项目作者设计，每题每组各一次。 再单独重复一轮 guided，仍有 12/12 通过，共 77 次生成调用。
+
+单次活动生成可用 `--architecture activities` 加入对照。它复用 Guided 的教材上下文、提交工具、
+编排器和校验，只发送一次生成请求。报告区分五项原有程序约束、明确要求覆盖、模型裁判结果、生成
+Token 和到达草案的耗时。草案确认和评审单独计时。以下命令将原 12 题和四道新增自编题一起运行。
+
+~~~bash
+suite=$(mktemp)
+cat eval/golden_set/plan-constraints.jsonl eval/golden_set/plan-activities-holdout.jsonl > "$suite"
+OLLAMA_REQUIRE_GPU=true HARNESS_CONTEXT_WINDOW_TOKENS=8192 EDUCATION_PROMPT_VERSION=edu-v2 \
+flock .eduagents-check.lock python -m eval.run_agent_ablation \
+  --ollama-model qwen3:4b-instruct-2507-q4_K_M --golden "$suite" \
+  --architecture direct --architecture activities --architecture default \
+  --repetitions 1 --output /tmp/eduagents-plan-activities.json
+~~~
+
+在已发布的 `94a4a53` 上复测原 12 题时，默认 Guided 通过 12/12，共用 26 次生成调用。
+加入要求覆盖检查后，同模型对照中单次活动生成通过原题 10/12、新题 2/4，Guided 分别通过 12/12 和 3/4。
+DeepSeek Flash 关闭思考后通过了两道定向活动返工题。默认架构保持 Guided。[评测记录](../eval/results/coverage-and-retrieval.json)
+
+在框定教材索引与模型后，可独立测候选深度和引文选择。该脚本在导入收据所指向的 Milvus 课程上
+比较三组设置，逐题记录稠密、稀疏、融合与最终排名，分别统计回答生成和引文选择的模型调用。
+GPU 计时题还记录两段标注原文的排名。默认跑完整题集的检索与标记为 `live` 的问答。
+
+~~~bash
+flock .eduagents-check.lock python -m eval.compare_course_retrieval \
+  --receipt "$COURSE_RECEIPT" --tenant-id "$COURSE_TENANT_ID" \
+  --milvus-uri "$MILVUS_URI" --ollama-base "$OLLAMA_BASE_URL" --require-gpu \
+  --output /tmp/eduagents-course-retrieval-comparison.json
+~~~
+
+向量库和嵌入保持一致时，可用官方 DeepSeek Flash、关闭思考模式复测回答。将密钥放在
+`DEEPSEEK_API_KEY` 环境变量中，或使用已指向官方 API 的 `STANDARD_API_KEY`。
+
+~~~bash
+python -m eval.compare_course_retrieval --deepseek --profile 64 \
+  --receipt "$COURSE_RECEIPT" --tenant-id "$COURSE_TENANT_ID" \
+  --milvus-uri "$MILVUS_URI" --embedding-base "$OLLAMA_EMBEDDING_BASE_URL" \
+  --case-id dl12 --case-id dl13 --max-calls 40 --max-cost-cny 1 \
+  --output /tmp/eduagents-course-deepseek.json
+~~~
+
+问答在内存任务会话中串行执行。`wall_ms` 记录任务总耗时，`retrieval_wall_ms` 记录检索总耗时，
+引文选择请求与网关模型调用分别统计。报告附上成功模型响应的耗时、Token 和思考响应数。
+交并比分别检查完全重合和无交集的取值，GPU 计时同时检查异步原因和结束计时前的同步步骤。
+快速课程问答的草案若被引用核验退回，Harness 会把检索到的原文与具体错误交给模型重新提交，修订后的草案再次核验。
 
 真实课程旅程使用独立普通学生账号。将其凭据置于 `EDUAGENTS_JOURNEY_EMAIL`、
 `EDUAGENTS_JOURNEY_PASSWORD`，也可以使用 `EDUAGENTS_JOURNEY_TOKEN`。每门课使用一个空白学员，

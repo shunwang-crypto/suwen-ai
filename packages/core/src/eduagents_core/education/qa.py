@@ -138,19 +138,50 @@ class QuestionAnswerTools(EducationTools):
             ),
             self.submit,
         )
-        if (deps.settings.retrieval_local_evidence and deps.settings.ollama_chat_model
-                and self.state.get("requested_route") != "web" and self.state.get("response_mode", "fast") == "fast"):
+        fast_course = (
+            self.state.get("requested_route") != "web"
+            and self.state.get("response_mode", "fast") == "fast"
+            and "search_knowledge_base" in self.handlers
+        )
+        self.repair_failed_submission = fast_course and deps.settings.gateway_mode in {"live", "record"}
+        self._local_course_search = (
+            fast_course and deps.settings.retrieval_local_evidence and bool(deps.settings.ollama_chat_model)
+        )
+        question = self.state.get("query") or ""
+        parts = [part for part in re.split(r"[？?]+", question) if part.strip()]
+        multi_part = len(parts) > 1 or bool(re.search(r"(?:并|同时|还要)(?:说明|解释|给出)", question))
+        if self._local_course_search and not multi_part:
             self.add(schema("submit_quoted_answer", "挑选足以直接回答原问题的最少教材原句。"
                             "只选真正说明所问原因、定义或方法的原句。均不足以作答时返回空列表，继续阅读其余来源。",
                             {"source_ids": STRINGS}, ("source_ids",)), self.submit_quoted)
         self._submissions = 0
+        self._prefetched = False
+        self._verification_errors = []
+
+    async def prepare_context(self):
+        if (
+            not self._local_course_search
+            or self.deps.settings.gateway_mode not in {"live", "record"}
+        ):
+            return
+        if self.state.get("kb_searched"):
+            self._prefetched = True
+            return
+        question = self.state.get("query") or ""
+        if not question.strip():
+            return
+        try:
+            result = await self.handlers["search_knowledge_base"]({"queries": [question]})
+        except BaseException:
+            self.state["kb_searched"] = False
+            raise
+        self._prefetched = "sources" in result
 
     def should_repair_tool_call(self):
         has_quote = any(item.get("matched_quote") for item in self.state.get("evidences") or [])
-        needs_search = ("submit_quoted_answer" in self.handlers and "search_knowledge_base" in self.handlers
-                        and not self.state.get("kb_searched"))
+        needs_search = self._local_course_search and not self.state.get("kb_searched")
         return self.record.status == "running" and bool(
-            self._submissions or self.state.get("qa_section_loaded") or has_quote or needs_search
+            self._prefetched or self._submissions or self.state.get("qa_section_loaded") or has_quote or needs_search
         )
 
     async def search_kb(self, args):
@@ -240,10 +271,12 @@ class QuestionAnswerTools(EducationTools):
         return "submit_answer", {
             "question": self.state["query"],
             "sources": sources,
+            "verification_errors": self._verification_errors,
             "instructions": (
-                "用两三句话直接回答原问题。先读 matched_quote，选择真正回答问题的原文，说明它如何解释问题。只选实际用到的来源。"
-                "正文引用从 [来源 1] 开始，以 source_ids 的顺序编号。若只能回答一部分，说明缺少哪部分依据。"
-                "全部无法回答时设 insufficient_evidence=true、source_ids=[]。"
+                "只输出 JSON，字段为 answer（文本）、source_ids（字符串数组）、insufficient_evidence（布尔值）。"
+                "逐项简明回答原问题，修正 verification_errors，删去缺少依据或没有被问到的细节。"
+                "只选择支撑结论的来源，正文用 [来源 1] 等标记，按 source_ids 的顺序编号。"
+                "若只能回答一部分，说明缺少哪部分依据。全部无法回答时设 insufficient_evidence=true、source_ids=[]。"
             ),
         }, parameters
 
@@ -274,8 +307,13 @@ class QuestionAnswerTools(EducationTools):
         if self.state.get("requested_route") == "web":
             prompt += "用户明确要求联网，必须先调用 web_search，不能用知识库代替联网。"
         elif self.state.get("kb_id") or self.state.get("kb_ids"):
-            prompt += "先调用 search_knowledge_base。阅读后调用 submit_answer 提交结果；资料不足也通过该工具提交。"
-            prompt += "问题提到章节时，各个检索词都带上该章节名。分开检索子问题，说明方法时只使用资料中出现的接口名和命令。"
+            if not self.state.get("kb_searched"):
+                prompt += "先调用 search_knowledge_base，用一到两个简短的教材术语查询，保留题目中的技术对象。"
+            prompt += "阅读资料后调用 submit_answer 提交结果，资料不足也通过该工具提交。"
+            prompt += "问题提到章节时，各个检索词都带上该章节名。需要补查时按缺失的定义、原因或方法换检索词。"
+            prompt += "逐项回答学生的问题。说明方法时只使用资料中出现的接口名和命令。每条结论引用直接支撑它的原文。"
+            if self.state.get("response_mode", "fast") == "fast":
+                prompt += "用短段落给出所问结论和必要推理。一个来源足够时只引用该来源。仅在要求代码或例子时展开。"
         if self.state.get("minor"):
             prompt += minor_system_guard()
         return prompt
@@ -474,9 +512,10 @@ class QuestionAnswerTools(EducationTools):
                     self.state.setdefault("qa_rejected_quote_ids", []).extend(rejected or cited_quotes)
                     self.state["qa_quotes_checked"] = not bool(self.answer_quotes())
                 if self._submissions < 3:
+                    self._verification_errors = checked.get("unsupported_claims") or ["回答缺少来源支撑"]
                     return {
                         "accepted": False,
-                        "errors": checked.get("unsupported_claims") or ["回答缺少来源支撑"],
+                        "errors": self._verification_errors,
                     }
                 excerpts, excerpt_ids = ("", [])
                 if self.state.get("qa_section_loaded"):

@@ -37,7 +37,10 @@ async def review_citations(review, question, answer, passages):
             load_review_prompt("qa") +
             "核对 answer 是否用给定资料准确回答 question。正文的标号是待核实的标签，不代表资料顺序。"
             "为每个标签抄录足以支持该处结论的连续原文，按原文逐字复制到 quotes，可选多个来源。"
-            "若标签为 0，核实整段回答。忽略只有主题相关的段落。缺少依据或答非所问时给出 unsupported_claims。",
+            "选最短的充分引文，保留原有标点和 Markdown。若标签为 0，核实整段回答。忽略只有主题相关的段落。"
+            "只输出 JSON 对象，字段为 citations、unsupported_claims、supported。"
+            '格式为 {"citations":[{"label":1,"quotes":["连续原文"]}],"unsupported_claims":[],"supported":true}。'
+            "label 必须取自输入 labels。缺少依据或答非所问时填 supported=false 并给出 unsupported_claims。",
             {"question": question, "answer": answer, "labels": labels, "sources": list(passages.values())},
             max_tokens=1300, response_schema=schema("citation_review", "", {
                 "citations": {"type": "array", "items": binding, "maxItems": len(labels)},
@@ -62,6 +65,12 @@ async def review_citations(review, question, answer, passages):
         for raw in item["quotes"]:
             quote = " ".join(raw.split()) if isinstance(raw, str) else ""
             matches = [key for key, text in texts.items() if quote and quote in text]
+            if not matches and quote.startswith("$$"):
+                # A quoted row can be wrapped as a standalone display formula.
+                # Check the unchanged expression inside the wrapper.
+                expression = quote.removeprefix("$$").removesuffix("$$").strip().removesuffix(r"\\").rstrip()
+                if "=" in expression or "\\" in expression:
+                    matches = [key for key, text in texts.items() if expression in text]
             if not matches:
                 return {"supported": False, "unsupported_claims": ["引文无法在所选资料中定位"]}, answer, []
             resolved.setdefault(label, []).append(matches[0])

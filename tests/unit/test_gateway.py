@@ -37,6 +37,7 @@ def req(text: str = "什么是泰勒公式?", tier: Tier = Tier.standard) -> Cha
 def test_thinking_switch_is_sent_only_when_explicitly_configured(tmp_path):
     settings = make_settings(
         tmp_path,
+        cheap_base_url="https://api.siliconflow.cn/v1",
         cheap_enable_thinking=False,
         standard_enable_thinking=False,
         strong_enable_thinking=True,

@@ -95,6 +95,7 @@ class RetrievalService:
                     cid: {
                         "text": (h.payload or {}).get("text", ""),
                         "heading_path": (h.payload or {}).get("heading_path", ""),
+                        "doc_id": (h.payload or {}).get("doc_id", ""),
                         "page_start": (h.payload or {}).get("page_start"),
                     }
                     for cid, h in hit_by_id.items()
@@ -128,6 +129,7 @@ class RetrievalService:
         # d) rerank (开) 重排取 final_k; (关) 按融合分截断 final_k
         used_rerank = s.retrieval_enable_rerank
         confident = False
+        evidence_model_calls = evidence_wall_ms = 0
         if used_rerank and chunks:
             scores = await self._reranker.rerank(query, [c.text for c in chunks])
             for chunk, rerank_score in zip(chunks, scores, strict=True):
@@ -154,7 +156,10 @@ class RetrievalService:
                                 and dense.payload.get("doc_id") == sparse.payload.get("doc_id")
                                 and dense.payload["heading_path"] == sparse.payload.get("heading_path"))
                 if dense.id != sparse.id and not same_section:
-                    selected = await select_evidence(s, query, chunks)
+                    selection = await select_evidence(s, query, chunks)
+                    evidence_model_calls = selection.model_calls
+                    evidence_wall_ms = selection.wall_ms
+                    selected = selection.matches
                     if selected:
                         for i, quote in selected:
                             chunks[i].payload = {**chunks[i].payload, "matched_quote": quote}
@@ -174,5 +179,7 @@ class RetrievalService:
             used_sparse=used_sparse,
             used_rerank=used_rerank,
             confident=confident,
+            evidence_model_calls=evidence_model_calls,
+            evidence_wall_ms=evidence_wall_ms,
             stages=stages,
         )
