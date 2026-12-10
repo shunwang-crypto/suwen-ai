@@ -42,6 +42,7 @@ from .routing import (
     BusinessRoute,
     ProviderCandidate,
     configured_candidates,
+    uses_provider_candidates,
 )
 
 log = get_logger("gateway")
@@ -274,13 +275,7 @@ class OpenAIGateway(
         return BusinessRoute.text
 
     def _routing_for_request(self, req: ChatRequest) -> bool:
-        """Use explicit business routes for every platform tier when enabled.
-
-        ``Tier`` remains a budget/quality hint; it must not silently select a
-        legacy provider.  In particular, quiz blueprint and critic requests
-        use ``Tier.cheap`` and still need to follow the configured text route.
-        """
-        return self._s.model_routing_enabled
+        return uses_provider_candidates(self._s, self._route_for(req))
 
     @staticmethod
     def _enforce_visual_policy(req: ChatRequest, visual_request: bool) -> None:
@@ -410,7 +405,7 @@ class OpenAIGateway(
                 kwargs["tool_choice"] = req.tool_choice
         if req.max_tokens:
             kwargs["max_tokens"] = req.max_tokens
-        if req.response_schema and self._s.ollama_chat_model:
+        if candidate is None and req.response_schema and self._s.ollama_chat_model:
             kwargs["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {"name": "tool_arguments", "schema": req.response_schema},

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from ..logging import get_logger
 from .base import Tier
-from .routing import BusinessRoute, configured_candidates
+from .routing import BusinessRoute, configured_candidates, uses_provider_candidates
 
 if TYPE_CHECKING:
     from ..config import Settings
@@ -64,6 +64,7 @@ class GatewayBreakersMixin:
         """Safe candidate status for operators; never includes key or request data."""
         rows: list[dict[str, object]] = []
         for route in BusinessRoute:
+            enabled = uses_provider_candidates(self._s, route)
             for candidate in configured_candidates(self._s, route):
                 breaker = self._candidate_breakers[candidate.id]
                 rows.append(
@@ -73,8 +74,8 @@ class GatewayBreakersMixin:
                         "provider": candidate.provider,
                         "model": candidate.model,
                         "configured": candidate.configured,
-                        "disabled": not self._s.model_routing_enabled or not candidate.configured,
-                        "routing_enabled": self._s.model_routing_enabled,
+                        "disabled": not enabled or not candidate.configured,
+                        "routing_enabled": enabled,
                         "breaker_open": breaker.state.value == "open",
                         "state": breaker.state.value,
                         "last_failure_code": self._candidate_failures.get(candidate.id),

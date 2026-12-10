@@ -174,7 +174,10 @@ WORKER_MAX_JOBS=1
 教材和语义记忆使用同一 BGE-M3 Embedding 服务。客户端按四条一批串行请求 1024 维向量。
 开启 `OLLAMA_REQUIRE_GPU=true` 时，API 和 Worker 在启动阶段核对要求 GPU 的模型的 `size_vram` 和 `size`。无法完全驻留 GPU 时启动失败。
 可在服务日志查 `ollama_gpu_verified`，或在运行时访问 `/api/ps`。单模型调度时两种模型轮流占用显存。
-设置 `OLLAMA_CHAT_MODEL` 后，文本生成和来源核验均使用本地模型，关闭该模型开关即可使用配置的云网关。
+设置 `OLLAMA_CHAT_MODEL` 后，文本生成和来源核验均使用本地模型。
+需要识别图片和扫描 PDF 时，可保留 Ollama 文本配置，同时设置 `VISION_MODEL=deepseek-flash`、
+`STANDARD_BASE_URL=https://api.deepseek.com`、`STANDARD_API_KEY` 和 `STANDARD_ENABLE_THINKING=false`。
+视觉请求使用 `STANDARD_*` 的接口、凭据和 token 单价。详见 [DeepSeek 图像输入](https://api-docs.deepseek.com/guides/vision/)。
 在上述配置下，向量和关键词检索分别取 64 个候选。当两路首选属于不同小节时，本地模型分批阅读融合结果中的前 32 段，
 选出能直接回答问题的原句。服务端在候选正文中核对引文，保留混合检索的首条并最多提升两个有直接依据的片段。
 同一小节的双路首选走原有排序。模型不可用或引文无法核实时仍返回混合检索结果。引文选择不会开启问答的高置信度快路径。

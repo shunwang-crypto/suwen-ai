@@ -220,7 +220,7 @@ class GatewayLiveCallsMixin:
         del allow_cassette  # routed platform responses never enter shared cassettes
         route = self._route_for(req)
         try:
-            if route == BusinessRoute.vision and req.json_mode:
+            if route == BusinessRoute.vision and req.json_mode and self._s.model_routing_enabled:
                 # MiMo/Qwen-VL is deliberately used as a faithful Markdown
                 # transcriber.  A second text call performs JSON structuring, so
                 # response_format is never sent to a visual candidate that lacks it.
@@ -307,6 +307,9 @@ class GatewayLiveCallsMixin:
                 return result
             except BudgetExceeded:
                 raise
+            except asyncio.CancelledError:
+                await self._refund_reservation(req, reserved_tier)
+                raise
             except Exception as exc:  # noqa: BLE001 — classify before fallback
                 breaker.record(False)
                 last_failure_code = self._failure_code(exc)
@@ -325,7 +328,7 @@ class GatewayLiveCallsMixin:
 
     async def _routed_stream(self, req: ChatRequest) -> AsyncIterator[StreamDelta | ChatResult]:
         route = self._route_for(req)
-        if route == BusinessRoute.vision and req.json_mode:
+        if route == BusinessRoute.vision and req.json_mode and self._s.model_routing_enabled:
             vision_req = replace(req, json_mode=False, allow_tier_fallback=False)
             vision_result = await self._routed_chat_single(vision_req, BusinessRoute.vision)
             await self._emit_usage(

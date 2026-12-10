@@ -101,8 +101,36 @@ def _candidate(
     )
 
 
+def uses_provider_candidates(settings: Settings, route: BusinessRoute) -> bool:
+    return settings.model_routing_enabled or (
+        route == BusinessRoute.vision and bool(settings.ollama_chat_model)
+    )
+
+
 def configured_candidates(settings: Settings, route: BusinessRoute) -> tuple[ProviderCandidate, ...]:
-    """Return the single local TrendDAO candidate for every business route."""
+    """Describe the provider candidates for a business route."""
+    if route == BusinessRoute.vision and settings.ollama_chat_model:
+        tier = settings.vision_tier
+        if tier is None:
+            return ()
+        return (
+            _candidate(
+                settings=settings,
+                id="platform-vision",
+                route=route,
+                provider="platform",
+                base_url=tier.base_url,
+                api_key=tier.api_key,
+                model=tier.model,
+                input_price_per_m=tier.input_price_per_m,
+                output_price_per_m=tier.output_price_per_m,
+                supports_vision=True,
+                supports_json=True,
+                supports_thinking=True,
+                enable_thinking=tier.enable_thinking,
+                reserve_tier="standard",
+            ),
+        )
     model = settings.trenddao_vision_model if route == BusinessRoute.vision else settings.trenddao_text_model
     return (
         _candidate(

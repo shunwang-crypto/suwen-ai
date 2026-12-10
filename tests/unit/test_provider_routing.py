@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -86,9 +87,58 @@ def test_production_requires_the_single_provider():
         Settings(_env_file=None, app_env="prod", model_routing_enabled=True, trenddao_api_key="")
 
 
-async def test_visual_json_activities_meter_transcription_and_structuring_independently(monkeypatch, tmp_path):
-    from dataclasses import replace
+async def test_ollama_text_uses_the_standard_provider_only_for_images(monkeypatch, tmp_path):
+    import eduagents_core.gateway.openai_gateway as module
 
+    monkeypatch.setattr(module, "AsyncOpenAI", FakeProvider)
+    configured = Settings(
+        _env_file=None,
+        gateway_mode="live",
+        gateway_cassette_dir=str(tmp_path),
+        ollama_chat_model="local-chat",
+        ollama_base_url="http://127.0.0.1:11436",
+        standard_api_key="flash-key",
+        standard_base_url="https://api.deepseek.com",
+        standard_input_price_per_m=2,
+        standard_output_price_per_m=8,
+        standard_enable_thinking=False,
+        vision_model="deepseek-flash",
+    )
+    gateway = OpenAIGateway(configured)
+    assert configured.routing_vision_enabled
+    assert any(
+        row["id"] == "platform-vision" and not row["disabled"]
+        for row in gateway.routing_status()
+    )
+
+    text_request = replace(request(json_mode=True), response_schema={"type": "object"})
+    await gateway.chat(text_request)
+    result = await gateway.chat(
+        replace(
+            text_request,
+            credential_policy="platform",
+            messages=(ChatMessage("user", [
+                {"type": "text", "text": "Extract the question as JSON."},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,example"}},
+            ]),),
+        )
+    )
+
+    text_call, vision_call = FakeProvider.calls
+    assert text_call["base_url"] == "http://127.0.0.1:11436/v1"
+    assert text_call["model"] == "local-chat"
+    assert text_call["api_key"] == "ollama"
+    assert text_call["response_format"]["type"] == "json_schema"
+    assert vision_call["base_url"] == "https://api.deepseek.com"
+    assert vision_call["model"] == "deepseek-flash"
+    assert vision_call["api_key"] == "flash-key"
+    assert vision_call["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert vision_call["response_format"] == {"type": "json_object"}
+    assert result.route == "vision"
+    assert result.cost_cny == pytest.approx(0.00001)
+
+
+async def test_visual_json_activities_meter_transcription_and_structuring_independently(monkeypatch, tmp_path):
     import eduagents_core.gateway.openai_gateway as module
 
     monkeypatch.setattr(module, "AsyncOpenAI", FakeProvider)

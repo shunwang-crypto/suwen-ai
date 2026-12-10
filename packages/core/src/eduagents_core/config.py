@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     )
 
     _registration_mode_source: RegistrationModeSource = PrivateAttr(default="default")
+    _vision_tier: TierConfig | None = PrivateAttr(default=None)
 
     @property
     def registration_mode_source(self) -> RegistrationModeSource:
@@ -400,6 +401,10 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def configure_ollama_embeddings(self):
         if self.ollama_chat_model:
+            if self.vision_model and self._vision_tier is None:
+                self._vision_tier = self.tier("standard").model_copy(
+                    update={"model": self.vision_model}
+                )
             self.model_routing_enabled = False
             self.gateway_replay_fallback_stub = False
             for tier in ("cheap", "standard", "strong", "plan"):
@@ -553,10 +558,18 @@ class Settings(BaseSettings):
         return bool(self.trenddao_api_key and self.trenddao_base_url and self.trenddao_text_model)
 
     @property
+    def vision_tier(self) -> TierConfig | None:
+        """Return the standard provider saved before text tiers switch to Ollama."""
+        return self._vision_tier
+
+    @property
     def routing_vision_enabled(self) -> bool:
         """Whether at least one explicitly configured visual route candidate exists."""
         if self.model_routing_enabled:
             return bool(self.trenddao_api_key and self.trenddao_base_url and self.trenddao_vision_model)
+        if self.ollama_chat_model:
+            tier = self.vision_tier
+            return bool(tier and tier.api_key and tier.base_url and tier.model)
         return bool(self.vision_model)
 
     @property
