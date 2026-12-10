@@ -82,6 +82,7 @@ it("restores a draft on its course creation link and opens the saved course plan
   params.set("create", "1");
   params.set("mode", "course_bound");
   params.set("kb", "agent-course");
+  params.set("from", "/courses/agent-course?tab=plan&plan_id=original");
   writePendingPlan("learner", {
     thread_id: thread, status: "await_confirm", startedAt: Date.now(), interrupt,
     form: {
@@ -99,12 +100,47 @@ it("restores a draft on its course creation link and opens the saved course plan
     render(<PlansPage />);
     const confirm = await screen.findByRole("button", { name: "确认并保存计划" });
     expect(screen.queryByRole("textbox", { name: /一句话目标/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /返回课程计划/ })).toHaveAttribute("href", "/courses/agent-course?tab=plan&plan_id=original");
     fireEvent.click(confirm);
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/courses/agent-course?tab=plan&plan_id=saved-agent-plan"));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/courses/agent-course?tab=plan&plan_id=saved-agent-plan"));
     expect(vi.mocked(streamSse).mock.calls[0][0]).toBe(interrupt.resume_url);
   } finally {
-    for (const key of ["create", "mode", "kb"]) params.delete(key);
+    for (const key of ["create", "mode", "kb", "from"]) params.delete(key);
     clearPendingPlan("learner");
+  }
+});
+
+it("opens saved plans at a URL that stays on the list after a refresh", async () => {
+  params.set("create", "1");
+  params.set("mode", "goal_only");
+  vi.mocked(apiJson).mockImplementation(async (path) => {
+    if (path === "/api/plans") return [{
+      id: "existing", goal: "已有学习计划", plan_mode: "goal_only", status: "active",
+      created_at: "2026-11-22T00:00:00Z", budget_hours: 1,
+    }];
+    if (path.endsWith("/agents")) return { events: [] };
+    if (path.endsWith("/existing")) return null;
+    return [];
+  });
+
+  try {
+    const view = render(<PlansPage />);
+    const exit = await screen.findByRole("button", { name: "查看我的计划" });
+    expect(screen.getByRole("textbox", { name: /一句话目标/ })).toBeInTheDocument();
+    expect(screen.queryByText("我的计划", { exact: true })).not.toBeInTheDocument();
+
+    fireEvent.click(exit);
+    expect(router.replace).toHaveBeenCalledWith("/plans");
+    await screen.findByText("我的计划", { exact: true });
+    view.unmount();
+    params.delete("create");
+    params.delete("mode");
+    render(<PlansPage />);
+    await screen.findByText("已有学习计划", { selector: "button span" });
+    expect(screen.queryByRole("textbox", { name: /一句话目标/ })).not.toBeInTheDocument();
+  } finally {
+    params.delete("create");
+    params.delete("mode");
   }
 });
 

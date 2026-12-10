@@ -58,6 +58,9 @@ function PlansView() {
   const requestedCreate = searchParams.get("create");
   const requestedKbId = searchParams.get("kb");
   const from = safeInternalPath(searchParams.get("from"), "");
+  const backTo = from || (requestedCreate === "1" && requestedMode === "course_bound" && requestedKbId
+    ? `/courses/${encodeURIComponent(requestedKbId)}?tab=plan`
+    : "");
   const [plans, setPlans] = useState<PlanListItem[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [selected, setSelected] = useState<PlanListItem | null>(null);
@@ -212,12 +215,19 @@ function PlansView() {
     setNotice(null);
     setShowCreate(false);
     if (courseId) {
-      router.push(`/courses/${encodeURIComponent(courseId)}?tab=plan&plan_id=${encodeURIComponent(planId)}`);
+      const href = `/courses/${encodeURIComponent(courseId)}?tab=plan&plan_id=${encodeURIComponent(planId)}`;
+      if (requestedCreate === "1") router.replace(href);
+      else router.push(href);
     } else {
       preferredPlanIdRef.current = planId;
+      if (requestedCreate === "1" || requestedPlanId) {
+        const params = new URLSearchParams({ id: planId });
+        if (from) params.set("from", from);
+        router.replace(`/plans?${params}`);
+      }
       reloadPlans();
     }
-  }, [reloadPlans, router, userId]);
+  }, [from, reloadPlans, requestedCreate, requestedPlanId, router, userId]);
 
   const consume = useCallback(
     async (path: string, body: unknown, submission?: Parts.PendingPlanDraft) => {
@@ -547,17 +557,24 @@ function PlansView() {
 
   return (
     <div className="mx-auto w-full max-w-[1180px] space-y-4 px-5 py-5 sm:px-7 lg:px-8 lg:py-6">
-      {from && <Link href={from} className="inline-flex text-body-sm font-medium text-brand-700 hover:underline">← {returnLabel(from)}</Link>}
+      {backTo && (
+        <Link href={backTo} className="inline-flex text-body-sm font-medium text-brand-700 hover:underline">
+          ← {returnLabel(backTo)}
+        </Link>
+      )}
       <PageHeader
         title="学习计划"
-        subtitle="设定学习目标，预览每天的任务后确认。"
-        action={!busy && !draftVisible && !savePending && plans?.length !== 0 && (
+        subtitle={creating && !busy && !draftVisible && !savePending ? "设定学习目标，预览每天的任务后确认。" : undefined}
+        action={!busy && !draftVisible && !savePending && Boolean(plans?.length) && !(creating && backTo) && (
           <button
             type="button"
-            onClick={() => setShowCreate((value) => !value)}
+            onClick={() => {
+              setShowCreate(!creating);
+              if (creating && requestedCreate === "1") router.replace("/plans");
+            }}
             className="rounded-control bg-brand-600 px-4 py-2 text-body-sm font-medium text-white transition-colors hover:bg-brand-800"
           >
-            {showCreate ? "查看我的计划" : "新建计划"}
+            {creating ? "查看我的计划" : "新建计划"}
           </button>
         )}
       />
@@ -871,7 +888,7 @@ function PlansView() {
             timeline.length === 0 && (
               <EmptyState
                 title="选择一个计划查看日历"
-                description="或在左侧填写目标，AI 将规划分阶段的每日任务"
+                description="从「我的计划」选择一份计划查看任务。"
                 illustration="map"
               />
             )

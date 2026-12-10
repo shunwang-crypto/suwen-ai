@@ -328,12 +328,12 @@ function PlanDetailContent({
     }
     const pending = overdueIds.filter((id) => statusByTask.get(id) === "pending");
     if (pending.length === 0) return null;
-    let maxBehind = 0;
+    let firstDay = currentDay;
     for (const id of pending) {
       const day = dayByTask.get(id);
-      if (day != null && currentDay - day > maxBehind) maxBehind = currentDay - day;
+      if (day != null && day > 0) firstDay = Math.min(firstDay, day);
     }
-    return { count: pending.length, maxBehind };
+    return { count: pending.length, firstDay: firstDay < currentDay ? firstDay : null };
   })();
 
   return (
@@ -396,12 +396,10 @@ function PlanDetailContent({
                 有 {overdueInfo.count} 个任务已逾期
               </p>
               <p className="mt-1 text-caption leading-5 text-amber-700">
-                {overdueInfo.maxBehind > 0
-                  ? `最早的一个已过去 ${overdueInfo.maxBehind} 天。`
-                  : "已到计划安排的日期。"}
+                {overdueInfo.firstDay !== null && `最早安排在第 ${overdueInfo.firstDay} 天。`}
                 {view?.plan_mode === "course_bound"
-                  ? "可点「根据学情调整计划」按最新学情补强，或直接从今天的任务继续。"
-                  : "从今天的任务继续即可，节奏可在新建计划时调整。"}
+                  ? "可在完整计划中补做，或根据最新学情调整计划。"
+                  : "可在完整计划中补做。"}
               </p>
             </div>
           </div>
@@ -685,19 +683,11 @@ function PlanDetailContent({
         />
       )}
 
-      <Card
-        title="调整历史"
-        extra={
-          <span className="text-caption text-ink-muted">
-            共 {adjustments.length} 次
-          </span>
-        }
-      >
-        {adjustments.length === 0 ? (
-          <p className="py-3 text-center text-caption text-ink-muted">
-            还没有调整记录；低分测评或点击「根据学情调整计划」都会在这里留痕
-          </p>
-        ) : (
+      {adjustments.length > 0 && (
+        <Card
+          title="调整历史"
+          extra={<span className="text-caption text-ink-muted">共 {adjustments.length} 次</span>}
+        >
           <ol className="ml-1.5 space-y-4 border-l-2 border-line pl-5">
             {adjustments.map((a) => {
               const auto = a.trigger === "low_score_attempt";
@@ -771,8 +761,8 @@ function PlanDetailContent({
               );
             })}
           </ol>
-        )}
-      </Card>
+        </Card>
+      )}
     </>
   );
 }

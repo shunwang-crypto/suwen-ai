@@ -116,6 +116,7 @@ describe("plan editing sessions", () => {
     const onChanged = vi.fn();
     render(<PlanDetailPanel {...props} onChanged={onChanged} />);
     await screen.findByRole("checkbox", { name: "标记完成：任务 1" });
+    expect(screen.queryByText("调整历史", { exact: true })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "根据学情调整计划" }));
     await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
   });
@@ -138,6 +139,7 @@ describe("plan editing sessions", () => {
     });
     render(<PlanDetailPanel {...props} />);
     const confirm = await screen.findByRole("button", { name: "确认调整计划" });
+    expect(screen.getByText("调整历史", { exact: true })).toBeInTheDocument();
     expect(screen.getByText(/替换「任选复习」/)).toBeInTheDocument();
     expect(status).toBe("proposed");
     fireEvent.click(confirm);
