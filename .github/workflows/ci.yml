@@ -54,7 +54,9 @@ jobs:
       - name: Integration tests
         run: make test-integration
       - name: Migration regressions
-        run: make test-migration TEST='tests/integration/test_migration_*.py'
+        run: |
+          "$PY_ENV/bin/python" -m pip install -e 'packages/core[legacy-migration]'
+          make test-migration TEST='tests/integration/test_migration_*.py'
       - name: Milvus regressions
         env:
           MILVUS_PORT: '19531'
