@@ -256,10 +256,11 @@ async def test_confirmed_plan_survives_failed_save_restart_and_concurrent_replay
     monkeypatch.setattr(threads, "finalize_plan", fail_once)
     deps = EducationDeps(settings=settings, gateway=gateway)
     app = client._transport.app
+    original_runtime = app.state.harness
     first = HarnessRuntime(settings, deps)
     await first.start()
     try:
-        monkeypatch.setattr(app.state, "harness", first)
+        app.state.harness = first
         draft = _event(await client.post("/api/plans", headers=headers, json={
             "goal": "练习单位换算", "plan_mode": "goal_only", "total_days": 1,
             "budget_hours_per_day": 1,
@@ -275,12 +276,13 @@ async def test_confirmed_plan_survives_failed_save_restart_and_concurrent_replay
         assert (await client.get(f"/api/plans/{old_id}", headers=headers)).json()["status"] == "active"
         assert (await client.get(f"/api/plans/{plan_id}", headers=headers)).status_code == 404
     finally:
+        app.state.harness = original_runtime
         await first.stop()
 
     second = HarnessRuntime(settings, deps)
     await second.start()
     try:
-        monkeypatch.setattr(app.state, "harness", second)
+        app.state.harness = second
         status_url = f"/api/threads/{thread}/agents"
         pending = (await client.get(status_url, headers=headers)).json()
         assert pending["status"] == "completed" and pending["pending"] is None
@@ -299,4 +301,5 @@ async def test_confirmed_plan_survives_failed_save_restart_and_concurrent_replay
         delivered = (await client.get(status_url, headers=headers)).json()
         assert delivered["plan_delivery"] == {"status": "saved", "plan_id": plan_id, "kb_id": None}
     finally:
+        app.state.harness = original_runtime
         await second.stop()
