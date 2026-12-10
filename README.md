@@ -68,13 +68,17 @@ Next.js 提供 Web 界面，FastAPI 负责 API 和权限，ARQ Worker 处理资�
 | `packages/core` | Agent、检索、模型网关和学习算法 |
 | `alembic`、`tests`、`eval` | 数据库迁移、自动化测试和评测 |
 
-## 文档与版本
+## 文档
 
 - [系统架构](docs/architecture.md)、[API 契约](docs/api-contract.md)、[数据模型](docs/data-model.md)
 - [开发与评测](docs/development.md)
-- `main` 是默认体验与贡献入口。[course-learning](https://github.com/shunwang-crypto/suwen-ai/tree/course-learning) 用于课程功能迭代。
-- [LangGraph](https://github.com/shunwang-crypto/suwen-ai/tree/langgraph) 保存迁移到 DeepSeek Harness 前的最后一个版本。
 
-## 参与贡献
+## 分支与贡献
 
-提交修改前运行 `make docs-check`、`make lint` 及对应的后端或前端测试。功能变更请在 Pull Request 中说明用户场景、行为变化和复现命令。[验证命令](docs/development.md#验证命令)
+| 分支 | 用途 |
+| --- | --- |
+| `main` | 默认体验入口，提供当前版本的代码、文档和评测记录 |
+| [course-learning](https://github.com/shunwang-crypto/suwen-ai/tree/course-learning) | 课程功能开发 |
+| [langgraph](https://github.com/shunwang-crypto/suwen-ai/tree/langgraph) | 迁移到 DeepSeek Harness 之前的最后一个 LangGraph 版本 |
+
+报告问题、运行验证或提交 Pull Request 时，可参阅[贡献指南](CONTRIBUTING.md)。
