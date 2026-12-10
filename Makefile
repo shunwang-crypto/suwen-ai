@@ -16,7 +16,7 @@ env-check:
 	@$(PY) -c 'import os, sys; expected=os.path.realpath("$(PY_ENV)"); actual=os.path.realpath(sys.prefix); error = f"ERROR: expected conda env {expected}, got {actual}" if actual != expected else (f"ERROR: expected Python 3.12, got {sys.version.split()[0]}" if sys.version_info[:2] != (3, 12) else ""); error and sys.exit(error); print(f"Python OK: {sys.executable} ({sys.version.split()[0]})")'
 
 install: env-check
-	$(PIP) install -e packages/core -e apps/api -e apps/worker pytest pytest-asyncio fakeredis httpx ruff
+	$(PIP) install -e packages/core -e apps/api -e apps/worker pytest pytest-asyncio 'fakeredis[lua]' httpx ruff
 
 install-memory: env-check
 	$(PIP) install -e 'packages/core[memory-local]'
