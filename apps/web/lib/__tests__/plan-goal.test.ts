@@ -31,6 +31,16 @@ describe("plan goal guidance", () => {
       dailyHours: 1,
       missing: [],
     });
+    expect(parsePlanIntent("三天学会工具调用，每天半小时")).toMatchObject({
+      totalDays: 3,
+      dailyHours: 0.5,
+      missing: [],
+    });
+    expect(parsePlanIntent("两天熟悉参数校验，每天 20 分钟")).toMatchObject({
+      totalDays: 2,
+      dailyHours: 1 / 3,
+      missing: [],
+    });
   });
 
   it("reports each field independently and ships complete examples", () => {

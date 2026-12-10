@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 
-from eduagents_api.kb_kc_graph import build_kb_kc_graph
+from eduagents_api.kb_kc_graph import build_kb_kc_graph, course_graph_chapters
 from eduagents_api.kc_hierarchy import FALLBACK_CHAPTER
 
 KC_A = "11111111-1111-4111-8111-111111111111"
@@ -119,3 +119,19 @@ def test_blank_names_are_skipped_without_breaking_the_graph():
     graph = build_kb_kc_graph([(KC_A, "  "), (KC_B, "导数")], [(KC_A, KC_B)], {}, [])
     assert [node["kc_id"] for node in graph["nodes"]] == [KC_B]
     assert graph["edges"] == []
+
+
+def test_numbered_chapter_import_groups_sections_and_hides_bibliographies():
+    nodes = [
+        (KC_A, "调用参数", "chapter_fallback"),
+        (KC_B, "工具错误", "chapter_fallback"),
+        (KC_C, "paper2025", "chapter_fallback"),
+    ]
+    sections = [
+        ("工具调用 > 调用参数", [KC_A], "01 工具调用.md", "headings"),
+        ("工具调用 > 工具错误", [KC_B], "01 工具调用.md", "headings"),
+        ("参考文献 > paper2025", [KC_C], "02 参考文献.md", "headings"),
+    ]
+    topics, chapters = course_graph_chapters(nodes, sections, [(KC_C, KC_A)])
+    assert topics == [(KC_A, "调用参数"), (KC_B, "工具错误")]
+    assert chapters == {KC_A: "第1章 工具调用", KC_B: "第1章 工具调用"}

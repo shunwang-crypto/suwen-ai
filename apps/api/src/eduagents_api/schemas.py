@@ -234,7 +234,7 @@ class AccountProfileUpdateIn(BaseModel):
 
 
 class ChatRequestIn(BaseModel):
-    message: str = Field(min_length=1, max_length=8000)
+    message: str = Field(min_length=1, max_length=256_000)
     session_id: uuid.UUID | None = None
     # 显式回答模式。旧客户端未发送 mode 且携带 kb_id(s) 时，路由层仍按知识库模式处理。
     mode: Literal["fast", "think", "web", "research", "kb"] = "fast"

@@ -298,6 +298,7 @@ async def test_export_includes_memory_tables(client):
 
     insights = json.loads(zf.read("tables/learner_insights.json"))
     assert any(row["text"] == "把导数定义当成了普通代入求值" for row in insights)
+    assert all("embedding" not in row and "embedding_key" not in row for row in insights)
     prefs = json.loads(zf.read("tables/user_preferences.json"))
     assert len(prefs) == 1
     assert prefs[0]["explanation_style"] == "analogy"

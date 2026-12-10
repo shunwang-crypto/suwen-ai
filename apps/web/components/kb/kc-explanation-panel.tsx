@@ -1,21 +1,8 @@
 "use client";
 
-/**
- * 知识点讲解面板：把后端的结构化 block 渲染成一份可读文档。
- *
- * 为什么不是一坨 Markdown：分段 + 标题信号是有实证的教学设计，而结构化之后每一块
- * 都能强制带出处、能按块校验、能按掌握档换讲法。
- *
- * 三个界面纪律（与后端契约一一对应）：
- * - **出处可核对**：每块列出它引用的资料片段（文档名 + 章节 + 页码），不给出处的块
- *   在后端就被丢了，界面不会出现无出处内容；
- * - **stale 不清空**：教学契约或资料变了只提示"按旧版生成"并给重新生成入口，
- *   绝不把学生正在读的内容抹掉；
- * - **失败就说暂不可用**：生成失败不展示任何伪造内容（stub 网关下必然如此）。
- */
-
 import { useCallback, useState } from "react";
 
+import { ModelMarkdown } from "@/components/chat/model-markdown";
 import { ErrorBanner } from "@/components/common";
 import { apiJson } from "@/lib/api";
 import { MathText } from "@/lib/katex";
@@ -49,45 +36,43 @@ interface ExplanationResponse {
   source_count?: number;
 }
 
-const BLOCK_LABELS: Record<string, string> = {
-  concept: "概念",
-  worked_example: "例题演练",
-  misconception: "常见误解",
-  diagram: "结构图示",
-};
-
 const BAND_LABELS: Record<string, string> = {
-  unobserved: "尚无作答证据",
-  weak: "较弱",
-  reinforce: "待巩固",
+  weak: "基础讲解",
+  reinforce: "巩固讲解",
   near: "接近掌握",
   mastered: "已掌握",
 };
 
 const STALE_LABELS: Record<string, string> = {
-  teaching_contract_changed: "讲解按旧版教学契约生成",
-  material_changed: "资料已更新，这份讲解按旧资料生成",
+  teaching_contract_changed: "这是之前生成的讲解，可以生成新版。",
+  material_changed: "教材已更新，可以按最新教材重新生成。",
 };
 
 function sourceLabel(source: ExplanationSource): string {
-  const parts = [`出处：《${source.document}》`];
+  const parts = [`《${source.document}》`];
   if (source.heading_path) parts.push(source.heading_path);
   if (source.page_start) parts.push(`第 ${source.page_start} 页`);
   return parts.join(" · ");
 }
 
-function SourceList({ refs, sources }: { refs: string[]; sources: ExplanationSource[] }) {
-  const cited = sources.filter((source) => refs.includes(source.id));
-  if (cited.length === 0) return null;
+function SourceList({ sources }: { sources: ExplanationSource[] }) {
+  if (sources.length === 0) return null;
   return (
-    <ul className="mt-2 space-y-1 border-t border-line pt-2">
-      {cited.map((source) => (
-        // 拼成单一文本节点：屏幕阅读器与测试都按一句话读，不被 JSX 拆碎
-        <li key={source.id} className="text-caption text-ink-muted">
-          {sourceLabel(source)}
-        </li>
-      ))}
-    </ul>
+    <footer className="border-t border-line pt-4">
+      <h5 className="text-body-sm font-semibold text-ink">教材出处</h5>
+      <ul className="mt-2 space-y-2">
+        {sources.map((source) => (
+          <li key={source.id} className="text-body-sm text-ink-secondary">
+            <details>
+              <summary className="cursor-pointer break-words text-brand-700 hover:underline">{sourceLabel(source)}</summary>
+              <blockquote className="mt-2 whitespace-pre-wrap border-l-2 border-line pl-3 leading-6">
+                <MathText text={source.text} />
+              </blockquote>
+            </details>
+          </li>
+        ))}
+      </ul>
+    </footer>
   );
 }
 
@@ -153,25 +138,30 @@ export function KcExplanationPanel({ kbId, kcId }: { kbId: string; kcId: string 
   }
 
   const blocks = data?.blocks ?? [];
-  const sources = data?.sources ?? [];
+  const citedIds = new Set(blocks.flatMap((block) => block.source_refs));
+  const sources = data?.sources?.filter((source) => citedIds.has(source.id)) ?? [];
+  const bandLabel = BAND_LABELS[data?.band ?? ""];
+  const missingSource = !data?.available && data?.source_count === 0;
 
   return (
-    <section aria-label="知识点讲解" className="min-w-0">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+    <section aria-label="知识点讲解" className="mx-auto w-full min-w-0 max-w-[780px]">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h4 className="text-body-sm font-semibold text-ink">{data?.kc_name ?? "知识点"} · 讲解</h4>
-          <p className="mt-1 text-caption text-ink-muted">
-            按你的资料生成，每块都给出出处；讲法随当前学情（{BAND_LABELS[data?.band ?? "unobserved"] ?? "尚无作答证据"}）调整。
+          <h4 className="text-lg font-semibold text-ink">{data?.kc_name ?? "知识点"} · 讲解</h4>
+          <p className="mt-1 text-body-sm text-ink-muted">
+            AI 根据课程资料讲解{bandLabel ? ` · ${bandLabel}` : ""}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={generate}
-          disabled={generating}
-          className="rounded-control border border-line bg-white px-3 py-1.5 text-caption font-medium text-ink-secondary transition-colors hover:bg-surface-muted disabled:opacity-60"
-        >
-          {generating ? "生成中…" : data?.available ? "重新生成" : "生成讲解"}
-        </button>
+        {!missingSource && (
+          <button
+            type="button"
+            onClick={generate}
+            disabled={generating}
+            className="rounded-control border border-line bg-white px-3 py-1.5 text-body-sm font-medium text-ink-secondary transition-colors hover:bg-surface-muted disabled:opacity-60"
+          >
+            {generating ? "生成中…" : data?.available ? "重新生成" : "生成讲解"}
+          </button>
+        )}
       </div>
 
       {error && (
@@ -182,41 +172,32 @@ export function KcExplanationPanel({ kbId, kcId }: { kbId: string; kcId: string 
 
       {data?.stale && (
         <p className="mt-2 rounded-control border border-warning-200 bg-warning-50 px-3 py-2 text-caption text-warning-700">
-          {STALE_LABELS[data.stale_reason ?? ""] ?? "这份讲解已过期"}
-          ，内容仍可阅读；需要最新版本请点「重新生成」。
+          {STALE_LABELS[data.stale_reason ?? ""] ?? "可以按当前教材重新生成。"}
         </p>
       )}
 
       {!data?.available && !error && (
         <p className="mt-2 text-body-sm text-ink-muted">
           还没有这个知识点的讲解。
-          {data?.source_count === 0
-            ? "该知识点在资料里没有对应片段，先上传或关联相关资料才能生成有出处的讲解。"
-            : "点「生成讲解」按你的资料生成。"}
+          {missingSource ? "在资料里没有对应片段，关联教材后可以生成。" : "点「生成讲解」查看原理和实例。"}
         </p>
       )}
 
       {blocks.length > 0 && (
-        <div className="mt-3 space-y-3">
+        <article className="mt-4 space-y-6 rounded-xl border border-line bg-white p-4 sm:p-6">
           {blocks.map((block) => (
-            <article
-              key={`${block.type}-${block.title}`}
-              className="rounded-xl border border-line bg-white px-4 py-3"
-            >
-              <span className="inline-flex rounded-full bg-brand-50 px-2 py-0.5 text-caption font-medium text-brand-700">
-                {BLOCK_LABELS[block.type] ?? block.type}
-              </span>
-              <h5 className="mt-2 text-body-sm font-semibold text-ink">{block.title}</h5>
+            <section key={`${block.type}-${block.title}`}>
+              <h5 className="text-base font-semibold text-ink">{block.title}</h5>
               {block.content && (
-                <div className="mt-1 text-body-sm leading-6 text-ink-secondary">
-                  <MathText text={block.content} />
+                <div className="mt-2 text-body-sm leading-7 text-ink-secondary">
+                  <ModelMarkdown text={block.content} />
                 </div>
               )}
               {block.type === "diagram" && block.data && <DiagramBlock data={block.data} />}
-              <SourceList refs={block.source_refs} sources={sources} />
-            </article>
+            </section>
           ))}
-        </div>
+          <SourceList sources={sources} />
+        </article>
       )}
     </section>
   );

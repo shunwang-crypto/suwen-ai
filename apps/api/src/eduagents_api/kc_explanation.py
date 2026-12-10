@@ -29,10 +29,11 @@ import hashlib
 from typing import Any
 
 #: 教学契约版本。改动 block 语义、提示词教学要求或校验口径时 bump。
-EXPLANATION_GENERATOR_VERSION = "kc-explanation-v1"
+EXPLANATION_GENERATOR_VERSION = "kc-explanation-v2"
 
-#: v1 支持的 block 类型（顺序即建议展示顺序）。
+#: 保留旧讲解的块类型，新讲解用概念正文和完整案例。
 BLOCK_TYPES: tuple[str, ...] = ("concept", "worked_example", "misconception", "diagram")
+LESSON_BLOCK_TYPES = ("concept", "worked_example")
 
 #: 掌握档取值：evidence_state != observed 时一律 unobserved，其余取 mastery_band。
 BANDS: tuple[str, ...] = ("unobserved", "weak", "reinforce", "near", "mastered")
@@ -42,7 +43,7 @@ CONTENT_MAX = 4000
 MAX_BLOCKS = 8
 MAX_DIAGRAM_NODES = 24
 
-#: 讲解里禁止出现的练习/判分语义（模块边界，见 test_kc_explanation）。
+#: 讲解的结构不能带试题或评分字段。正文可展示普通代码和 JSON 示例。
 FORBIDDEN_KEYS: frozenset[str] = frozenset(
     {"options", "answer", "correct_answer", "score", "grading", "quiz", "question"}
 )
@@ -152,6 +153,9 @@ def validate_block(raw: Any, allowed_source_ids: set[str]) -> dict[str, Any]:
     """校验并规范化单个 block；不合契约抛 ``BlockIssue``（由调用方丢弃并记录）。"""
     if not isinstance(raw, dict):
         raise BlockIssue("block 不是对象")
+    unsupported = FORBIDDEN_KEYS.intersection(raw)
+    if unsupported:
+        raise BlockIssue(f"block 含练习/判分字段: {', '.join(sorted(unsupported))}")
     block_type = _clean_text(raw.get("type"), 32)
     if block_type not in BLOCK_TYPES:
         raise BlockIssue(f"未知 block 类型: {block_type or '(空)'}")
@@ -181,21 +185,7 @@ def validate_block(raw: Any, allowed_source_ids: set[str]) -> dict[str, Any]:
     elif not block["content"]:
         raise BlockIssue("文字类 block 内容为空")
 
-    flat = " ".join(
-        [block["title"], block["content"], _flatten(block.get("data"))]
-    ).lower()
-    for word in FORBIDDEN_KEYS:
-        if f'"{word}"' in flat:
-            raise BlockIssue(f"block 含练习/判分语义: {word}")
     return block
-
-
-def _flatten(value: Any) -> str:
-    if isinstance(value, dict):
-        return " ".join(_flatten(item) for item in value.values())
-    if isinstance(value, list):
-        return " ".join(_flatten(item) for item in value)
-    return str(value) if value is not None else ""
 
 
 def validate_blocks(

@@ -47,13 +47,15 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | /api/chat | {message, session_id?, mode, kb_ids?, attachment_ids?} → SSE 流（见下）；无 session_id 自动建会话。旧 `kb_id` 仅兼容一版且在 OpenAPI 标为 deprecated |
+| POST | /api/chat | {message, session_id?, mode, kb_ids?, attachment_ids?} → SSE 流（见下）。`message` 最多 256,000 个 Unicode 字符。无 session_id 自动建会话。旧 `kb_id` 仅兼容一版且在 OpenAPI 标为 deprecated |
 | GET | /api/chat/sessions | 会话列表（按更新时间倒序，≤100） |
 | GET | /api/chat/sessions/{id}/messages | 历史消息（他人会话 → 404，不泄漏存在性） |
 | GET | /api/chat/sessions/{id}/run | 查询该会话的生成状态 → {status: running\|idle, run_id?} |
 | POST | /api/chat/runs/{run_id}/stop | 显式停止后台生成 → 202；不存在或非本人任务 → 404 |
 | PATCH | /api/chat/sessions/{id} | {title} 重命名 |
 | DELETE | /api/chat/sessions/{id} | → 204，级联删消息 |
+
+课程问答 Agent 的首次生成与返工单次最多可用 16,384 个输出 Token，包含工具 JSON。
 
 ### 系统（公开）
 | 方法 | 路径 | 说明 |
@@ -138,7 +140,8 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 调用最多 3 个查询，资料足够时提前提交。`trace_event` 实时报告 `research/web_search` 进度；来源编号与最终引用一致。
 最终回答经资料支持核验，提交缺少支持时最多要求修正两次；核验不可用或仍无支持时明确提示。
 `kb_ids` 是独立资料范围，可与 `fast/think` 组合。绑定教材的普通问答仅开放教材检索，`web/research` 使用网页范围。
-教材问答的 `done` 返回 `selected_citations`、`refused` 和可空的 `refusal_reason`。
+聊天的 `done` 包含本轮已落库的助手 `message_id`，供即时评分使用。教材问答还返回
+`selected_citations`、`refused` 和可空的 `refusal_reason`。
 `verification_unavailable` 表示核验服务失败，`insufficient_evidence` 表示检索资料不足。
 旧客户端的 `kb` 模式及“未发送 mode 但携带知识库 ID”仍兼容。助手消息的 `meta.chat_mode`
 记录本轮用户选择，和网关执行态 `meta.mode`（live/replay/stub）分开保存。
@@ -220,9 +223,10 @@ Chunk/向量。重试先清理本文档旧向量与 Chunk，并在落库和向�
   纠正内容或类型后 `user_corrected=true`、条目版本递增。偏好建议不能当作学习事实编辑。
   暂停引用保留原文；标记过时保留条目并停用；DELETE 物理删除条目。
   控制操作同时阻止旧来源重新提取、清除原生记忆工具归档，原聊天记录仍保留。
-- 教育 Agent 的 `search_learning_memories(query?, kc_names?, limit?)` 是宿主工具，不是
-  任意身份查询的 HTTP 接口。`limit` 为 1–4，返回来源和时间；关闭个性化、无证据或无匹配
-  返回空记录。对话观察不能推进 BKT 或影响判分。
+- 普通聊天和课程 Agent 均可调用宿主工具 `search_learning_memories(query?, kc_names?, limit?)`。
+  省略查询时使用当前问题。`limit` 为 1–4，返回来源和时间。用户纠正与有原话出处的更新观察
+  冲突时，返回 `needs_confirmation` 和 `newer_observation`，由助手向学生确认现状。
+  关闭个性化、无证据或无匹配返回空记录。对话观察不能推进 BKT 或影响判分。
 - `GET /api/profile/memory/preview` → `{summary, weak_points, mastered}`：与问答注入同源
   同缓存的结构化学情摘要预览；任务相关的记忆由 Agent 另行检索，不包含在此固定摘要中。
 - `GET /api/next-actions` → `{items:[{type,title,reason_code,reason_params,reason,href}]}`：
@@ -237,13 +241,10 @@ Chunk/向量。重试先清理本文档旧向量与 Chunk，并在落库和向�
   审计事实，历史行无法反解为码。
 - `POST /api/plans/{id}/re-anchor` 返回 `{anchored: number}`；该值表示本次成功建立的
   临时计划概念正式 KC 显示锚点数量，不会把临时概念纳入 BKT、掌握度、证据或推荐链路。
-- `POST /api/profile/answer-ratings` `{message_id?, rating: good|bad, reason?
-  (too_long|too_short|confusing|off_topic), weak_points?[], profile_used}`：回答级评价遥测
-  （独立于 0004 工单 feedback）；`(user_id, message_id)` 唯一，改主意为 UPDATE；提交后内联
-  跑确定性统计：同一讲解风格近 30 天 ≥3 次评价且"没听懂"占比 ≥50% 时，写一条
-  `learner_insights(kind=preference_signal, source=ai_inferred)` 建议（7 天同文去重、
-  每用户 ≤3 条），仅展示待用户在设置页确认——**推断永不直接改偏好，评分链路
-  （review_grade/quiz_grade）永不注入画像**。
+- `POST /api/profile/answer-ratings` 接受 `{message_id?, rating: good|bad, reason?, weak_points?[], profile_used}`。
+  提供消息 ID 时校验该回答归属，并按 `(user_id, message_id)` 原子更新评价。风格和详细程度
+  取自回答生成时保存的画像，缺快照的评分保留为未归因。近 30 天同一风格累计至少 3 次已归因评价，
+  其中至少 2 次「没听懂」且占比至少 50% 时生成偏好建议。建议等待用户在设置页采纳。
 
 ### AI 工作流（用户级鉴权 + 限流；SSE 流均含 node_update/trace_event/interrupt/done/error）
 
@@ -523,9 +524,15 @@ Key 哈希、密文或 nonce。
 DSH 接入保持出题/计划的 `interrupt` 与 `/api/threads/{thread_id}/resume` 契约。
 完成后的重复确认返回相同持久化结果，不再重复调用模型、生成题目或重建计划。
 
+计划通过确认后，任务状态与计划入库状态分别记录。读取任务状态时，
+`plan_delivery.status=pending` 表示检查点已有确认稿，计划行仍待保存。
+`plan_delivery.status=saved` 同时返回 `plan_id` 和 `kb_id`，页面可直接打开已保存的计划。
+暂时入库失败时 SSE 返回 `PLAN_SAVE_FAILED`，使用同一线程的 `resume` 保存原确认稿。
+课程范围失效时返回 `PLAN_SAVE_REJECTED`，页面提示重新选择范围。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | /api/threads/{thread_id}/agents | 本人根任务的状态、委派 Agent、实际事件、团队预算、审查、失败类型及待确认载荷；不存在、他人或内部子角色返回 404 |
+| GET | /api/threads/{thread_id}/agents | 本人根任务的状态、委派 Agent、实际事件、团队预算、审查、失败类型、待确认载荷和已确认计划的保存状态；不存在、他人或内部子角色返回 404 |
 | POST | /api/threads/{thread_id}/cancel | 停止本人运行中的根任务并取消子任务，保留已完成交付物；已完成任务保持 completed |
 | POST | /api/threads/{thread_id}/retry | 仅 failed/cancelled 可重试，否则 409 TASK_NOT_FAILED；复用已准入输入、身份、范围、版本和已完成成果，忽略替换输入的请求体，返回 SSE |
 | GET | /api/plans/{id}/agents | 检查计划所有权后返回原规划任务活动及后续关联的 quiz/tutor；历史会话已清理时可返回 404 |

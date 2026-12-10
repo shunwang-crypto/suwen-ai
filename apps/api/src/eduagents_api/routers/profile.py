@@ -361,6 +361,8 @@ async def patch_insight(
             row.expires_at = None
         row.updated_at = datetime.now(UTC)
         row.revision += 1
+        row.embedding_key = None
+        row.embedding = None
         await session.flush()
         return insight_payload(row)
 

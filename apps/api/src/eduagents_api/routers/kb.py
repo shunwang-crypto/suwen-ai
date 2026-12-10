@@ -15,8 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited, get_app_settings, status_poll_rate_limited
-from ..kb_kc_graph import build_kb_kc_graph
-from ..kc_hierarchy import resolve_kc_meta
+from ..kb_kc_graph import build_kb_kc_graph, course_graph_chapters
 from ..models import (
     Chunk,
     Document,
@@ -815,22 +814,18 @@ async def preview_chunks(
 
 @router.get("/{kb_id}/kc-graph")
 async def get_kb_kc_graph(
-    kb_id: uuid.UUID, request: Request, ctx: AuthContext = Depends(api_rate_limited)
+    kb_id: uuid.UUID, ctx: AuthContext = Depends(api_rate_limited)
 ):
-    """该库全部 KC + 全部先修边 + 章节聚合 + 本人的定性掌握档。
-
-    章节由 kc_hierarchy 确定性推导（带 5 分钟缓存）；掌握档只在证据充分
-    （evidence_state=observed）时给出，未观测/估计中不叙述成薄弱或已掌握。
-
-    节点序 = ``(created_at, id)``：enrich 批量写入时同批 KC 的 created_at 相同，
-    因此同批内实际由 id 兜底 —— 它是**确定性可重复**的，但不等于插入顺序；
-    展示语义由章节分组承担，不依赖这一层顺序。
-    """
+    """课程教学主题、章节、先修关系和定性学习状态。"""
     kb = await _resolve_kb(ctx, kb_id)
     async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
         kc_rows = (
             await session.execute(
-                select(KnowledgeComponent.id, KnowledgeComponent.canonical_name)
+                select(
+                    KnowledgeComponent.id,
+                    KnowledgeComponent.canonical_name,
+                    KnowledgeComponent.source_kind,
+                )
                 .where(
                     KnowledgeComponent.kb_id == kb_id,
                     KnowledgeComponent.superseded_by_id.is_(None),
@@ -838,7 +833,15 @@ async def get_kb_kc_graph(
                 .order_by(KnowledgeComponent.created_at.asc(), KnowledgeComponent.id.asc())
             )
         ).all()
-        kc_ids = [str(kc_id) for kc_id, _name in kc_rows]
+        kc_ids = [kc_id for kc_id, _name, _source in kc_rows]
+        chunk_rows = (await session.execute(
+            select(
+                Chunk.heading_path, Chunk.kc_ids, Document.filename,
+                Document.recognition_meta_json["enrichment_policy"].astext,
+            ).join(Document, Chunk.doc_id == Document.id).where(
+                Document.kb_id == kb_id, func.jsonb_array_length(Chunk.kc_ids) > 0,
+            )
+        )).all() if kc_ids else []
         edge_rows: list[tuple[object, object]] = []
         mastery_rows: list[tuple[object, float, int]] = []
         if kc_ids:
@@ -847,8 +850,8 @@ async def get_kb_kc_graph(
                     await session.execute(
                         select(KcEdge.from_kc, KcEdge.to_kc).where(
                             KcEdge.type == "prerequisite",
-                            KcEdge.from_kc.in_([uuid.UUID(x) for x in kc_ids]),
-                            KcEdge.to_kc.in_([uuid.UUID(x) for x in kc_ids]),
+                        KcEdge.from_kc.in_(kc_ids),
+                        KcEdge.to_kc.in_(kc_ids),
                         )
                     )
                 ).all()
@@ -869,20 +872,14 @@ async def get_kb_kc_graph(
                         )
                         .where(
                             MasteryRecord.user_id == ctx.user_id,
-                            MasteryRecord.kc_id.in_([uuid.UUID(x) for x in kc_ids]),
+                            MasteryRecord.kc_id.in_(kc_ids),
                         )
                         .group_by(MasteryRecord.kc_id, MasteryRecord.p_mastery)
                     )
                 ).all()
             )
-    meta = await resolve_kc_meta(
-        ctx.tenant_id,
-        kc_ids,
-        redis=request.app.state.redis,
-        org_ids=ctx.org_ids,
-    )
-    chapter_by_kc = {kc_id: (info or {}).get("chapter") or "" for kc_id, info in meta.items()}
-    graph = build_kb_kc_graph(list(kc_rows), edge_rows, chapter_by_kc, mastery_rows)
+    topics, chapter_by_kc = course_graph_chapters(kc_rows, chunk_rows, edge_rows)
+    graph = build_kb_kc_graph(topics, edge_rows, chapter_by_kc, mastery_rows)
     return {"kb_id": str(kb_id), "kb_name": kb.name, **graph}
 
 

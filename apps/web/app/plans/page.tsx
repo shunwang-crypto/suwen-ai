@@ -15,6 +15,7 @@ import {
 } from "react";
 
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 
 import {
   Card,
@@ -30,17 +31,21 @@ import { PlanDetailPanel } from "@/components/plans/plan-detail-panel";
 import { AgentActivity, PlanReviewCard } from "@/components/plans/agent-activity";
 import { ApiError, apiJson } from "@/lib/api";
 import { isRetryablePollError, pollDelay } from "@/lib/polling";
+import { returnLabel, safeInternalPath } from "@/lib/safe-internal-path";
 import { useAuth } from "@/lib/auth-context";
 import {
   PLAN_GOAL_EXAMPLES,
   isPlanGoalReady,
   parsePlanIntent,
-  planGoalReadiness,
 } from "@/lib/plan-goal";
 import { streamSse } from "@/lib/sse";
 import type {ErrorEventData, GraphDoneData, GraphInterruptData, GraphTraceData, KbOut, NodeUpdateData, PlanListItem, PlanMode, PlanStructure} from "@/lib/types";
 import { useApiResource } from "@/lib/use-api-resource";
 import * as Parts from "@/components/plans/plan-parts";
+
+type PlanDelivery =
+  | { status: "pending" }
+  | { status: "saved"; plan_id: string; kb_id: string | null };
 
 function PlansView() {
   const router = useRouter();
@@ -48,9 +53,11 @@ function PlansView() {
   const { user } = useAuth();
   const userId = user?.id ?? "anonymous";
   const requestedPlanId = searchParams.get("id");
+  const requestedTaskId = searchParams.get("task_id");
   const requestedMode = searchParams.get("mode");
   const requestedCreate = searchParams.get("create");
   const requestedKbId = searchParams.get("kb");
+  const from = safeInternalPath(searchParams.get("from"), "");
   const [plans, setPlans] = useState<PlanListItem[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [selected, setSelected] = useState<PlanListItem | null>(null);
@@ -100,7 +107,10 @@ function PlansView() {
       ? (list.find((plan) => plan.id === requestedPlanId) ?? null)
       : null;
     if (requested?.kb_id && requested.plan_mode === "course_bound") {
-      router.replace(`/courses/${requested.kb_id}?tab=plan&plan_id=${requested.id}`);
+      const params = new URLSearchParams({ tab: "plan", plan_id: requested.id });
+      if (requestedTaskId) params.set("task_id", requestedTaskId);
+      if (from) params.set("from", from);
+      router.replace(`/courses/${requested.kb_id}?${params}`);
       return;
     }
     setSelected((current) => {
@@ -111,7 +121,7 @@ function PlansView() {
       if (preferred) preferredPlanIdRef.current = null;
       return requested ?? preferred ?? list.find((plan) => plan.id === current?.id) ?? list[0] ?? null;
     });
-  }, [plansListRes.data, requestedPlanId, router]);
+  }, [from, plansListRes.data, requestedPlanId, requestedTaskId, router]);
 
   useEffect(() => {
     setListError(plansListRes.error);
@@ -134,9 +144,12 @@ function PlansView() {
   // 恢复本地待确认/生成中的计划草稿（含中断确认态）
   /* eslint-disable react-hooks/set-state-in-effect -- localStorage 草稿 → 表单/阶段的单向恢复, 无纯派生替代 */
   useEffect(() => {
-    if (requestedCreate === "1" && (requestedMode || requestedKbId)) return;
     const pending = Parts.readPendingPlan(userId);
     if (!pending) return;
+    if (requestedCreate === "1" && (
+      (requestedMode && requestedMode !== (pending.form.planMode ?? "goal_only")) ||
+      (requestedKbId && requestedKbId !== pending.form.kbId)
+    )) return;
     setActiveThread(pending.thread_id ?? pending.interrupt?.thread_id ?? null);
     setGoal(pending.form.goal);
     setCurrentLevel(pending.form.currentLevel ?? "");
@@ -188,6 +201,23 @@ function PlansView() {
     }
     setSelected(plan);
   };
+
+  const openSavedPlan = useCallback((planId: string, courseId: string | null) => {
+    Parts.clearPendingPlan(userId);
+    setActiveThread(null);
+    setPhase("idle");
+    setTaskStatus("completed");
+    setInterruptData(null);
+    setFlowError(null);
+    setNotice(null);
+    setShowCreate(false);
+    if (courseId) {
+      router.push(`/courses/${encodeURIComponent(courseId)}?tab=plan&plan_id=${encodeURIComponent(planId)}`);
+    } else {
+      preferredPlanIdRef.current = planId;
+      reloadPlans();
+    }
+  }, [reloadPlans, router, userId]);
 
   const consume = useCallback(
     async (path: string, body: unknown, submission?: Parts.PendingPlanDraft) => {
@@ -247,15 +277,15 @@ function PlansView() {
             case "done": {
               const d = msg.data as GraphDoneData;
               const planId = d.result?.plan_id;
-              Parts.clearPendingPlan(userId);
-              setPhase("idle");
-              setTaskStatus("completed");
-              setInterruptData(null);
               if (planId) {
-                setNotice(null);
-                preferredPlanIdRef.current = planId;
-                reloadPlans();
+                const courseId = d.result?.kb_id;
+                openSavedPlan(planId, typeof courseId === "string" ? courseId : submission?.form.kbId || null);
               } else {
+                Parts.clearPendingPlan(userId);
+                setActiveThread(null);
+                setPhase("idle");
+                setTaskStatus("completed");
+                setInterruptData(null);
                 setNotice("已取消，计划未保存。");
               }
               break;
@@ -263,6 +293,19 @@ function PlansView() {
             case "error": {
               const d = msg.data as ErrorEventData;
               setFlowError(d.message || d.code);
+              if (d.code === "PLAN_SAVE_FAILED") {
+                setTaskStatus("publish_pending");
+                setPhase("idle");
+                break;
+              }
+              if (d.code === "PLAN_SAVE_REJECTED") {
+                Parts.clearPendingPlan(userId);
+                setActiveThread(null);
+                setTaskStatus(null);
+                setInterruptData(null);
+                setPhase("idle");
+                break;
+              }
               if (d.code === "PLAN_EDIT_INVALID" && submission?.interrupt && submission.editedPlan) {
                 Parts.writePendingPlan(userId, { ...submission, status: "await_confirm" });
                 setInterruptData(submission.interrupt);
@@ -307,7 +350,7 @@ function PlansView() {
       goal,
       hours,
       kbId,
-      reloadPlans,
+      openSavedPlan,
       successCriteria,
       targetOutcome,
       totalDays,
@@ -329,14 +372,24 @@ function PlansView() {
         return;
       }
       try {
-        const value = await apiJson<{ status: string; events: GraphTraceData[]; pending?: Omit<GraphInterruptData, "thread_id" | "resume_url"> | null }>(`/api/threads/${encodeURIComponent(activeThread)}/agents`, { signal: controller.signal });
+        const value = await apiJson<{
+          status: string;
+          events: GraphTraceData[];
+          pending?: Omit<GraphInterruptData, "thread_id" | "resume_url"> | null;
+          plan_delivery?: PlanDelivery;
+        }>(`/api/threads/${encodeURIComponent(activeThread)}/agents`, { signal: controller.signal });
         if (disposed) return;
         failures = 0;
-        setTaskStatus(value.status);
+        setTaskStatus(value.plan_delivery?.status === "pending" ? "publish_pending" : value.status);
         if (!abortRef.current) {
           setTimeline(value.events.map((data) => ({ kind: "trace", data })));
           const pending = Parts.readPendingPlan(userId);
-          if (value.status === "awaiting_confirmation" && value.pending?.plan) {
+          if (value.plan_delivery?.status === "saved" && pending?.thread_id === activeThread) {
+            openSavedPlan(value.plan_delivery.plan_id, value.plan_delivery.kb_id);
+          } else if (value.plan_delivery?.status === "pending") {
+            setInterruptData(null);
+            setPhase("idle");
+          } else if (value.status === "awaiting_confirmation" && value.pending?.plan) {
             const interrupt = { ...value.pending, thread_id: activeThread, resume_url: `/api/threads/${activeThread}/resume` } as GraphInterruptData;
             const draftKey = Parts.draftTaskKey(interrupt.plan);
             const editedPlan = pending?.thread_id === activeThread && draftKey && draftKey === Parts.draftTaskKey(pending.interrupt?.plan)
@@ -349,7 +402,7 @@ function PlansView() {
             setPhase("idle");
           } else if (value.status === "running") {
             setPhase("streaming");
-          } else if (value.status === "completed" && pending) {
+          } else if (value.status === "completed" && pending?.thread_id === activeThread) {
             Parts.clearPendingPlan(userId);
             setPhase("idle");
             reloadPlans();
@@ -371,7 +424,7 @@ function PlansView() {
     };
     void poll();
     return () => { disposed = true; controller.abort(); clearTimeout(timer); };
-  }, [activeThread, reloadPlans, userId, phase]);
+  }, [activeThread, openSavedPlan, reloadPlans, userId, phase]);
 
   const stopTask = async () => {
     if (!activeThread) return;
@@ -394,26 +447,36 @@ function PlansView() {
     void consume(`/api/threads/${encodeURIComponent(activeThread)}/retry`, {});
   };
 
+  const busy = phase === "streaming" || phase === "resuming";
+  const goalReady = isPlanGoalReady({ goal, currentLevel, targetOutcome, successCriteria });
+  const planIntent = parsePlanIntent(goal);
+  const selectedDeadline = deadline || (totalDays == null ? planIntent.deadline : null);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const dateDays = selectedDeadline
+    ? Math.ceil((new Date(`${selectedDeadline}T00:00:00`).getTime() - today.getTime()) / 86_400_000)
+    : null;
+  const selectedTotalDays = dateDays === 0 ? 1 : dateDays ?? totalDays ?? planIntent.totalDays;
+  const selectedHours = hours ?? planIntent.dailyHours;
+  const selectedMinutes = selectedHours == null ? null : Math.round(selectedHours * 60);
+  const scheduleReady = selectedTotalDays != null && Number.isInteger(selectedTotalDays) && selectedTotalDays >= 1 && selectedTotalDays <= 90 &&
+    selectedMinutes != null && selectedMinutes >= 1 && selectedMinutes <= 720;
+  const scopeReady = planMode === "goal_only" || Boolean(kbId);
+  const draftVisible = phase === "await_confirm" && Boolean(interruptData?.plan);
+  const savePending = taskStatus === "publish_pending";
+  const creating = showCreate || plans?.length === 0 || busy || draftVisible || savePending;
+
+  const retrySave = () => {
+    if (activeThread) {
+      setFlowError(null);
+      setPhase("resuming");
+      void consume(`/api/threads/${encodeURIComponent(activeThread)}/resume`, { value: { approved: true } });
+    }
+  };
+
   const startPlan = (e: FormEvent) => {
     e.preventDefault();
-    const goalForm = { goal, currentLevel, targetOutcome, successCriteria };
-    if (!isPlanGoalReady(goalForm) || phase !== "idle") return;
-    const intent = parsePlanIntent(goal);
-    const today = new Date();
-    const selectedDeadline = deadline || intent.deadline;
-    const deadlineDays = selectedDeadline
-      ? Math.max(1, Math.min(90, Math.ceil((new Date(`${selectedDeadline}T00:00:00`).getTime() - new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()) / 86_400_000)))
-      : null;
-    const selectedHours = intent.dailyHours ?? hours;
-    const selectedTotalDays = deadlineDays ?? intent.totalDays ?? totalDays;
-    if (selectedHours == null || selectedTotalDays == null) {
-      setFlowError("请先确认截止日期/周期，以及每天可投入时间；系统不会替你猜默认值。");
-      return;
-    }
-    if (planMode === "course_bound" && !kbId) {
-      setFlowError("请先选择这次计划使用的知识库范围。");
-      return;
-    }
+    if (!goalReady || phase !== "idle" || !scheduleReady || !scopeReady) return;
     const effectiveKbId = planMode === "course_bound" ? kbId : "";
     setHours(selectedHours);
     setTotalDays(selectedTotalDays);
@@ -482,32 +545,21 @@ function PlansView() {
     }, submission);
   };
 
-  const busy = phase === "streaming" || phase === "resuming";
-  const goalForm = { goal, currentLevel, targetOutcome, successCriteria };
-  const goalReady = isPlanGoalReady(goalForm);
-  const goalReadiness = planGoalReadiness(goalForm);
-  const planIntent = parsePlanIntent(goal);
-  const confirmedDeadline = deadline || planIntent.deadline;
-  const confirmedTotalDays = totalDays ?? planIntent.totalDays;
-  const scheduleReady =
-    (planIntent.dailyHours ?? hours) != null &&
-    Boolean(confirmedDeadline || confirmedTotalDays);
-  const scopeReady = planMode === "goal_only" || Boolean(kbId);
-
   return (
     <div className="mx-auto w-full max-w-[1180px] space-y-4 px-5 py-5 sm:px-7 lg:px-8 lg:py-6">
+      {from && <Link href={from} className="inline-flex text-body-sm font-medium text-brand-700 hover:underline">← {returnLabel(from)}</Link>}
       <PageHeader
         title="学习计划"
-        subtitle="AI 规划分阶段每日任务；计划是活的——勾选完成、按学情插入补强任务"
-        action={
+        subtitle="设定学习目标，预览每天的任务后确认。"
+        action={!busy && !draftVisible && !savePending && plans?.length !== 0 && (
           <button
             type="button"
             onClick={() => setShowCreate((value) => !value)}
             className="rounded-control bg-brand-600 px-4 py-2 text-body-sm font-medium text-white transition-colors hover:bg-brand-800"
           >
-            新建计划
+            {showCreate ? "查看我的计划" : "新建计划"}
           </button>
-        }
+        )}
       />
 
       {flowError && (
@@ -530,14 +582,28 @@ function PlansView() {
       <div className="space-y-4">
         {/* 左：发起 + 列表 */}
         <aside className="w-full shrink-0 space-y-4">
-          {(showCreate || plans?.length === 0) && <Card title="制定学习计划">
+          {creating && !busy && !draftVisible && !savePending && <Card title="制定学习计划">
             <form onSubmit={startPlan} className="space-y-3">
-              <div className="rounded-xl border border-brand-100 bg-brand-50/40 p-3">
-                <p className="text-caption font-medium text-ink">你想在什么时候，达到什么结果？</p>
-                <p id="plan-goal-help" className="mt-1 text-body-sm leading-5 text-ink-muted">
-                  用一句话告诉我学习范围、希望达到的结果和时间；已有资料与画像会用于推导起点和节奏。
-                </p>
-                <div className="mt-2 flex flex-wrap gap-1.5" aria-label="目标示例">
+              <label className="block">
+                <span className="mb-1 block text-caption font-medium text-ink-muted">
+                  一句话目标 <span className="text-rose-500">*</span>
+                </span>
+                <textarea
+                  value={goal}
+                  onChange={(e) => setGoal(e.target.value)}
+                  rows={2}
+                  maxLength={2000}
+                  required
+                  aria-describedby="plan-goal-help"
+                  placeholder="例如，学会工具调用，能自己写一个查询进度的工具"
+                  className="w-full resize-none rounded-xl border border-line-strong px-3.5 py-2 text-sm outline-none placeholder:text-ink-muted focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                />
+              </label>
+              <p id="plan-goal-help" className="text-body-sm text-ink-muted">
+                写下想学什么和想做到什么。目标里的学习天数和每天用时会自动填入，可以手动改。
+              </p>
+              {!requestedKbId && (
+                <div className="flex flex-wrap gap-1.5" aria-label="目标示例">
                   {PLAN_GOAL_EXAMPLES.map((example) => (
                     <button
                       key={example.label}
@@ -554,9 +620,41 @@ function PlansView() {
                     </button>
                   ))}
                 </div>
-              </div>
+              )}
+              <fieldset className="rounded-xl border border-line bg-surface-muted/60 p-3">
+                <legend className="px-1 text-body-sm font-semibold text-ink">学习安排</legend>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block text-body-sm text-ink-secondary">
+                    学习天数
+                    <input type="number" min={1} max={90} step={1} value={selectedTotalDays ?? ""}
+                      onChange={(event) => {
+                        setDeadline("");
+                        setTotalDays(event.target.value ? event.target.valueAsNumber : null);
+                      }}
+                      placeholder="例如 3" className="mt-1 w-full rounded-lg border border-line-strong bg-white px-2.5 py-2 text-body-sm text-ink" />
+                  </label>
+                  <label className="block text-body-sm text-ink-secondary">
+                    每天学习（分钟）
+                    <input type="number" min={1} max={720} step={1} value={selectedMinutes ?? ""}
+                      onChange={(event) => setHours(event.target.value ? event.target.valueAsNumber / 60 : null)}
+                      placeholder="例如 30" className="mt-1 w-full rounded-lg border border-line-strong bg-white px-2.5 py-2 text-body-sm text-ink" />
+                  </label>
+                </div>
+                <details className="mt-3 text-body-sm text-ink-secondary">
+                  <summary className="cursor-pointer">{selectedDeadline ? `截止日期 ${selectedDeadline}` : "按截止日期安排"}</summary>
+                  <label className="mt-2 block max-w-64">
+                    截止日期
+                    <input type="date" value={selectedDeadline ?? ""}
+                      onChange={(event) => {
+                        setTotalDays(null);
+                        setDeadline(event.target.value);
+                      }}
+                      className="mt-1 w-full rounded-lg border border-line-strong bg-white px-2.5 py-2 text-body-sm text-ink" />
+                  </label>
+                </details>
+              </fieldset>
               <fieldset className="rounded-xl border border-line bg-white p-3">
-                <legend className="px-1 text-body-sm font-semibold text-ink">计划来源</legend>
+                <legend className="px-1 text-body-sm font-semibold text-ink">学习范围</legend>
                 <div className="mt-2 grid gap-2 sm:grid-cols-2">
                   <button
                     type="button"
@@ -565,7 +663,7 @@ function PlansView() {
                     className={`rounded-lg border px-3 py-2 text-left transition-colors ${planMode === "course_bound" ? "border-brand-400 bg-brand-50 text-brand-700" : "border-line-strong text-ink-secondary hover:border-brand-300"}`}
                   >
                     <span className="block text-body-sm font-semibold">基于课程资料</span>
-                    <span className="mt-0.5 block text-caption text-ink-muted">任务、练习和掌握度都限定在选定课程内</span>
+                    <span className="mt-0.5 block text-caption text-ink-muted">使用这门课的教材安排任务</span>
                   </button>
                   <button
                     type="button"
@@ -574,57 +672,13 @@ function PlansView() {
                     className={`rounded-lg border px-3 py-2 text-left transition-colors ${planMode === "goal_only" ? "border-brand-400 bg-brand-50 text-brand-700" : "border-line-strong text-ink-secondary hover:border-brand-300"}`}
                   >
                     <span className="block text-body-sm font-semibold">暂不绑定资料</span>
-                    <span className="mt-0.5 block text-caption text-ink-muted">先做目标拆解和基线练习，不更新正式掌握度</span>
+                    <span className="mt-0.5 block text-caption text-ink-muted">先从学习目标安排练习</span>
                   </button>
                 </div>
               </fieldset>
-              <label className="block">
-                <span className="mb-1 block text-caption font-medium text-ink-muted">
-                  一句话目标 <span className="text-rose-500">*</span>
-                </span>
-                <textarea
-                  value={goal}
-                  onChange={(e) => setGoal(e.target.value)}
-                  rows={2}
-                  maxLength={2000}
-                  required
-                  aria-describedby="plan-goal-help"
-                  placeholder="如：极限与导数基础"
-                  className="w-full resize-none rounded-xl border border-line-strong px-3.5 py-2 text-sm outline-none placeholder:text-ink-muted focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-                />
-              </label>
-              <div className="rounded-xl border border-line bg-surface-muted/60 p-3" aria-live="polite">
-                <p className="text-body-sm font-medium text-ink">请确认计划节奏</p>
-                <p className="mt-1 text-body-sm leading-5 text-ink-muted">
-                  {confirmedDeadline || confirmedTotalDays
-                    ? `${planIntent.deadline || planIntent.totalDays ? "已从目标识别出" : "已确认"}${confirmedDeadline ? `截止 ${confirmedDeadline}` : `周期 ${confirmedTotalDays} 天`}`
-                    : "这句话没有明确截止日期或周期，请补充一次。"}
-                  {planIntent.dailyHours != null
-                    ? `；每天 ${planIntent.dailyHours} 小时`
-                    : hours != null
-                      ? `；已确认每天 ${hours} 小时`
-                      : "；每天投入时间仍需确认。"}
-                </p>
-                <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                  {!planIntent.deadline && !planIntent.totalDays && totalDays == null && (
-                    <label className="block text-body-sm text-ink-secondary">
-                      截止日期
-                      <input type="date" value={deadline} onChange={(event) => setDeadline(event.target.value)} className="mt-1 w-full rounded-lg border border-line-strong bg-white px-2.5 py-2 text-[13px] text-ink" />
-                    </label>
-                  )}
-                  {planIntent.dailyHours == null && (
-                    <label className="block text-body-sm text-ink-secondary">
-                      每天可投入（小时）
-                      <input type="number" min={0.5} max={12} step={0.5} value={hours ?? ""} onChange={(event) => setHours(event.target.value ? Math.max(0.5, Math.min(12, Number(event.target.value))) : null)} className="mt-1 w-full rounded-lg border border-line-strong bg-white px-2.5 py-2 text-[13px] text-ink" />
-                    </label>
-                  )}
-                </div>
-                {confirmedDeadline && <p className="mt-2 text-body-sm text-success-700">已确认截止日期：{confirmedDeadline}</p>}
-              </div>
               {planMode === "course_bound" && (
                 <div className="rounded-xl border border-brand-100 bg-brand-50/40 p-3" aria-label="选择学习范围">
-                  <p className="text-body-sm font-medium text-ink">这次计划学习哪一份资料？</p>
-                  <p className="mt-1 text-caption text-ink-muted">请选择一次范围，其他背景和成果仍可稍后补充。</p>
+                  <p className="text-body-sm font-medium text-ink">选择课程</p>
                   <div className="mt-2 flex flex-wrap gap-2">
                     {kbs.map((kb) => (
                       <button type="button" key={kb.id} aria-pressed={kbId === kb.id} onClick={() => setKbId(kb.id)} className={`rounded-full border px-3 py-1.5 text-body-sm font-medium ${kbId === kb.id ? "border-brand-500 bg-brand-600 text-white" : "border-brand-200 bg-white text-brand-700 hover:border-brand-400"}`}>
@@ -635,7 +689,7 @@ function PlansView() {
                 </div>
               )}
               <details className="rounded-xl border border-line bg-white">
-                <summary className="cursor-pointer px-3 py-2.5 text-body-sm font-medium text-ink-secondary">补充背景、范围和计划时长（可选）</summary>
+                <summary className="cursor-pointer px-3 py-2.5 text-body-sm font-medium text-ink-secondary">补充基础与验收要求（可选）</summary>
                 <div className="space-y-3 border-t border-line p-3">
               <label className="block">
                 <span className="mb-1 block text-caption font-medium text-ink-muted">
@@ -675,47 +729,6 @@ function PlansView() {
                   className="w-full resize-none rounded-xl border border-line-strong px-3.5 py-2 text-sm outline-none placeholder:text-ink-muted focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                 />
               </label>
-              <div className="grid grid-cols-2 gap-1.5 text-caption sm:grid-cols-4" aria-label="目标完整度" aria-live="polite">
-                {([
-                  ["学习主题", goalReadiness.topic],
-                  ["当前基础", goalReadiness.baseline],
-                  ["期望成果", goalReadiness.outcome],
-                  ["验收标准", goalReadiness.criteria],
-                ] as const).map(([label, ready]) => (
-                  <span key={label} className={`rounded-lg px-2 py-1.5 ${ready ? "bg-success-50 text-success-700" : "bg-surface-muted text-ink-muted"}`}>
-                    {ready ? "✓" : "○"} {label}
-                  </span>
-                ))}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="block">
-                  <span className="mb-1 block text-caption font-medium text-ink-muted">
-                    每日小时
-                  </span>
-                  <input
-                    type="number"
-                    min={0.5}
-                    max={12}
-                    step={0.5}
-                    value={hours ?? ""}
-                    onChange={(e) => setHours(e.target.value ? Math.max(0.5, Math.min(12, Number(e.target.value))) : null)}
-                    className="w-full rounded-xl border border-line-strong px-3 py-2 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-caption font-medium text-ink-muted">
-                    总天数
-                  </span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={90}
-                    value={totalDays ?? ""}
-                    onChange={(e) => setTotalDays(e.target.value ? Math.max(1, Math.min(90, Math.trunc(Number(e.target.value)))) : null)}
-                    className="w-full rounded-xl border border-line-strong px-3 py-2 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-                  />
-                </label>
-              </div>
                 </div>
               </details>
               <button
@@ -723,8 +736,7 @@ function PlansView() {
                 disabled={!goalReady || !scheduleReady || !scopeReady || busy || phase === "await_confirm"}
                 className="flex w-full items-center justify-center gap-2 rounded-control bg-brand-600 py-2.5 text-body-sm font-medium text-white hover:bg-brand-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {busy && <Spinner className="h-4 w-4 border-white/40 border-t-white" />}
-                {busy ? "正在规划…" : "生成计划草案"}
+                生成计划草案
               </button>
               {!goalReady && (
                 <p className="text-center text-caption text-ink-muted">
@@ -733,18 +745,18 @@ function PlansView() {
               )}
               {goalReady && !scheduleReady && (
                 <p className="text-center text-caption text-warning-700">
-                  请确认截止日期/周期和每天投入时间后再生成计划。
+                  请填 1–90 个学习日和每天的学习分钟数。
                 </p>
               )}
               {goalReady && scheduleReady && !scopeReady && (
                 <p className="text-center text-caption text-warning-700">
-                  请先选择一次学习范围。
+                  请选择要使用的课程。
                 </p>
               )}
             </form>
           </Card>}
 
-          <Card title="我的计划">
+          {!creating && <Card title="我的计划">
             {listError && (
               <div className="mb-2">
                 <ErrorBanner message={listError} onRetry={reloadPlans} />
@@ -782,20 +794,27 @@ function PlansView() {
                 ))}
               </ul>
             )}
-          </Card>
+          </Card>}
         </aside>
 
         {/* 右：流程 / 日历 */}
         <div className="min-w-0 flex-1 space-y-4">
-          <AgentActivity items={timeline} />
-          <PlanReviewCard review={interruptData?.review} />
-          {activeThread && !selected && <div className="flex gap-2">
-            {busy && <button type="button" onClick={() => void stopTask()} className="rounded-control border border-line px-3 py-2 text-body-sm text-ink-secondary">停止生成</button>}
-            {!busy && (taskStatus === "failed" || taskStatus === "cancelled") && <button type="button" onClick={retryTask} className="rounded-control bg-brand-600 px-3 py-2 text-body-sm text-white">继续已有任务</button>}
-          </div>}
-          {(timeline.length > 0 || busy) && (
-            <FlowTimeline items={timeline.filter((item) => item.kind !== "trace" || item.data.type !== "agent")} streaming={busy} />
+          {savePending && !busy && (
+            <Card title="继续保存计划">
+              <p className="text-body-sm text-ink-secondary">这份草案已经确认，可以继续保存。</p>
+              <button type="button" onClick={retrySave} className="mt-3 rounded-control bg-brand-600 px-4 py-2 text-body-sm font-medium text-white">
+                保存已确认的计划
+              </button>
+            </Card>
           )}
+          {busy && <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-white p-4">
+            <p role="status" className="flex items-center gap-2 text-body-sm text-ink-secondary">
+              <Spinner /> {phase === "streaming" ? "正在生成每天的学习任务…" : "正在处理计划草案…"}
+            </p>
+            {phase === "streaming" && activeThread && <button type="button" onClick={() => void stopTask()} className="rounded-control border border-line px-3 py-2 text-body-sm text-ink-secondary">停止生成</button>}
+          </div>}
+          {creating && !busy && !draftVisible && activeThread && (taskStatus === "failed" || taskStatus === "cancelled") &&
+            <button type="button" onClick={retryTask} className="rounded-control border border-line-strong bg-white px-3 py-2 text-body-sm text-ink-secondary">重试上次生成</button>}
 
           {phase === "await_confirm" && interruptData?.plan && (
             <Parts.PlanConfirmCard
@@ -806,22 +825,29 @@ function PlansView() {
               planMode={interruptData.plan_mode === "course_bound" ? "course_bound" : planMode}
               goalAnalysis={interruptData.goal_analysis}
               skillGaps={interruptData.skill_gaps}
+              replacesActivePlan={plans?.some((plan) => plan.status === "active")}
               onConfirm={(edited) => resume(true, edited)}
               onCancel={() => resume(false)}
             />
           )}
-          {phase === "resuming" && (
-            <p className="flex items-center gap-2 text-sm text-ink-muted">
-              <Spinner /> 正在核验确认版本并保存计划…
-            </p>
+          {creating && (timeline.length > 0 || interruptData?.review) && (
+            <details className="rounded-xl border border-line bg-white p-3">
+              <summary className="cursor-pointer text-body-sm font-medium text-ink-secondary">查看生成过程</summary>
+              <div className="mt-3 space-y-3">
+                <AgentActivity items={timeline} />
+                <PlanReviewCard review={interruptData?.review} />
+                <FlowTimeline items={timeline.filter((item) => item.kind !== "trace" || item.data.type !== "agent")} streaming={busy} />
+              </div>
+            </details>
           )}
 
-          {selected ? (
+          {!creating && (selected ? (
             <PlanDetailPanel
               planId={selected.id}
               goal={selected.goal}
               status={selected.status}
               budgetHours={selected.budget_hours}
+              requestedTaskId={selected.id === requestedPlanId ? requestedTaskId : null}
               onChanged={reloadPlans}
               onRegenerate={(prefill) => {
                 // 用旧计划参数回填新建表单，交给既有创建 SSE 流重跑（finalize 会自动归档当前 active）。
@@ -849,7 +875,7 @@ function PlansView() {
                 illustration="map"
               />
             )
-          )}
+          ))}
         </div>
       </div>
     </div>

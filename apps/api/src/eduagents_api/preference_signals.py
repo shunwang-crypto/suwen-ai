@@ -40,6 +40,8 @@ _ALTERNATES = ("rigorous", "colloquial", "analogy")
 
 def _style_of(rating: AnswerRating) -> str | None:
     fp = rating.fingerprint if isinstance(rating.fingerprint, dict) else {}
+    if fp.get("style_source") != "assistant_message":
+        return None
     style = fp.get("explanation_style")
     return style if isinstance(style, str) and style in STYLE_LABELS else None
 
@@ -105,6 +107,7 @@ async def _run(tenant_id: str, uid: uuid.UUID) -> str:
                 .where(
                     AnswerRating.user_id == uid,
                     AnswerRating.created_at >= window_start,
+                    AnswerRating.fingerprint["style_source"].astext == "assistant_message",
                 )
                 .order_by(AnswerRating.created_at.desc())
                 .limit(200)

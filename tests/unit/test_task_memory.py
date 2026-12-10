@@ -146,3 +146,28 @@ def test_semantic_recall_adds_paraphrases_without_reviving_suppressed_or_correct
                     semantic_scores=dict.fromkeys([v["id"] for v in items], 0.9))
     assert [v["id"] for v in result["memories"]] == ["related"]
     assert result["interpretation"] == "historical_observation_not_mastery_evidence"
+
+
+def test_shared_word_does_not_recall_an_unrelated_learning_memory():
+    now = datetime.now(UTC)
+    cnn = dict(id="cnn", kc_id="cnn", kc_name="卷积神经网络", kind="confused",
+               text="我没弄懂卷积神经网络里的填充", created_at=now)
+    assert not recall([cnn], "校园网络连不上，怎么排查？", [], now=now)["memories"]
+    assert recall([cnn], "卷积的填充为什么影响输出尺寸？", [], now=now)["memories"][0]["id"] == "cnn"
+    short_name = {**cnn, "kc_name": "导数", "text": "这道题还需要复习"}
+    assert recall([short_name], "请解释导数", [], now=now)["memories"]
+
+
+def test_later_grounded_observation_flags_conflict_with_user_correction():
+    now = datetime.now(UTC)
+    corrected = dict(id="correction", kc_id="iou", kc_name="边界框坐标", kind="confused",
+                     text="我还卡在边界框坐标", created_at=now - timedelta(days=20), user_corrected=True)
+    later = dict(id="later", kc_id="iou", kc_name="边界框坐标", kind="understood",
+                 text="我现在会计算边界框坐标了", created_at=now - timedelta(days=1), source_message_id="student-message")
+    [memory] = recall([corrected, later], "边界框坐标怎么讲？", [], now=now)["memories"]
+    assert memory["id"] == "correction" and memory["needs_confirmation"]
+    assert memory["newer_observation"]["source_message_id"] == "student-message"
+    assert memory["newer_observation"]["kind"] == "understood"
+    for excluded in ({**later, "source_message_id": None}, {**later, "suppressed": True}):
+        [memory] = recall([corrected, excluded], "边界框坐标怎么讲？", [], now=now)["memories"]
+        assert "needs_confirmation" not in memory

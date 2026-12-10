@@ -1,12 +1,16 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { KcExplanationPanel } from "@/components/kb/kc-explanation-panel";
 import { ApiError, apiJson } from "@/lib/api";
 import { MathText } from "@/lib/katex";
-import type { PlanResource, PlanTask, PlanToggleResult } from "@/lib/types";
+import type { KbKcGraphResponse } from "@/lib/kc-graph-layout";
+import { safeInternalPath } from "@/lib/safe-internal-path";
+import type { ChunkContextOut, PlanResource, PlanTask, PlanToggleResult } from "@/lib/types";
+import { useApiResource } from "@/lib/use-api-resource";
 
 export interface PlanTaskLocation {
   task: PlanTask;
@@ -17,18 +21,54 @@ export interface PlanTaskLocation {
   readOnly?: boolean;
 }
 
-function resourceHref(resource: PlanResource): string | null {
+function resourceHref(resource: PlanResource, from: string): string | null {
   if (resource.url) return resource.url;
-  if (resource.kb_id) return `/courses/${encodeURIComponent(resource.kb_id)}?tab=materials`;
+  if (resource.kb_id) return `/courses/${encodeURIComponent(resource.kb_id)}?tab=materials&from=${from}`;
   return null;
 }
 
+function TaskMaterial({ kbId, chunkId, href }: { kbId: string; chunkId: string; href: string }) {
+  const { data, loading } = useApiResource<ChunkContextOut>(`/api/kb/${kbId}/chunks/${chunkId}/context?window=0`);
+  if (loading) return <p className="mt-2">正在读取资料…</p>;
+  if (!data) return <div className="mt-2 space-y-2"><p>这段原文暂时无法打开。</p><ActionLink href={href}>打开课程资料</ActionLink></div>;
+  return <div className="mt-2 whitespace-pre-wrap leading-6"><MathText text={data.chunk.text} /></div>;
+}
+
+function normalizeTopic(label: string): string {
+  return label.normalize("NFKC").trim().toLowerCase();
+}
+
+function TaskExplanation({ kbId, topic, sourceHeading, from }: {
+  kbId: string;
+  topic: string;
+  sourceHeading?: string;
+  from: string;
+}) {
+  const { data, loading, error } = useApiResource<KbKcGraphResponse>(`/api/kb/${kbId}/kc-graph`);
+  if (loading) return <p>正在查找讲解…</p>;
+  const topicKey = normalizeTopic(topic);
+  const keys = new Set([topicKey, topicKey.split(":", 1)[0].trim(), normalizeTopic(sourceHeading ?? "")]);
+  for (const key of keys) {
+    const matches = data?.nodes.filter((node) => normalizeTopic(node.kc_name) === key) ?? [];
+    if (matches.length === 1) return <KcExplanationPanel kbId={kbId} kcId={matches[0].kc_id} />;
+  }
+
+  const question = `请根据这门课的资料讲解「${topic}」，给一个例子和一道自测题，并标出原文出处。`;
+  return (
+    <div className="space-y-2">
+      <p>{error ? "暂时无法读取知识点讲解。" : "这个主题没有单独的知识点讲解。"}</p>
+      <ActionLink href={`/chat?kb=${encodeURIComponent(kbId)}&q=${encodeURIComponent(question)}&from=${from}`}>在课程对话中讲解</ActionLink>
+    </div>
+  );
+}
+
+const ACTION_CLASS = "inline-flex min-h-9 items-center justify-center rounded-control border border-brand-200 bg-brand-50 px-3 text-body-sm font-medium text-brand-700 transition-colors hover:bg-brand-100";
+
 function ActionLink({ href, children, external = false }: { href: string; children: ReactNode; external?: boolean }) {
-  const className = "inline-flex min-h-9 items-center justify-center rounded-control border border-brand-200 bg-brand-50 px-3 text-body-sm font-medium text-brand-700 transition-colors hover:bg-brand-100";
   return external ? (
-    <a href={href} target="_blank" rel="noreferrer" className={className}>{children}</a>
+    <a href={href} target="_blank" rel="noreferrer" className={ACTION_CLASS}>{children}</a>
   ) : (
-    <Link href={href} className={className}>{children}</Link>
+    <Link href={href} className={ACTION_CLASS}>{children}</Link>
   );
 }
 
@@ -48,6 +88,8 @@ export function PlanTaskDrawer({
   const [completing, setCompleting] = useState(false);
   const [completionError, setCompletionError] = useState<string | null>(null);
   const [locallyDone, setLocallyDone] = useState(task.status === "done");
+  const [explanationTaskId, setExplanationTaskId] = useState<string | null>(null);
+  const [materialTaskId, setMaterialTaskId] = useState<string | null>(null);
   /* eslint-disable react-hooks/set-state-in-effect -- task status is an external parent-owned snapshot. */
   useEffect(() => {
     setLocallyDone(task.status === "done");
@@ -61,16 +103,26 @@ export function PlanTaskDrawer({
   const attribution = !readOnly && planId && task.task_id
     ? `&plan_id=${encodeURIComponent(planId)}&task_id=${encodeURIComponent(task.task_id)}`
     : "";
-  // 阶段 3/5：练习/复习改为专注会话（规则 B），from=当前页面（抽屉可从 /plans、今日、课程计划 tab 打开）
-  const pathname = usePathname();
-  const focusFrom = encodeURIComponent(pathname || "/plans");
+  const pathname = safeInternalPath(usePathname(), "/plans");
+  const searchParams = useSearchParams();
+  const originParams = new URLSearchParams(searchParams?.toString());
+  if (planId && pathname.startsWith("/courses/") && originParams.get("tab") === "plan") {
+    originParams.set("plan_id", planId);
+    originParams.set("task_id", task.task_id);
+  } else if (planId && pathname === "/plans") {
+    originParams.set("id", planId);
+    originParams.set("task_id", task.task_id);
+  }
+  const originQuery = originParams.toString();
+  const focusFrom = encodeURIComponent(originQuery ? `${pathname}?${originQuery}` : pathname);
   const quizHref = `/practice/session?mode=quiz&from=${focusFrom}&topic=${encodeURIComponent(topic)}${kbId ? `&kb=${encodeURIComponent(kbId)}` : ""}&count=${count}&difficulty=${encodeURIComponent(difficulty)}${attribution}`;
-  const tutorHref = !readOnly && planId && task.task_id
-    ? `/tutor?plan_id=${encodeURIComponent(planId)}&task_id=${encodeURIComponent(task.task_id)}${kbId ? `&kb=${encodeURIComponent(kbId)}` : ""}`
-    : `/tutor${kbId ? `?kb=${encodeURIComponent(kbId)}` : ""}`;
+  const tutorHref = `/tutor?from=${focusFrom}${kbId ? `&kb=${encodeURIComponent(kbId)}` : ""}${attribution}`;
   const reviewHref = `/practice/session?mode=review&from=${focusFrom}${attribution}`;
-  const resourceUrl = resource ? resourceHref(resource) : null;
+  const resourceUrl = resource ? resourceHref(resource, focusFrom) : null;
+  const materialChunkId = kbId && resource?.source_type === "kb_chunk" ? resource.chunk_id : null;
+  const materialOpen = materialTaskId === task.task_id;
   const action = task.action_type ?? "tutor";
+  const explanationOpen = explanationTaskId === task.task_id;
   const calibrationOnly = task.evidence_policy === "calibration_only";
 
   useEffect(() => {
@@ -144,7 +196,41 @@ export function PlanTaskDrawer({
           <section><h3 className="font-semibold text-ink">建议步骤</h3><ol className="mt-1 list-decimal space-y-1 pl-5 leading-5">{(task.instructions?.length ? task.instructions : ["梳理关键概念", "完成练习并检查理解"]).map((item, index) => <li key={`${item}-${index}`}><MathText text={item} /></li>)}</ol></section>
           <section><h3 className="font-semibold text-ink">完成标准</h3><div className="mt-1 leading-5"><MathText text={task.completion_criteria || "能够独立完成任务并解释关键步骤。"} /></div></section>
           <div className="flex flex-wrap gap-2 text-caption text-ink-muted"><span className="rounded-full bg-surface-muted px-2 py-1">预计 {task.minutes} 分钟</span>{task.kc_names?.map((name) => <span key={name} className="rounded-full bg-brand-50 px-2 py-1 text-brand-700">{name}</span>)}<span className={`rounded-full px-2 py-1 ${task.status === "skipped" && !locallyDone ? "bg-surface-muted text-ink-secondary" : locallyDone ? "bg-success-50 text-success-700" : "bg-warning-50 text-warning-700"}`}>{task.status === "skipped" && !locallyDone ? "已跳过" : locallyDone ? "已完成" : "未完成"}</span></div>
-          <section><h3 className="font-semibold text-ink">关联资料</h3>{resource && resourceUrl ? <div className="mt-1 rounded-control border border-line bg-surface-muted/50 p-2.5"><p className="truncate text-ink">{resource.title}</p>{resource.source_type === "kb_chunk" && <p className="mt-1 text-caption text-ink-muted">将打开正确知识库；当前资料页不支持精确 chunk 定位。</p>}<div className="mt-2"><ActionLink href={resourceUrl} external={Boolean(resource.url)}>阅读关联资料 →</ActionLink></div></div> : <p className="mt-1 text-ink-muted">本任务没有可用的持久化资料关联。</p>}</section>
+          <section>
+            <h3 className="font-semibold text-ink">关联资料</h3>
+            {resource && resourceUrl ? (
+              <div className="mt-1 rounded-control border border-line bg-surface-muted/50 p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="min-w-0 text-ink">{resource.title}</p>
+                  {materialChunkId ? (
+                    <button type="button" aria-expanded={materialOpen} className={ACTION_CLASS}
+                      onClick={() => setMaterialTaskId(materialOpen ? null : task.task_id)}>
+                      {materialOpen ? "收起资料" : showRead ? "阅读资料" : "查看资料"}
+                    </button>
+                  ) : <ActionLink href={resourceUrl} external={Boolean(resource.url)}>打开资料</ActionLink>}
+                </div>
+                {materialOpen && materialChunkId && kbId && <TaskMaterial key={materialChunkId} kbId={kbId} chunkId={materialChunkId} href={resourceUrl} />}
+              </div>
+            ) : <p className="mt-1 text-ink-muted">这项任务没有关联资料。</p>}
+          </section>
+          {kbId && (
+            <section>
+              <button
+                type="button"
+                aria-expanded={explanationOpen}
+                className="rounded-control border border-brand-200 bg-brand-50 px-3 py-2 font-medium text-brand-700 hover:bg-brand-100"
+                onClick={() => setExplanationTaskId(explanationOpen ? null : task.task_id)}
+              >
+                {explanationOpen ? "收起 AI 讲解" : "查看 AI 讲解"}
+              </button>
+              {explanationOpen && (
+                <div className="mt-3">
+                  <TaskExplanation key={task.task_id} kbId={kbId} topic={topic} from={focusFrom}
+                    sourceHeading={materialChunkId ? resource?.title.split(" > ").at(-1) : undefined} />
+                </div>
+              )}
+            </section>
+          )}
         </div>
 
         <div className="mt-5 flex flex-wrap gap-2 border-t border-line pt-4">
@@ -155,7 +241,6 @@ export function PlanTaskDrawer({
               建议先补齐再做本任务；仍可继续，由你决定。
             </p>
           )}
-          {showRead && resourceUrl && <ActionLink href={resourceUrl} external={Boolean(resource?.url)}>阅读资料</ActionLink>}
           {!readOnly && showPractice && <ActionLink href={quizHref}>{calibrationOnly ? "开始校准练习" : "开始针对性练习"}</ActionLink>}
           {!readOnly && showTutor && <ActionLink href={tutorHref}>进入分级辅导</ActionLink>}
           {!readOnly && showReview && <ActionLink href={reviewHref}>复习相关错题</ActionLink>}

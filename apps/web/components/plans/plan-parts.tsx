@@ -485,6 +485,7 @@ export function PlanConfirmCard({
   planMode,
   goalAnalysis,
   skillGaps,
+  replacesActivePlan,
   onConfirm,
   onCancel,
 }: {
@@ -493,6 +494,7 @@ export function PlanConfirmCard({
   planMode: PlanMode;
   goalAnalysis?: PlanGoalAnalysis;
   skillGaps?: PlanSkillGap[];
+  replacesActivePlan?: boolean;
   initialEdits?: PlanStructure;
   onConfirm: (edited: PlanStructure) => void;
   onCancel: () => void;
@@ -576,8 +578,8 @@ export function PlanConfirmCard({
         <p className={`mt-1 text-caption leading-5 ${planMode === "course_bound" ? "text-success-700" : "text-warning-700"}`}>
           {planMode === "course_bound"
             ? resources.length > 0
-              ? "草案引用了所选课程中的真实资料，确认后练习可进入该课程的正式学习证据链。"
-              : "当前未检索到可引用资料，确认后仍会保留课程范围，但阅读任务会改为辅导或练习。"
+              ? "阅读任务关联了所选课程的教材。"
+              : "当前课程缺少可引用的教材片段。可先完成辅导或练习，也可补充教材后重新生成。"
             : resources.some((item) => item.type === "web")
               ? "草案可参考公开网页，但概念仍是临时的；练习只校准起点，不更新正式掌握度。"
               : "草案没有资料来源；系统不会伪造阅读任务或引用，练习只校准起点。"}
@@ -786,7 +788,10 @@ export function PlanConfirmCard({
         </p>
       )}
 
-      <div className="mt-3 flex items-center justify-end gap-2">
+      {replacesActivePlan && (
+        <p className="mt-3 text-body-sm text-ink-secondary">确认后，这份计划将成为当前计划，原计划会归档并保留进度。</p>
+      )}
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         <button
           type="button"
           onClick={onCancel}

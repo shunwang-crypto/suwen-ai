@@ -69,13 +69,19 @@ def test_v1_supports_exactly_four_block_types():
     assert BLOCK_TYPES == ("concept", "worked_example", "misconception", "diagram")
 
 
-def test_practice_semantics_are_rejected_from_explanations():
+def test_structured_practice_fields_are_rejected_from_explanations():
     """讲解模块不出题：练习与判分有独立模块与证据口径。"""
     with pytest.raises(BlockIssue, match="练习/判分"):
         validate_block(
-            _concept(content='下面选择正确答案：{"options": ["A", "B"]}'),
+            _concept(options=["A", "B"], correct_answer="A"),
             SOURCES,
         )
+
+
+def test_worked_example_can_explain_json_with_score_fields():
+    content = '工具返回结构化数据。\n\n```json\n{"status": "graded", "score": 86}\n```'
+    block = validate_block(_concept(type="worked_example", content=content), SOURCES)
+    assert block["content"] == content
 
 
 # ---- diagram 最小结构校验 ----

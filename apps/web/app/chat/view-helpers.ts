@@ -123,6 +123,7 @@ export function historyToMessages(history: MessageOut[]): ChatMsg[] {
     const normalized = normalizeAnswerCitations(m.content, rawCitations);
     return {
       id: m.id,
+      messageId: m.id,
       role: m.role === "user" ? "user" : "assistant",
       content: normalized.content,
       timeline: [],

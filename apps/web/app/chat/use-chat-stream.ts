@@ -29,6 +29,8 @@ import { recoverChatHistory } from "./run-recovery";
 import { genId, historyToMessages, normalizeAnswerCitations, rememberChatSession } from "./view-helpers";
 import type { SessionIndicator } from "./view-helpers";
 
+const MAX_CHAT_MESSAGE_CHARS = 256_000;
+
 export interface UseChatStreamOptions {
   input: string;
   setInput: (value: string) => void;
@@ -106,6 +108,14 @@ export function useChatStream(options: UseChatStreamOptions) {
       const typed = (raw ?? input).trim();
       const text = typed || (sentAttachments.length > 0 ? "请分析这些附件" : "");
       if (!text || streaming) return;
+      // 长消息按 Unicode 码点计数，与 API 的字符校验一致。
+      if (
+        text.length > MAX_CHAT_MESSAGE_CHARS &&
+        (text.length > MAX_CHAT_MESSAGE_CHARS * 2 || [...text].length > MAX_CHAT_MESSAGE_CHARS)
+      ) {
+        setBanner(`单条消息最多 ${MAX_CHAT_MESSAGE_CHARS.toLocaleString("zh-CN")} 字符，请缩短内容或作为附件发送`);
+        return;
+      }
       if (
         (chatMode === "web" || chatMode === "research") &&
         sentAttachments.length > 0
@@ -273,6 +283,7 @@ export function useChatStream(options: UseChatStreamOptions) {
                   ...m,
                   content: normalized.content,
                   citations: normalized.citations,
+                  messageId: d.message_id,
                   done: d,
                   stalled: false,
                 };

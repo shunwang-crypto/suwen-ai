@@ -39,6 +39,7 @@ def _row_dict(obj) -> dict:
     return {
         attr.key: _json_safe(getattr(obj, attr.key))
         for attr in sa_inspect(obj).mapper.column_attrs
+        if attr.columns[0].info.get("export", True)
     }
 
 

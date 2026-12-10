@@ -21,6 +21,7 @@ from typing import Any
 
 from aiohttp import web
 
+from ..config import DEFAULT_HARNESS_CONTEXT_WINDOW_TOKENS
 from ..gateway.base import (
     ChatMessage,
     ChatRequest,
@@ -46,6 +47,8 @@ def validate_installation():
 
 
 ToolHandler = Callable[[dict], Awaitable[Any]]
+_MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
+_MAX_ENCODED_SESSION_FILE_LENGTH = 4 * ((_MAX_ARCHIVE_BYTES + 2) // 3)
 
 
 def _history(messages: list[dict], *, native: bool = False) -> tuple[ChatMessage, ...]:
@@ -115,7 +118,7 @@ class HarnessGateway:
         self._should_repair_tool_call = None
         self._repair_max_tokens = 1000
         self._repairing = False
-        self.context_window = 32768
+        self.context_window = DEFAULT_HARNESS_CONTEXT_WINDOW_TOKENS
         self._workspace = None
         self._chat_overlay = None
         self._chat_seed = ()
@@ -132,7 +135,7 @@ class HarnessGateway:
                 continue
             data = path.read_bytes()
             size += len(data)
-            if size > 16 * 1024 * 1024:
+            if size > _MAX_ARCHIVE_BYTES:
                 raise GatewayError("HARNESS_SESSION_LIMIT", "任务会话存储已到上限")
             archive[str(path.relative_to(root))] = base64.b64encode(data).decode("ascii")
         return archive
@@ -185,7 +188,7 @@ class HarnessGateway:
             finally:
                 self._tasks.discard(task)
 
-        app = web.Application(middlewares=[authenticate], client_max_size=8 * 1024 * 1024)
+        app = web.Application(middlewares=[authenticate], client_max_size=16 * 1024 * 1024)
         app.router.add_post("/model", self._model)
 
         async def schemas(_request):
@@ -220,13 +223,13 @@ class HarnessGateway:
             ):
                 raise GatewayError("HARNESS_SESSION_INVALID", "任务会话归属无效")
             try:
-                if len(value) > 24 * 1024 * 1024:
+                if len(value) > _MAX_ENCODED_SESSION_FILE_LENGTH:
                     raise ValueError("oversized archive")
                 data = base64.b64decode(value, validate=True)
             except (ValueError, TypeError) as exc:
                 raise GatewayError("HARNESS_SESSION_INVALID", "任务会话存储无效") from exc
             restored_size += len(data)
-            if restored_size > 16 * 1024 * 1024:
+            if restored_size > _MAX_ARCHIVE_BYTES:
                 raise GatewayError("HARNESS_SESSION_LIMIT", "任务会话存储已到上限")
             target = Path(self._home.name) / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -551,7 +554,7 @@ class HarnessGateway:
         handlers,
         policy=None,
         checkpoint=None,
-        context_window=32768,
+        context_window=DEFAULT_HARNESS_CONTEXT_WINDOW_TOKENS,
         is_complete: Callable[[], bool] | None = None,
         repair_tool_call=None,
         should_repair_tool_call=None,

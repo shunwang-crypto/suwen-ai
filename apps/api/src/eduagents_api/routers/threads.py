@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import orjson
+from eduagents_core.gateway.base import GatewayError
 from eduagents_core.logging import get_logger
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sse_starlette.sse import EventSourceResponse
 
+from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited, status_poll_rate_limited
+from ..models import Plan
 from ..services import QuizKCError, finalize_plan, finalize_quiz
 
 router = APIRouter(prefix="/api/threads", tags=["threads"])
@@ -156,7 +161,6 @@ async def stream_task_run(
                 else:  # end
                     state = ev["state"]
                     if kind != "quiz" and state.get("failure_code"):
-                        from eduagents_core.gateway.base import GatewayError
                         raise GatewayError(state["failure_code"], state.get("failure_message") or "任务未完成，请查看审查问题后重试")
                     _kind, _uid, local_id = runtime.parse_thread_id(thread_id)
                     result: dict | None = None
@@ -199,7 +203,16 @@ async def stream_task_run(
                         else:
                             error = _quiz_failure(outcome, state)
                     elif kind == "plan" and state.get("plan_confirmed"):
-                        result = await finalize_plan(ctx, local_id, state)
+                        try:
+                            result = await finalize_plan(ctx, local_id, state)
+                        except HTTPException as exc:
+                            if exc.status_code < 500:
+                                raise GatewayError(
+                                    "PLAN_SAVE_REJECTED", "课程或计划已变更，请检查学习范围后重新制定"
+                                ) from exc
+                            raise GatewayError("PLAN_SAVE_FAILED", "计划已确认，暂时无法保存") from exc
+                        except Exception as exc:
+                            raise GatewayError("PLAN_SAVE_FAILED", "计划已确认，暂时无法保存") from exc
                     elif kind == "qa":
                         result = {
                             "answer": state.get("answer", ""),
@@ -284,7 +297,7 @@ async def task_agents(thread_id: str, request: Request, ctx: AuthContext = Depen
     runtime = getattr(request.app.state, "harness", None)
     if runtime is None:
         raise HTTPException(status_code=503, detail="HARNESS_UNAVAILABLE")
-    _owned_root(runtime, thread_id, ctx)
+    kind = _owned_root(runtime, thread_id, ctx)
     record = await runtime.load_task(thread_id)
     if not record.state:
         raise HTTPException(status_code=404, detail="NOT_FOUND")
@@ -292,10 +305,23 @@ async def task_agents(thread_id: str, request: Request, ctx: AuthContext = Depen
     children = await runtime.learning_children(thread_id) if hasattr(runtime, "learning_children") else []
     child_events = [{"type": "agent", "node": "agent_collaboration", "event": "started" if v["status"] == "running" else v["status"],
                      "agent_name": v["name"], "agent_role": v["role"], "task_id": v["id"], "parent_task_id": thread_id, "summary": v["summary"]} for v in children]
-    return {"thread_id": thread_id, "status": record.status,
+    result = {"thread_id": thread_id, "status": record.status,
             "agents": [{k: v.get(k) for k in fields} for v in (record.state.get("team_tasks") or {}).values() if v["role"] != "user"] + children,
             "events": (record.state.get("agent_events") or []) + child_events, "budget": record.state.get("team_budget") or {},
             "review": record.state.get("plan_review"), "failure_code": record.state.get("failure_code"), "pending": record.pending}
+    if kind == "plan" and record.status == "completed" and record.state.get("plan_confirmed"):
+        _, _, local_id = runtime.parse_thread_id(thread_id)
+        plan_id = uuid.UUID(local_id)
+        async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
+            saved = (await session.execute(
+                select(Plan.id, Plan.kb_id)
+                .where(Plan.id == plan_id, Plan.user_id == ctx.user_id)
+            )).one_or_none()
+        result["plan_delivery"] = (
+            {"status": "saved", "plan_id": str(saved.id), "kb_id": str(saved.kb_id) if saved.kb_id else None}
+            if saved else {"status": "pending"}
+        )
+    return result
 
 
 @router.post("/{thread_id}/cancel")

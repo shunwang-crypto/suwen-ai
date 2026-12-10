@@ -1173,5 +1173,224 @@
         }
       }
     }
+  },
+  "deepseek_flash_holdout": {
+    "date": "2026-12-11",
+    "base_commit": "c377596b2dad63b754e8de4945f171a848509704",
+    "dataset": "eval/golden_set/plan-activities-holdout.jsonl",
+    "golden_sha256": "11513b8a413fdba4c5aaef363f67138ddffa272191da3cfc4a64664ae967c5e3",
+    "prompt": {
+      "version": "edu-v2",
+      "sha256": "1e459f3a7b5f18dd03875692450716330e965ea37edf2d0f1c08d36b47f84661"
+    },
+    "judge_sha256": "bb52399b2f306541ddbfb2c78381d7ef85dc8399e32b656eddb5cc56a1d95c27",
+    "raw_report_sha256": "990fd4f62d168b1a61ac3a6bad12a6cb238c89f99ed0cae0292d345f3a5fa5b8",
+    "harness_sdk": "0.2.2rc2",
+    "models": [
+      "deepseek-flash"
+    ],
+    "harness_context_window_tokens": 1000000,
+    "reasoning_responses": 0,
+    "completed_runs": 12,
+    "model_calls": {
+      "generation_calls": 27,
+      "judge_calls": 12,
+      "generation_calls_without_outcome": 0,
+      "judge_calls_without_outcome": 0
+    },
+    "groups": {
+      "direct": {
+        "samples": 4,
+        "contract_passed": 1,
+        "requirement_passed": 1,
+        "judge_passed": 4,
+        "clean": 1,
+        "generation_calls": 4,
+        "generation_tokens": 6517,
+        "median_draft_wall_ms": 4289.5,
+        "tool_error_cases": 0
+      },
+      "activities": {
+        "samples": 4,
+        "contract_passed": 4,
+        "requirement_passed": 4,
+        "judge_passed": 4,
+        "clean": 4,
+        "generation_calls": 4,
+        "generation_tokens": 5772,
+        "median_draft_wall_ms": 1845.0,
+        "tool_error_cases": 0
+      },
+      "guided": {
+        "samples": 4,
+        "contract_passed": 4,
+        "requirement_passed": 4,
+        "judge_passed": 4,
+        "clean": 4,
+        "generation_calls": 19,
+        "generation_tokens": 43264,
+        "median_draft_wall_ms": 9857.0,
+        "tool_error_cases": 3
+      }
+    },
+    "cases": [
+      {
+        "case_id": "activities-holdout-count",
+        "architecture": "direct",
+        "contract_status": "failed",
+        "contract_errors": [
+          "DAILY_BUDGET_EXCEEDED",
+          "PLAN_REQUIREMENT_MISSING"
+        ],
+        "requirement_status": "failed",
+        "judge_passed": true,
+        "clean": false,
+        "generation_calls": 1,
+        "generation_tokens": 1876,
+        "draft_wall_ms": 6380
+      },
+      {
+        "case_id": "activities-holdout-count",
+        "architecture": "activities",
+        "contract_status": "passed",
+        "contract_errors": [],
+        "requirement_status": "passed",
+        "judge_passed": true,
+        "clean": true,
+        "generation_calls": 1,
+        "generation_tokens": 1430,
+        "draft_wall_ms": 1749
+      },
+      {
+        "case_id": "activities-holdout-count",
+        "architecture": "guided",
+        "contract_status": "passed",
+        "contract_errors": [],
+        "requirement_status": "passed",
+        "judge_passed": true,
+        "clean": true,
+        "generation_calls": 5,
+        "generation_tokens": 12511,
+        "draft_wall_ms": 11768
+      },
+      {
+        "case_id": "activities-holdout-unit-testing",
+        "architecture": "activities",
+        "contract_status": "passed",
+        "contract_errors": [],
+        "requirement_status": "passed",
+        "judge_passed": true,
+        "clean": true,
+        "generation_calls": 1,
+        "generation_tokens": 1419,
+        "draft_wall_ms": 1928
+      },
+      {
+        "case_id": "activities-holdout-unit-testing",
+        "architecture": "guided",
+        "contract_status": "passed",
+        "contract_errors": [],
+        "requirement_status": "passed",
+        "judge_passed": true,
+        "clean": true,
+        "generation_calls": 4,
+        "generation_tokens": 7593,
+        "draft_wall_ms": 5970
+      },
+      {
+        "case_id": "activities-holdout-unit-testing",
+        "architecture": "direct",
+        "contract_status": "failed",
+        "contract_errors": [
+          "DAILY_BUDGET_EXCEEDED",
+          "PLAN_REQUIREMENT_MISSING"
+        ],
+        "requirement_status": "failed",
+        "judge_passed": true,
+        "clean": false,
+        "generation_calls": 1,
+        "generation_tokens": 1486,
+        "draft_wall_ms": 3869
+      },
+      {
+        "case_id": "activities-holdout-lens",
+        "architecture": "guided",
+        "contract_status": "passed",
+        "contract_errors": [],
+        "requirement_status": "passed",
+        "judge_passed": true,
+        "clean": true,
+        "generation_calls": 5,
+        "generation_tokens": 13519,
+        "draft_wall_ms": 11941
+      },
+      {
+        "case_id": "activities-holdout-lens",
+        "architecture": "direct",
+        "contract_status": "failed",
+        "contract_errors": [
+          "PLAN_REQUIREMENT_MISSING"
+        ],
+        "requirement_status": "failed",
+        "judge_passed": true,
+        "clean": false,
+        "generation_calls": 1,
+        "generation_tokens": 1610,
+        "draft_wall_ms": 4665
+      },
+      {
+        "case_id": "activities-holdout-lens",
+        "architecture": "activities",
+        "contract_status": "passed",
+        "contract_errors": [],
+        "requirement_status": "passed",
+        "judge_passed": true,
+        "clean": true,
+        "generation_calls": 1,
+        "generation_tokens": 1526,
+        "draft_wall_ms": 2614
+      },
+      {
+        "case_id": "activities-holdout-fractions",
+        "architecture": "direct",
+        "contract_status": "passed",
+        "contract_errors": [],
+        "requirement_status": "passed",
+        "judge_passed": true,
+        "clean": true,
+        "generation_calls": 1,
+        "generation_tokens": 1545,
+        "draft_wall_ms": 3914
+      },
+      {
+        "case_id": "activities-holdout-fractions",
+        "architecture": "activities",
+        "contract_status": "passed",
+        "contract_errors": [],
+        "requirement_status": "passed",
+        "judge_passed": true,
+        "clean": true,
+        "generation_calls": 1,
+        "generation_tokens": 1397,
+        "draft_wall_ms": 1762
+      },
+      {
+        "case_id": "activities-holdout-fractions",
+        "architecture": "guided",
+        "contract_status": "passed",
+        "contract_errors": [],
+        "requirement_status": "passed",
+        "judge_passed": true,
+        "clean": true,
+        "generation_calls": 5,
+        "generation_tokens": 9641,
+        "draft_wall_ms": 7946
+      }
+    ],
+    "limitations": [
+      "Four synthetic cases, one attempt per architecture, with the same fixed teaching excerpts and configured DeepSeek Flash judge.",
+      "Draft latency covers the cloud model path and the fixture, without live Milvus retrieval, browser interaction or final database commit.",
+      "The API confirmation recovery is covered by a separate native SDK integration test using an injected database failure."
+    ]
   }
 }

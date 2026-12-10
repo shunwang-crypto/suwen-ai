@@ -37,7 +37,7 @@ export function KcGraphPanel({ kbId }: { kbId: string }) {
   const [chapter, setChapter] = useState<string | null>(null);
   const [selectedKc, setSelectedKc] = useState<string | null>(null);
   const chapters = data?.chapters ?? [];
-  const activeChapter = chapter ?? chapters[0]?.chapter ?? null;
+  const activeChapter = chapters.find((item) => item.chapter === chapter)?.chapter ?? chapters[0]?.chapter ?? null;
 
   const layout = useMemo(() => {
     if (!data || !activeChapter) return null;
@@ -50,12 +50,7 @@ export function KcGraphPanel({ kbId }: { kbId: string }) {
   if (!data || data.kc_count === 0) {
     return (
       <div className="space-y-2 text-body-sm text-ink-muted">
-        <p>
-          这门课还没有知识点。上传资料并完成解析后，系统会自动进行「知识增强」，从真实章节建立知识点与先修关系。
-        </p>
-        <p>
-          如果已上传资料这里却仍为空，多半是知识增强尚未完成或失败——到「资料」查看文档状态，必要时点「重新增强」重试。
-        </p>
+        <p>这门课还没有可学习的知识点。请到「资料」查看文档处理进度。</p>
         <Link
           href={`/courses/${kbId}`}
           className="inline-flex items-center gap-1 rounded-control border border-line-strong bg-white px-3 py-1.5 text-caption font-medium text-ink transition-colors hover:bg-surface-muted"
@@ -66,37 +61,54 @@ export function KcGraphPanel({ kbId }: { kbId: string }) {
     );
   }
 
+  const renderNode = ({ node, x, y, external }: NonNullable<typeof layout>["nodes"][number], positioned: boolean) => (
+    <button
+      key={node.kc_id}
+      type="button"
+      onClick={() => setSelectedKc(node.kc_id)}
+      aria-pressed={selectedKc === node.kc_id}
+      style={positioned ? { left: x, top: y, width: NODE_W, height: NODE_H } : undefined}
+      aria-label={`查看讲解：${node.kc_name}${external ? "，跨章先修" : ""}`}
+      className={`${positioned ? "absolute" : "min-w-0"} rounded-xl border px-3 py-2 text-left transition-colors hover:border-brand-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${
+        STATE_BOX[node.evidence_state] ?? STATE_BOX.unobserved
+      }${selectedKc === node.kc_id ? " ring-2 ring-brand-500 ring-offset-1" : ""}`}
+    >
+      <span className="block truncate text-body-sm font-semibold text-ink" title={node.kc_name}>{node.kc_name}</span>
+      <span className="mt-1 block truncate text-caption text-ink-muted">
+        {external ? "跨章先修 · " : ""}{node.band ?? node.evidence_state_label}
+      </span>
+    </button>
+  );
+
   return (
     <section aria-label="课程知识图" className="min-w-0">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div>
-          <h3 className="text-body-sm font-semibold text-ink">课程知识图</h3>
-          <p className="mt-1 text-caption text-ink-muted">
-            全课 {data.kc_count} 个知识点 · {data.chapter_count} 章。按章查看；虚线框是尚未观测的知识点，
-            带「跨章前置」标记的来自其他章节。
-          </p>
+      <h3 className="text-body-sm font-semibold text-ink">课程知识图</h3>
+      <p className="mt-1 text-body-sm text-ink-muted">
+        全课 {data.kc_count} 个知识点 · {data.chapter_count} 章。点选知识点可以查看 AI 讲解。
+      </p>
+
+      <label className="mt-3 flex flex-wrap items-center gap-2 text-body-sm font-medium text-ink">
+        选择章节
+        <select
+          value={activeChapter ?? ""}
+          onChange={(event) => {
+            setChapter(event.target.value);
+            setSelectedKc(null);
+          }}
+          className="min-w-0 max-w-full rounded-control border border-line-strong bg-white px-3 py-2 text-body-sm"
+        >
+          {chapters.map((item) => (
+            <option key={item.chapter} value={item.chapter}>{item.chapter} · {item.kc_count} 个知识点</option>
+          ))}
+        </select>
+      </label>
+
+      {layout && layout.edges.length === 0 && (
+        <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {layout.nodes.map((node) => renderNode(node, false))}
         </div>
-      </div>
-
-      <div role="group" aria-label="章节切换" className="mt-3 flex flex-wrap gap-2">
-        {chapters.map((item) => (
-          <button
-            key={item.chapter}
-            type="button"
-            onClick={() => setChapter(item.chapter)}
-            aria-pressed={item.chapter === activeChapter}
-            className={`rounded-full border px-3 py-1 text-caption font-medium transition-colors ${
-              item.chapter === activeChapter
-                ? "border-ink bg-ink text-white"
-                : "border-line bg-white text-ink-secondary hover:bg-surface-muted"
-            }`}
-          >
-            {item.chapter} · {item.kc_count}
-          </button>
-        ))}
-      </div>
-
-      {layout && layout.nodes.length > 0 && (
+      )}
+      {layout && layout.edges.length > 0 && (
         <div className="mt-3 overflow-x-auto pb-2" data-testid="kb-kc-graph-scroll">
           <div className="relative min-w-max" style={{ width: layout.width, height: layout.height }}>
             <svg
@@ -121,34 +133,12 @@ export function KcGraphPanel({ kbId }: { kbId: string }) {
                 />
               ))}
             </svg>
-            {layout.nodes.map(({ node, x, y, external }) => (
-              <button
-                key={node.kc_id}
-                type="button"
-                onClick={() => setSelectedKc(node.kc_id)}
-                aria-pressed={selectedKc === node.kc_id}
-                style={{ left: x, top: y, width: NODE_W, height: NODE_H }}
-                aria-label={`查看讲解：${node.kc_name}，${node.evidence_state_label}${
-                  node.band ? `，${node.band}` : ""
-                }${external ? "，跨章前置" : ""}`}
-                className={`absolute overflow-hidden rounded-xl border px-3 py-2 text-left transition-colors hover:border-brand-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${
-                  STATE_BOX[node.evidence_state] ?? STATE_BOX.unobserved
-                }${selectedKc === node.kc_id ? " ring-2 ring-brand-500 ring-offset-1" : ""}`}
-              >
-                <span className="block truncate text-body-sm font-semibold text-ink">{node.kc_name}</span>
-                <span className="mt-1 block truncate text-caption text-ink-muted">
-                  {node.band ?? node.evidence_state_label}
-                </span>
-                {external && (
-                  <span className="mt-1 block truncate text-caption text-brand-700">跨章前置</span>
-                )}
-              </button>
-            ))}
+            {layout.nodes.map((node) => renderNode(node, true))}
           </div>
         </div>
       )}
 
-      {selectedKc && (
+      {selectedKc && layout?.nodes.some(({ node }) => node.kc_id === selectedKc) && (
         <div className="mt-4 border-t border-line pt-4">
           <KcExplanationPanel key={selectedKc} kbId={kbId} kcId={selectedKc} />
         </div>

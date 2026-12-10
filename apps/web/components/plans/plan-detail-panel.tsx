@@ -69,6 +69,7 @@ type PlanDetailPanelProps = {
   goal: string;
   status: "active" | "completed" | "archived";
   budgetHours: number;
+  requestedTaskId?: string | null;
   /** 计划列表刷新回调（任务完成/调整后可让外层同步进度摘要） */
   onChanged?: () => void;
   /**
@@ -83,11 +84,27 @@ export function PlanDetailPanel(props: PlanDetailPanelProps) {
   return <PlanDetailContent key={props.planId} {...props} />;
 }
 
+function findTaskLocation(plan: PlanDetail, taskId: string): DrawerLocation | null {
+  for (const day of flattenDays(plan.structure)) {
+    const task = day.tasks.find((item) => item.task_id === taskId);
+    if (task) return {
+      task,
+      day: day.day,
+      stageName: day.stageName,
+      planId: plan.id,
+      planKbId: plan.kb_id,
+      readOnly: plan.status !== "active",
+    };
+  }
+  return null;
+}
+
 function PlanDetailContent({
   planId,
   goal,
   status,
   budgetHours,
+  requestedTaskId,
   onChanged,
   onRegenerate,
 }: PlanDetailPanelProps) {
@@ -95,6 +112,7 @@ function PlanDetailContent({
   const [pendingKeys, setPendingKeys] = useState<Set<string>>(new Set());
   const pendingStatuses = useRef(new Map<string, PlanTaskStatus>());
   const [openTask, setOpenTask] = useState<DrawerLocation | null>(null);
+  const [dismissedTaskId, setDismissedTaskId] = useState<string | null>(null);
   const [taskBanner, setTaskBanner] = useState<string | null>(null);
   const [adjusting, setAdjusting] = useState(false);
   const [adjustResult, setAdjustResult] = useState<PlanAdjustResult | null>(null);
@@ -279,26 +297,18 @@ function PlanDetailContent({
   };
 
   const openDependencyTask = (taskId: string) => {
-    if (!detail) return;
-    for (const stage of detail.structure.stages) {
-      for (const day of stage.days ?? []) {
-        const task = (day.tasks ?? []).find((item) => item.task_id === taskId);
-        if (task) {
-          setOpenTask({
-            task,
-            stageName: stage.name,
-            day: day.day,
-            planId: detail.id,
-            planKbId: detail.kb_id,
-            readOnly: detail.status !== "active",
-          });
-          return;
-        }
-      }
-    }
+    if (detail) setOpenTask(findTaskLocation(detail, taskId));
   };
 
   const view = detail;
+  const linkedTask = view && requestedTaskId && requestedTaskId !== dismissedTaskId
+    ? findTaskLocation(view, requestedTaskId)
+    : null;
+  const activeTask = openTask ?? linkedTask;
+  const closeTask = () => {
+    setOpenTask(null);
+    setDismissedTaskId(requestedTaskId ?? null);
+  };
   const currentStatus = view?.status ?? status;
 
   // 逾期概览（T1-2）：只统计仍待办的逾期任务，避免把已完成的旧任务误报为"逾期"。
@@ -338,6 +348,11 @@ function PlanDetailContent({
           </span>
         }
       >
+        {view?.grounding_status === "kb_grounded" && (
+          <p className="mb-3 text-body-sm text-ink-secondary">
+            按「{view.kb_name ?? "当前课程"}」的教材制定。点开阅读任务可读原文和 AI 讲解。
+          </p>
+        )}
         {view?.plan_mode === "goal_only" && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning-200 bg-warning-50 px-3.5 py-3">
             <div>
@@ -578,14 +593,14 @@ function PlanDetailContent({
         ) : null}
 
         {view?.provisional_concepts?.length ? (
-          <section
-            aria-label="计划里的临时概念"
-            className="mb-4 min-w-0 rounded-xl border border-dashed border-line-strong bg-surface-muted/40 p-3 sm:p-4"
+          <details
+            className="mb-4 min-w-0 rounded-xl border border-line bg-surface-muted/40 px-3 py-2"
           >
-            <h3 className="text-body-sm font-semibold text-ink">计划里的临时概念</h3>
+            <summary className="cursor-pointer text-body-sm font-medium text-ink">
+              {view.plan_mode === "course_bound" ? "查看待关联的课程知识点" : "查看计划主题"}
+            </summary>
             <p className="mt-1 text-caption text-ink-muted">
-              这些概念还没有资料里的知识点承接，所以不在上面的依赖图里，也不计入掌握度。
-              上传或关联相关资料后，它们才会归并成正式知识点。
+              你可以按当前计划学习。统计掌握度需要先关联课程知识点，再收集有效作答记录。
             </p>
             <ul className="mt-2 flex flex-wrap gap-2">
               {view.provisional_concepts.map((item) => (
@@ -600,7 +615,7 @@ function PlanDetailContent({
             {view.status === "active" && (view.anchorable_concepts ?? 0) > 0 && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
                 <p className="min-w-0 text-caption leading-5 text-emerald-700">
-                  资料已更新：其中 {view.anchorable_concepts} 个临时概念现在能匹配到课程知识点。确认后会建立持久对应并从临时列表移除；掌握度仍只由真实作答证据更新。
+                  现在有 {view.anchorable_concepts} 个主题可以关联到课程知识点。
                 </p>
                 <button
                   type="button"
@@ -608,19 +623,19 @@ function PlanDetailContent({
                   onClick={() => void reAnchor()}
                   className="shrink-0 rounded-control border border-emerald-300 bg-white px-3 py-1.5 text-caption font-medium text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {reAnchoring ? "锚定中…" : "重新锚定"}
+                  {reAnchoring ? "正在关联…" : "关联知识点"}
                 </button>
               </div>
             )}
             {view.kb_id && (
               <Link
-                href={`/courses/${view.kb_id}`}
+                href={`/courses/${view.kb_id}?tab=materials&from=${encodeURIComponent(`/courses/${view.kb_id}?tab=plan&plan_id=${view.id}`)}`}
                 className="mt-3 inline-flex items-center gap-1 rounded-control border border-line-strong bg-white px-3 py-1.5 text-caption font-medium text-ink transition-colors hover:bg-surface-muted"
               >
-                去补充或增强资料 →
+                查看课程资料 →
               </Link>
             )}
-          </section>
+          </details>
         ) : null}
 
         {detailError && (
@@ -653,14 +668,15 @@ function PlanDetailContent({
         <ErrorBanner message={taskBanner} onClose={() => setTaskBanner(null)} />
       )}
 
-      {openTask && (
+      {activeTask && (
         <PlanTaskDrawer
-          location={openTask}
-          onClose={() => setOpenTask(null)}
+          key={activeTask.task.task_id}
+          location={activeTask}
+          onClose={closeTask}
           onCompleted={(result) => {
             // 最后一个任务完成后计划已不可再执行；关闭旧抽屉，避免继续携带已完成计划的归因链接。
             if (result.plan_status !== "active") {
-              setOpenTask(null);
+              closeTask();
               setPendingKeys(new Set());
             }
             setDetailKey((key) => key + 1);

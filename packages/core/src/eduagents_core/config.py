@@ -11,6 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 RegistrationMode = Literal["closed", "invite", "open"]
 RegistrationModeSource = Literal["REGISTRATION_MODE", "PUBLIC_REGISTRATION", "default"]
+DEFAULT_HARNESS_CONTEXT_WINDOW_TOKENS = 1_000_000
 _DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 _DEEPSEEK_FLASH = "deepseek-flash"
 
@@ -161,8 +162,10 @@ class Settings(BaseSettings):
     gateway_timeout_seconds: float = 60.0
     harness_timeout_seconds: float = Field(default=180.0, gt=0, le=600)
     harness_max_concurrency: int = Field(default=8, ge=1, le=32)
-    harness_max_model_calls: int = Field(default=16, ge=2, le=40)
-    harness_context_window_tokens: int = Field(default=32768, ge=4096, le=262144)
+    harness_max_model_calls: int = Field(default=24, ge=2, le=40)
+    harness_context_window_tokens: int = Field(
+        default=DEFAULT_HARNESS_CONTEXT_WINDOW_TOKENS, ge=4096, le=1_000_000,
+    )
     worker_max_jobs: int = Field(default=10, ge=1, le=64)
     plan_generation_mode: Literal["guided", "single", "team"] = "guided"
     agent_collaboration_enabled: bool = True
@@ -453,8 +456,12 @@ class Settings(BaseSettings):
     local_storage_dir: str = ""  # 空 -> ~/.local/share/eduagents/objects
 
     # --- retrieval (M2, 每个策略独立开关供消融) ---
-    retrieval_candidate_k: int = 20
-    retrieval_final_k: int = 5
+    retrieval_candidate_k: int = 64
+    retrieval_final_k: int = 8
+    retrieval_max_queries_per_call: int = Field(default=4, gt=0)
+    retrieval_max_queries_per_turn: int = Field(default=12, gt=0)
+    retrieval_max_evidence_chunks: int = Field(default=32, gt=0)
+    retrieval_max_read_chunks: int = Field(default=12, gt=0)
     rrf_k: int = 60
     retrieval_enable_sparse: bool = True
     retrieval_enable_rerank: bool = True

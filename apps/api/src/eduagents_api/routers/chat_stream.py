@@ -87,10 +87,23 @@ async def _persist_assistant(c: _ChatStreamContext, text: str,
     final: ChatResult | None,
     citations: list[dict],
     extra_meta: dict | None = None,
-):
+) -> str:
+    message_id = uuid.uuid4()
+    metadata = extra_meta or {}
+    profile = c.profile
+    answer_profile = {}
+    if not profile.empty and not any(metadata.get(key) for key in ("cache", "blocked", "refused", "truncated")):
+        answer_profile = {
+            "answer_profile": {
+                "explanation_style": profile.explanation_style,
+                "verbosity": profile.verbosity,
+                "weak_points": profile.weak_points,
+            },
+        }
     async with tenant_session(c.ctx.tenant_id) as session:
         session.add(
             ChatMessage(
+                id=message_id,
                 tenant_id=c.ctx.tenant_id,
                 session_id=c.session_id,
                 role="assistant",
@@ -102,10 +115,12 @@ async def _persist_assistant(c: _ChatStreamContext, text: str,
                     "citations": citations,
                     "chat_mode": c.chat_mode,
                     "kb_ids": [str(item) for item in c.kb_ids],
-                    **(extra_meta or {}),
+                    **answer_profile,
+                    **metadata,
                 },
             )
         )
+    return str(message_id)
 
 
 async def _event_stream(c: _ChatStreamContext):
@@ -172,7 +187,7 @@ async def _event_stream(c: _ChatStreamContext):
                 if hit is not None:
                     await fill.aclose()
                     # P0-6: 命中答案先落库再下发, 中途断流也不丢
-                    await _persist_assistant(c,
+                    message_id = await _persist_assistant(c,
                         hit.answer,
                         None,
                         hit.citations,
@@ -229,6 +244,7 @@ async def _event_stream(c: _ChatStreamContext):
                         "data": _sse(
                             {
                                 "session_id": str(session_id),
+                                "message_id": message_id,
                                 "citations": len(hit.citations),
                                 "refused": False,
                                 "route": "kb",
@@ -472,7 +488,7 @@ async def _event_stream(c: _ChatStreamContext):
                     "data": _sse({"text": safe, "attempt": attempt}),
                 }
                 answer_parts = [safe]
-                await _persist_assistant(c,
+                message_id = await _persist_assistant(c,
                     safe,
                     None,
                     [],
@@ -484,6 +500,7 @@ async def _event_stream(c: _ChatStreamContext):
                     "data": _sse(
                         {
                             "session_id": str(session_id),
+                            "message_id": message_id,
                             "citations": 0,
                             "refused": False,
                             "route": chat_mode,
@@ -530,7 +547,7 @@ async def _event_stream(c: _ChatStreamContext):
                         "event": "token",
                         "data": _sse({"text": chunk, "attempt": attempt}),
                     }
-            await _persist_assistant(c,
+            message_id = await _persist_assistant(c,
                 answer,
                 None,
                 citations,
@@ -589,6 +606,7 @@ async def _event_stream(c: _ChatStreamContext):
                 "data": _sse(
                     {
                         "session_id": str(session_id),
+                        "message_id": message_id,
                         "citations": len(citations),
                         "selected_citations": citations,
                         "refused": state.get("refused", False),
@@ -774,7 +792,7 @@ async def _event_stream(c: _ChatStreamContext):
                 "data": _sse({"text": safe, "attempt": 1}),
             }
             answer_parts = [safe]
-            await _persist_assistant(c,
+            message_id = await _persist_assistant(c,
                 safe,
                 final,
                 citations,
@@ -786,6 +804,7 @@ async def _event_stream(c: _ChatStreamContext):
                 "data": _sse(
                     {
                         "session_id": str(session_id),
+                        "message_id": message_id,
                         "citations": len(citations),
                         "usage": {},
                     }
@@ -793,7 +812,7 @@ async def _event_stream(c: _ChatStreamContext):
             }
             return
         answer = "".join(answer_parts)
-        await _persist_assistant(c,
+        message_id = await _persist_assistant(c,
             answer, final, citations, extra_meta={"chat_mode": chat_mode}
         )
         persisted = True
@@ -802,6 +821,7 @@ async def _event_stream(c: _ChatStreamContext):
             "data": _sse(
                 {
                     "session_id": str(session_id),
+                    "message_id": message_id,
                     "citations": len(citations),
                     "usage": {
                         "cost_cny": final.cost_cny if final else 0.0,

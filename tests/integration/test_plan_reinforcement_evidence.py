@@ -9,6 +9,7 @@ from eduagents_api import grading
 from eduagents_api.db import tenant_session
 from eduagents_api.models import (
     Attempt,
+    KcEdge,
     KnowledgeBase,
     KnowledgeComponent,
     MasteryLog,
@@ -25,7 +26,9 @@ from .test_plan_errors import _register_login, _structure, _uid
 pytestmark = requires_services
 
 
-async def _seed_reinforcement(client, response_topics, history_topics, *, short_topics=()):
+async def _seed_reinforcement(
+    client, response_topics, history_topics, *, short_topics=(), matrix_is_prerequisite=False,
+):
     email = f"reinforcement-{uuid.uuid4().hex}@test.eduagents.cn"
     headers = await _register_login(client, email)
     uid = await _uid(email)
@@ -34,11 +37,19 @@ async def _seed_reinforcement(client, response_topics, history_topics, *, short_
         session.add(kb)
         await session.flush()
         topics = {name: KnowledgeComponent(tenant_id=uid, kb_id=kb.id, canonical_name=name)
-                  for name in ("链式法则", "矩阵运算")}
+                  for name in ("链式法则", "矩阵运算", "反向传播")}
         session.add_all(topics.values())
+        await session.flush()
+        prerequisites = ["链式法则", "矩阵运算"] if matrix_is_prerequisite else ["链式法则"]
+        session.add_all(
+            KcEdge(tenant_id=uid, from_kc=topics[name].id, to_kc=topics["反向传播"].id,
+                   type="prerequisite") for name in prerequisites
+        )
+        structure = _structure()
+        structure["stages"][0]["days"][0]["tasks"][0]["kc_names"] = ["反向传播：计算梯度"]
         plan = Plan(tenant_id=uid, user_id=uid, kb_id=kb.id, goal="掌握反向传播",
                     plan_mode="course_bound", grounding_status="unreferenced", budget_hours=2,
-                    structure_json=_structure())
+                    structure_json=structure)
         quiz = Quiz(tenant_id=uid, user_id=uid, kb_id=kb.id, title="课程随测", status="ready")
         session.add_all([plan, quiz])
         await session.flush()
@@ -74,7 +85,8 @@ async def _seed_reinforcement(client, response_topics, history_topics, *, short_
     ("scenario", "response_topics", "history_topics", "expected"),
     [
         ("wrong", [("链式法则", "B")], ["链式法则"], {"链式法则"}),
-        ("unrelated", [("链式法则", "B")], ["链式法则", "矩阵运算"], {"链式法则"}),
+        ("unrelated", [("链式法则", "B"), ("矩阵运算", "B")],
+         ["链式法则", "矩阵运算"], {"链式法则"}),
         ("correct_in_same_quiz", [("链式法则", "B"), ("矩阵运算", "A")],
          ["链式法则", "矩阵运算"], {"链式法则"}),
         ("unmapped", [(None, "B")], ["矩阵运算"], set()),
@@ -85,7 +97,7 @@ async def _seed_reinforcement(client, response_topics, history_topics, *, short_
 )
 async def test_quiz_reinforcement(client, scenario, response_topics, history_topics, expected):
     uid, headers, base, submit, responses = await _seed_reinforcement(
-        client, response_topics, history_topics
+        client, response_topics, history_topics, matrix_is_prerequisite=scenario == "correct_in_same_quiz",
     )
     posted = await client.post(submit, headers={**headers, "Idempotency-Key": "quiz-feedback"},
                                json={"answers": responses})
@@ -109,7 +121,7 @@ async def test_quiz_reinforcement(client, scenario, response_topics, history_top
         manual = await client.post(f"{base}/adjust", headers=headers)
         assert manual.status_code == 200, manual.text
         assert {name for task in manual.json()["inserted"] for name in task["kc_names"]} == {
-            "链式法则", "矩阵运算",
+            "链式法则",
         }
     if scenario == "regraded":
         # A corrected answer no longer supports this proposal even when old history is still weak.
@@ -141,6 +153,7 @@ async def test_reinforcement_on_grading_retry(client, monkeypatch, regraded):
         [("链式法则", "B"), ("矩阵运算", "B")],
         ["链式法则", "矩阵运算"],
         short_topics=("矩阵运算",),
+        matrix_is_prerequisite=True,
     )
     posted = await client.post(submit, headers=headers, json={"answers": responses})
     assert posted.status_code == 200, posted.text

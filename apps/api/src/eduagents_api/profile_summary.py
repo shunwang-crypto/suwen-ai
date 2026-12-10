@@ -113,6 +113,8 @@ class ProfileContext:
     summary: str = ""
     weak_points: list[str] = field(default_factory=list)
     mastered: list[str] = field(default_factory=list)
+    explanation_style: str | None = None
+    verbosity: str | None = None
 
     @property
     def empty(self) -> bool:
@@ -341,11 +343,17 @@ def _compose_summary(
         pref_parts = _pref_parts(prefs, include_interests=False)
         summary = "; ".join(parts + pref_parts) + "。"
         if len(summary) > SUMMARY_MAX_CHARS and parts:
+            pref_parts = []
             summary = "; ".join(parts) + "。"
     if len(summary) > SUMMARY_MAX_CHARS:
         summary = summary[: SUMMARY_MAX_CHARS - 1] + "…"
+    included_prefs = (prefs or {}) if pref_parts else {}
+    style = included_prefs.get("explanation_style")
+    verbosity = included_prefs.get("verbosity")
     return ProfileContext(
-        summary=summary, weak_points=[name for name, _p in weak], mastered=mastered
+        summary=summary, weak_points=[name for name, _p in weak], mastered=mastered,
+        explanation_style=style if style in EXPLANATION_STYLES else None,
+        verbosity=verbosity if verbosity in VERBOSITY_LEVELS else None,
     )
 
 
@@ -376,6 +384,8 @@ async def build_profile_context(
                     summary=str(data.get("summary", "")),
                     weak_points=[str(x) for x in data.get("weak_points") or []],
                     mastered=[str(x) for x in data.get("mastered") or []],
+                    explanation_style=data.get("explanation_style"),
+                    verbosity=data.get("verbosity"),
                 )
         except Exception:  # noqa: BLE001 — 缓存故障一律回源, 不阻塞问答
             log.warning("profile_summary_cache_get_failed", user_id=str(user_id))
@@ -407,6 +417,8 @@ async def build_profile_context(
                         "summary": ctx.summary,
                         "weak_points": ctx.weak_points,
                         "mastered": ctx.mastered,
+                        "explanation_style": ctx.explanation_style,
+                        "verbosity": ctx.verbosity,
                     }
                 ),
             )

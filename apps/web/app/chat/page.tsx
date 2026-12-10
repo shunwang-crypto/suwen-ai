@@ -14,6 +14,7 @@ import { ContextDrawer } from "@/components/chat/context-drawer";
 import { SessionList } from "@/components/chat/session-list";
 import { ApiError, apiJson } from "@/lib/api";
 import { isRetryablePollError, pollDelay } from "@/lib/polling";
+import { safeInternalPath } from "@/lib/safe-internal-path";
 import { ChatMode, ChatMsg } from "@/components/chat/chat-msg";
 import { MessageList } from "@/components/chat/message-list";
 import { Composer } from "@/components/chat/composer";
@@ -50,6 +51,8 @@ import {
 function ChatView() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const from = safeInternalPath(searchParams.get("from"), "");
+  const chatPath = from ? `/chat?from=${encodeURIComponent(from)}` : "/chat";
   // 会话与知识库
   const [sessions, setSessions] = useState<SessionOut[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
@@ -363,19 +366,19 @@ function ChatView() {
     const queued = searchParams.get("session");
     if (!queued || sessionsLoading) return;
     if (queued === activeSessionId) {
-      router.replace("/chat");
+      router.replace(chatPath);
       return;
     }
     if (!sessions.some((session) => session.id === queued)) {
-      router.replace("/chat");
+      router.replace(chatPath);
       return;
     }
     const timer = window.setTimeout(() => {
       void selectSession(queued);
-      router.replace("/chat");
+      router.replace(chatPath);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [searchParams, sessions, sessionsLoading, activeSessionId, selectSession, router]);
+  }, [searchParams, sessions, sessionsLoading, activeSessionId, selectSession, router, chatPath]);
 
   // 当前会话使用 SSE 或断流恢复。这里只跟踪切走后的会话。
   useEffect(() => {
@@ -452,9 +455,9 @@ function ChatView() {
     newChatRequestedRef.current = true;
     queueMicrotask(() => {
       newSession();
-      router.replace("/chat");
+      router.replace(chatPath);
     });
-  }, [newSession, router, searchParams]);
+  }, [newSession, router, searchParams, chatPath]);
 
   const renameSession = useCallback(
     async (id: string, title: string) => {
@@ -512,9 +515,9 @@ function ChatView() {
     // 触发级联渲染。不挂 cleanup —— 这是一次性动作，被 send 身份变化打断反而会丢发问。
     queueMicrotask(() => {
       void send(q);
-      router.replace("/chat");
+      router.replace(chatPath);
     });
-  }, [searchParams, send, router]);
+  }, [searchParams, send, router, chatPath]);
 
   const handleComposerKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -538,6 +541,7 @@ function ChatView() {
   // 回答评价 (0031 M2): 指纹取自该消息的 profile trace — 评的是"当时那版画像"
   const submitRating = useCallback(
     async (m: ChatMsg, rating: "good" | "bad", reason: string | null) => {
+      if (!m.messageId) return;
       const profileTrace = m.timeline.find(
         (item) => item.kind === "trace" && item.data?.type === "profile",
       );
@@ -550,7 +554,7 @@ function ChatView() {
         await apiJson("/api/profile/answer-ratings", {
           method: "POST",
           body: {
-            message_id: m.id,
+            message_id: m.messageId,
             rating,
             reason,
             weak_points: weakPoints,
@@ -559,6 +563,7 @@ function ChatView() {
         });
       } catch {
         // 评价是尽力而为: 失败不打断聊天, 也不弹错误 (下次可再评)
+        return;
       }
       setMessages((prev) =>
         prev.map((row) =>
@@ -704,6 +709,7 @@ function ChatView() {
           title={tutorMode ? (activeTutorThreadId ? activeSessionTitle : "辅导解题") : activeSessionTitle}
           citationCount={tutorMode ? 0 : panelCitations.length}
           onOpenCitations={() => setCitationsOpen(true)}
+          from={from}
         />
 
         {banner && (

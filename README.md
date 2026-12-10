@@ -53,7 +53,8 @@ npm --prefix apps/web run dev
 | 场景 | 已记录结果 | 范围 |
 | --- | --- | --- |
 | 教材检索消融 | 纯向量到混合检索，正确来源排第一从 41/54 到 48/54，MRR 从 0.8500 到 0.9290。 | 三本合成教材的 54 道可答题。[语料与复现方式](docs/development.md#教材检索与-ollama) |
-| 计划交付对照 | 版本复测中直接生成 0/12 满足全部程序约束，Guided Harness 12/12。Guided 共用 26 次生成调用，平均每份 2.17 次。 | 同一 Qwen 4B 的 12 道计划约束题。[实测记录](eval/results/coverage-and-retrieval.json) · [复现方式](docs/development.md) |
+| 计划交付对照 | 直接生成 1/4 同时通过程序约束和目标覆盖检查，单次生成活动后由程序排课和 Guided Harness 均为 4/4。 | 同一 DeepSeek Flash 和四道自编题。[逐题记录](eval/results/coverage-and-retrieval.json) · [复现方式](docs/development.md#deepseek-flash-计划对照) |
+| 计划保存恢复 | 注入一次保存失败并重启 API 运行时。两次并发确认返回同一计划 ID，只保存一份计划，恢复阶段增加 0 次模型调用。 | 原生 SDK、隔离 PostgreSQL 和可控模型响应。[集成测试](tests/integration/test_harness_recovery.py) |
 | 学习证据审计 | 20 条掌握度变更均能追溯到真实作答或复习。 | 四门自编课程的端到端验证。[评测数据](eval/results/course-learning.json) |
 
 检索实验的命令、课程问答回归和并发重放故障测试见[开发与评测指南](docs/development.md)。

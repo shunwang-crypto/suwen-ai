@@ -4,6 +4,9 @@
 // 展开历史（桌面折叠态）/ 打开会话列表（移动端）/ 当前会话标题 /
 // 引用入口（移动与窄屏，桌面由右侧常驻面板承担）。
 
+import Link from "next/link";
+import { returnLabel } from "@/lib/safe-internal-path";
+
 export function ChatToolbar({
   historyCollapsed,
   onExpandHistory,
@@ -11,6 +14,7 @@ export function ChatToolbar({
   title,
   citationCount,
   onOpenCitations,
+  from,
 }: {
   historyCollapsed: boolean;
   onExpandHistory: () => void;
@@ -18,6 +22,7 @@ export function ChatToolbar({
   title: string;
   citationCount: number;
   onOpenCitations: () => void;
+  from?: string;
 }) {
   return (
     <div className="flex h-14 shrink-0 items-center gap-3 border-b border-line bg-canvas px-5">
@@ -60,6 +65,12 @@ export function ChatToolbar({
       </h1>
 
       <span className="flex-1" />
+
+      {from && (
+        <Link href={from} className="shrink-0 rounded-control border border-line px-2.5 py-1.5 text-caption font-medium text-brand-700 hover:bg-brand-50">
+          ← {returnLabel(from)}
+        </Link>
+      )}
 
       {citationCount > 0 && (
         <button

@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { useRouter } from "next/navigation";
+import { returnLabel } from "@/lib/safe-internal-path";
 
 export interface FocusProgress {
   label: string;
@@ -95,7 +96,7 @@ export function FocusShell({
             onClick={exit}
             className="shrink-0 rounded-control border border-line-strong bg-white px-3 py-1.5 text-body-sm font-medium text-ink-secondary transition-colors hover:border-ink-muted hover:text-ink"
           >
-            退出
+            {returnLabel(from)}
           </button>
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto">

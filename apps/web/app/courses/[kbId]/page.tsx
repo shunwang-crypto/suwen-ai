@@ -18,6 +18,7 @@ import { PlanDetailPanel } from "@/components/plans/plan-detail-panel";
 import { ApiError, apiJson } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { setPageTitle } from "@/lib/page-title";
+import { returnLabel, safeInternalPath } from "@/lib/safe-internal-path";
 import type { KbOut, PlanListItem } from "@/lib/types";
 
 const TABS = [
@@ -50,10 +51,12 @@ function rememberRecentCourse(userId: string, kbId: string) {
 function CoursePlanTab({
   kbId,
   requestedPlanId,
+  requestedTaskId,
   onPlanChanged,
 }: {
   kbId: string;
   requestedPlanId?: string | null;
+  requestedTaskId?: string | null;
   /** 计划变更（任务勾选/归档/重锚）后通知外层同步顶栏概览。 */
   onPlanChanged?: () => void;
 }) {
@@ -103,10 +106,10 @@ function CoursePlanTab({
     return (
       <EmptyState
         title="这门课还没有学习计划"
-        description="到「学习计划」页填写目标，选择这门课作为范围即可生成。"
+        description="填写学习目标和每天可投入的时间，生成一份基于本课程资料的计划。"
         illustration="map"
       >
-        <Link href={`/plans?create=1&mode=course_bound&kb=${encodeURIComponent(kbId)}`} className="mt-2 inline-flex h-9 items-center rounded-control bg-ink px-4 text-[13px] font-semibold text-white">
+        <Link href={`/plans?create=1&mode=course_bound&kb=${encodeURIComponent(kbId)}&from=${encodeURIComponent(`/courses/${kbId}?tab=plan`)}`} className="mt-2 inline-flex h-9 items-center rounded-control bg-ink px-4 text-[13px] font-semibold text-white">
           去制定学习计划
         </Link>
       </EmptyState>
@@ -120,6 +123,7 @@ function CoursePlanTab({
       goal={plan.goal}
       status={plan.status}
       budgetHours={plan.budget_hours}
+      requestedTaskId={requestedPlanId === plan.id ? requestedTaskId : null}
       onChanged={onPlanChanged}
     />
   );
@@ -133,8 +137,14 @@ function CourseWorkspaceView() {
   const { user } = useAuth();
   const rawTab = searchParams.get("tab");
   const requestedPlanId = searchParams.get("plan_id");
+  const requestedTaskId = searchParams.get("task_id");
   const tab: TabKey =
     rawTab === "guide" || rawTab === "plan" || rawTab === "graph" ? rawTab : "materials";
+  const backTo = safeInternalPath(searchParams.get("from"), "/courses");
+  const coursePath = `/courses/${kbId}`;
+  const originParams = new URLSearchParams(searchParams.toString());
+  const originQuery = originParams.toString();
+  const from = encodeURIComponent(originQuery ? `${coursePath}?${originQuery}` : coursePath);
 
   const [kb, setKb] = useState<KbOut | null>(null);
   const [kbError, setKbError] = useState<string | null>(null);
@@ -209,6 +219,9 @@ function CourseWorkspaceView() {
   return (
     <div className="mx-auto w-full max-w-[1100px] space-y-4 px-5 py-5 sm:px-7 lg:px-8 lg:py-6">
       {kbError && <ErrorBanner message={kbError} />}
+      <Link href={backTo} className="inline-flex text-body-sm font-medium text-brand-700 hover:underline">
+        ← {backTo === "/courses" ? "返回课程列表" : returnLabel(backTo)}
+      </Link>
       <header className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-4">
         <div className="min-w-0">
           <p className="text-caption text-ink-muted">课程</p>
@@ -227,8 +240,8 @@ function CourseWorkspaceView() {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Link href={`/plans?create=1&mode=course_bound&kb=${encodeURIComponent(kbId)}`} className="h-9 rounded-control border border-line-strong bg-white px-4 text-body-sm font-medium leading-9 text-ink-secondary hover:border-brand-300 hover:text-brand-700">制定计划</Link>
-          <Link href={`/chat?new=1&kb=${encodeURIComponent(kbId)}`} className="h-9 rounded-control bg-brand-600 px-4 text-body-sm font-medium leading-9 text-white hover:bg-brand-800">问这门课</Link>
+          <Link href={`/plans?create=1&mode=course_bound&kb=${encodeURIComponent(kbId)}&from=${from}`} className="h-9 rounded-control border border-line-strong bg-white px-4 text-body-sm font-medium leading-9 text-ink-secondary hover:border-brand-300 hover:text-brand-700">制定课程计划</Link>
+          <Link href={`/chat?new=1&kb=${encodeURIComponent(kbId)}&from=${from}`} className="h-9 rounded-control bg-brand-600 px-4 text-body-sm font-medium leading-9 text-white hover:bg-brand-800">问这门课</Link>
         </div>
       </header>
 
@@ -285,7 +298,7 @@ function CourseWorkspaceView() {
         ))}
       {tab === "graph" && <KcGraphPanel key={kbId} kbId={kbId} />}
 
-      {tab === "plan" && <CoursePlanTab kbId={kbId} requestedPlanId={requestedPlanId} onPlanChanged={refreshSummary} />}
+      {tab === "plan" && <CoursePlanTab kbId={kbId} requestedPlanId={requestedPlanId} requestedTaskId={requestedTaskId} onPlanChanged={refreshSummary} />}
     </div>
   );
 }

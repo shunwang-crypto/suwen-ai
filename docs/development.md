@@ -278,7 +278,9 @@ EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --vector-backend qdrant 
 
 教育任务由原生 DSH 运行，领域工具定义教学规则；单次评分/评审服务仍可直接使用网关。
 `HARNESS_TIMEOUT_SECONDS` 默认 180 秒，`HARNESS_MAX_CONCURRENCY` 默认 8，
-`HARNESS_MAX_MODEL_CALLS` 默认 16，`HARNESS_CONTEXT_WINDOW_TOKENS` 默认 32768。
+`HARNESS_MAX_MODEL_CALLS` 默认 24，`HARNESS_CONTEXT_WINDOW_TOKENS` 随默认的 DeepSeek Flash 设为 1000000。
+切换到上下文更小的模型时，将窗口设为该模型的实际容量。
+Harness 原生会话档案上限为 32 MiB。
 示例配置将根会话并发设为 2、全局子 Agent 并发设为 1、Worker 并发作业数设为 2。
 自动压缩请求也计入模型调用上限。超时和取消回收子进程并保存可用原生检查点。
 SDK 处于预览阶段，升级时同时验证 profile patch、原生日志、压缩及工具协议。
@@ -423,6 +425,38 @@ flock .eduagents-check.lock python -m eval.run_agent_ablation \
 加入要求覆盖检查后，同模型对照中单次活动生成通过原题 10/12、新题 2/4，Guided 分别通过 12/12 和 3/4。
 DeepSeek Flash 关闭思考后通过了两道定向活动返工题。默认架构保持 Guided。[评测记录](../eval/results/coverage-and-retrieval.json)
 
+### DeepSeek Flash 计划对照
+
+2026 年 12 月 11 日，使用 DeepSeek Flash、`edu-v2` 和官方 SDK `0.2.2rc2`，
+在四道计划题上各运行一次。三组使用同一模型和教材片段，评审也使用 DeepSeek Flash。
+每组的生成开销单独计量。
+
+| 方案 | 程序约束及明确要求均通过 | 草案生成调用合计 | 到达草案的中位耗时 |
+| --- | --- | --- | --- |
+| 直接生成完整计划 | 1/4 | 4 | 4.29 秒 |
+| 单次生成活动后由程序排课 | 4/4 | 4 | 1.85 秒 |
+| Guided Harness | 4/4 | 19 | 9.86 秒 |
+
+四题使用固定教材片段，耗时覆盖云模型和评测运行，生产检索与数据库确认另行验证。
+Guided 的三份草案出现工具参数或活动校验错误，经过返工通过。
+同模型裁判给三组都判为 4/4 及格，程序检查识别出了直接生成的三个失败。
+实验覆盖自编题，采用每组每题一次请求序列。[逐题数据和输入指纹](../eval/results/coverage-and-retrieval.json)
+
+~~~bash
+PLAN_GENERATION_MODE=guided EDUCATION_PROMPT_VERSION=edu-v2 AGENT_COLLABORATION_MAX_PARALLEL=1 \
+flock .eduagents-check.lock python -m eval.run_agent_ablation \
+  --live --golden eval/golden_set/plan-activities-holdout.jsonl \
+  --architecture direct --architecture activities --architecture default \
+  --repetitions 1 --max-calls 90 --max-cost-cny 2 --output /tmp/suwen-deepseek-plan.json
+~~~
+
+确认保存的恢复测试使用原生 SDK 和隔离数据库。测试在确认检查点提交后、计划事务提交前注入故障，
+重启 API 运行时，再并发发出两次确认。检查点保留原稿，恢复过程复用计划 ID 和已确认内容。
+
+~~~bash
+make test-integration TEST=tests/integration/test_harness_recovery.py::test_confirmed_plan_survives_failed_save_restart_and_concurrent_replay
+~~~
+
 在框定教材索引与模型后，可独立测候选深度和引文选择。该脚本在导入收据所指向的 Milvus 课程上
 比较三组设置，逐题记录稠密、稀疏、融合与最终排名，分别统计回答生成和引文选择的模型调用。
 GPU 计时题还记录两段标注原文的排名。默认跑完整题集的检索与标记为 `live` 的问答。
@@ -436,6 +470,10 @@ flock .eduagents-check.lock python -m eval.compare_course_retrieval \
 
 向量库和嵌入保持一致时，可用官方 DeepSeek Flash、关闭思考模式复测回答。将密钥放在
 `DEEPSEEK_API_KEY` 环境变量中，或使用已指向官方 API 的 `STANDARD_API_KEY`。
+默认每路召回 64 个候选，最终每次检索返回 8 个片段。知识库工具单次最多执行 4 条查询，
+每轮最多执行 12 条，累计保留 32 个片段。读取已找到的原文时单次最多返回 12 个片段。
+评测入口默认沿用应用的窗口和返回片段数。复现此前的比较条件可传入
+`--context-window-tokens 8192 --final-k 5`。报告会记录实际使用的值。
 
 ~~~bash
 python -m eval.compare_course_retrieval --deepseek --profile 64 \
@@ -495,6 +533,9 @@ make test-migration TEST=tests/integration/test_migration_0041.py
 13 个本地案例覆盖跨会话召回、知识更新、用户纠正、过期、抑制和无证据时返回空。
 这不是 LongMemEval 官方分数，也不能证明真实模型提取或讲解质量；数据库集成测试验证
 本人/课程隔离和后台删除竞态，原生 Harness 测试验证记忆工具与归档失效。
+普通聊天和课程问答共用记忆工具。纠正后的新原话与旧记录冲突时，两条观察一并返回供确认。
+语义召回将已计算的记忆向量按内容、版本和模型配置存入 PostgreSQL。首次使用按批补齐，
+超时时保留已完成批次。候选向量齐备后只计算问题向量。
 比较前校验候选声明的父版本；调优和留出输入不得重复。真实费用、按任务质量及失败原因
 写入 JSON 报告，桩模型不会生成有效质量分数。质量比较仍需要教师检查实际教学表现。
 

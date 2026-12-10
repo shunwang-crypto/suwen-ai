@@ -5,11 +5,12 @@ import unicodedata
 
 _IOU_CONDITION = re.compile(
     r"(?P<identical>完全(?:重合|重叠|相同|一致)|一模一样|两个框相同)"
-    r"|(?P<disjoint>不(?:相交|交叠|重叠)|无(?:交集|重叠)|没有(?:交集|重叠|相交)|交集为空)"
+    r"|(?P<disjoint>不(?:相交|交叠|重叠)|无(?:交集|重叠|重合)|没有(?:交集|重叠|重合|相交)|交集为空)"
 )
 _NUMBER = r"(?<![\d.+-])(?:\d+(?:\.\d+)?|[一零])(?![\d.%])"
 _BOUNDARY_VALUE = re.compile(_NUMBER)
-_IOU_VALUE = re.compile(r"(?:IoU|交并比)\s*[)}]?\s*(?:的值)?\s*(?:=|等于|为|是|取)\s*" + f"({_NUMBER})", re.I)
+_IOU_VALUE = re.compile(r"(?:IoU|交并比|比值)\s*[)}]?\s*(?:的值)?\s*(?:=|等于|为|是|取)\s*" + f"({_NUMBER})", re.I)
+_VALUE_BEFORE_CONDITION = re.compile(f"({_NUMBER})" + r"\s*(?:表示|代表|对应)")
 
 
 def _values(pattern, text):
@@ -29,12 +30,14 @@ def _iou_boundaries(text):
             continue
         context = None
         for clause in re.split(r"[,，]|而(?=[^，。；]{0,10}(?:交集|相交|重合|重叠))", sentence):
-            conditions = [item.lastgroup for item in _IOU_CONDITION.finditer(clause)]
+            conditions = list(_IOU_CONDITION.finditer(clause))
             if conditions:
-                context = conditions[0] if len(conditions) == 1 else None
+                context = conditions[0].lastgroup if len(conditions) == 1 else None
             if context is None:
                 continue
             values = _values(_IOU_VALUE, clause)
+            if not values and len(conditions) == 1:
+                values = _values(_VALUE_BEFORE_CONDITION, clause[:conditions[0].start()])
             if not values and (len(conditions) == 1 or re.match(r"\s*(?:则|所以|因此)?[为是=]", clause)):
                 remainder = _IOU_CONDITION.sub(" ", clause)
                 remainder = re.sub(r"一(?=[\u4e00-\u9fff])", "", remainder)

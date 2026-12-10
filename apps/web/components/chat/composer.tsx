@@ -190,7 +190,6 @@ export function Composer(props: ComposerProps) {
             onKeyDown={handleComposerKey}
             onPaste={handleComposerPaste}
             rows={1}
-            maxLength={8000}
             placeholder={streaming ? "正在生成回答…" : "给苏问发消息"}
             disabled={streaming}
             className="chat-composer-input my-2 min-h-6 min-w-0 flex-1 resize-none border-0 bg-transparent p-0 text-[15px] leading-6 text-ink outline-none placeholder:text-ink-muted focus-visible:outline-none disabled:text-ink-muted"

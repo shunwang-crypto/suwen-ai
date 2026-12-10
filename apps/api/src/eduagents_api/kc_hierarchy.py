@@ -94,9 +94,14 @@ def derive_chapter_map(
     多数决平票取章号靠前者 (chapter_sort_key), 保证同一语料两次推导结果一致;
     孤儿 KC 用前置邻居**已由 chunk 定章**的章节再多数决, 仍无 -> FALLBACK_CHAPTER。
     """
+    return vote_for_chapters(
+        [(chapter_from_heading(heading), ids) for heading, ids in chunk_rows], kc_ids, prereq_edges,
+    )
+
+
+def vote_for_chapters(chapter_rows, kc_ids, prereq_edges) -> dict[str, str]:
     votes: dict[str, Counter] = {}
-    for heading_path, chunk_kc_ids in chunk_rows:
-        chapter = chapter_from_heading(heading_path)
+    for chapter, chunk_kc_ids in chapter_rows:
         if not chapter:
             continue
         for kc_id in chunk_kc_ids or []:

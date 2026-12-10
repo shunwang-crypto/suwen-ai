@@ -239,11 +239,15 @@ async def test_fast_course_repair_passes_verification_feedback_to_cloud_model():
     await tools.handlers["search_knowledge_base"]({"queries": ["停止计时"]})
     denied = await tools.handlers["submit_answer"]({"answer": bad_claim, "source_ids": ["source"]})
     assert not denied["accepted"] and tools.should_repair_tool_call()
-    name, context, _ = tools.repair_tool_call()
+    name, context, parameters = tools.repair_tool_call()
     assert name == "submit_answer" and context["verification_errors"] == [bad_claim]
     assert [row["id"] for row in context["sources"]] == ["source"]
-    accepted = await tools.handlers[name]({"answer": f"{source.text} [来源 1]", "source_ids": ["source"]})
+    answer = f"{source.text}\n" * 1_300
+    assert len(answer) > 12_000
+    assert parameters["properties"]["answer"]["maxLength"] == 128_000
+    accepted = await tools.handlers[name]({"answer": answer + "[来源 1]", "source_ids": ["source"]})
     assert accepted["accepted"] and record.state["source_ids"] == ["source"]
+    assert record.state["answer"] == answer + "[1]"
 
 
 @pytest.mark.parametrize("tool_name", ["submit_quoted_answer", "submit_answer"])
@@ -423,6 +427,23 @@ async def test_sanitization_dedup_budgets_and_provider_independent_queries():
         await tools.search_web({"queries": [f"query {i}"]})
     assert tools._search_calls == 8
     assert FILTERED_MARKER in record.state["evidences"][0]["text"]
+
+
+async def test_kb_tools_use_the_expanded_search_and_read_budgets():
+    retrieval = FakeRetrieval([rr([chunk(f"{query}-{i}") for i in range(8)]) for query in range(12)])
+    tools, record, _ = qa_tools(state=init_state("导数", "kb"), retrieval=retrieval)
+    search = tools.handlers["search_knowledge_base"]
+    for start in (0, 4, 8):
+        queries = [f"query {i}" for i in range(start, start + 4)]
+        result = await search({"queries": [*queries, "extra query"]})
+        assert len(result["sources"]) == 32
+    assert len(retrieval.calls) == 12
+    assert "error" in await search({"queries": ["query 12"]})
+
+    read = tools.handlers["read_material"]
+    ids = [source["chunk_id"] for source in record.state["evidences"][:12]]
+    assert len((await read({"ids": ids}))["sources"]) == 12
+    assert not (await read({"ids": [*ids, "unknown"]}))["accepted"]
 
 
 async def test_followups_deduplicate_and_only_selected_sources_reach_reviewer():

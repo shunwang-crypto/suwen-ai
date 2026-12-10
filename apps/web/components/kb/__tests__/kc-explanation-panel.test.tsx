@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { KcExplanationPanel } from "@/components/kb/kc-explanation-panel";
@@ -18,6 +18,12 @@ const READY = {
   stale: false,
   stale_reason: null,
   blocks: [
+    {
+      type: "worked_example",
+      title: "跟着例子算一次",
+      content: "令 $f(x)=x^2$，然后计算两点间的变化率。\n\n- 让第二个点靠近第一个点。",
+      source_refs: ["chunk-1"],
+    },
     {
       type: "concept",
       title: "导数的定义",
@@ -44,7 +50,7 @@ const READY = {
       document: "微积分讲义.md",
       heading_path: "第二章 导数 > 2.1 定义",
       page_start: 12,
-      text: "…",
+      text: "教材里的导数定义。",
     },
   ],
 };
@@ -54,20 +60,20 @@ describe("知识点讲解面板", () => {
     apiJson.mockReset();
   });
 
-  it("渲染分块内容、类型标签与可核对的出处", async () => {
+  it("将正文和案例排成一篇讲解，同一出处只出现一次并可展开", async () => {
     apiJson.mockResolvedValue(READY);
     render(<KcExplanationPanel kbId="kb-1" kcId="kc-1" />);
 
     await waitFor(() => expect(screen.getByText("导数的定义")).toBeInTheDocument());
-    expect(screen.getByText("概念")).toBeInTheDocument();
-    expect(screen.getByText("结构图示")).toBeInTheDocument();
-    // 出处必须写明文档、章节与页码，学生能回原文核对；
-    // 两个 block 都引了同一片段 -> 两处各自标注出处（不合并、不省略）
-    expect(
-      screen.getAllByText(/出处：《微积分讲义\.md》 · 第二章 导数 > 2\.1 定义 · 第 12 页/),
-    ).toHaveLength(2);
-    // diagram 以节点 + 关系文字呈现，关系用节点标签而不是裸 id
-    expect(screen.getByText("原函数 → 导函数")).toBeInTheDocument();
+    const article = screen.getByRole("article");
+    expect(within(article).getByText("跟着例子算一次")).toBeInTheDocument();
+    expect(within(article).getByText("让第二个点靠近第一个点。")).toBeInTheDocument();
+    expect(within(article).getByText("原函数 → 导函数")).toBeInTheDocument();
+    const source = within(article).getByText(/《微积分讲义\.md》 · 第二章 导数 > 2\.1 定义 · 第 12 页/);
+    expect(source.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(source);
+    expect(source.closest("details")).toHaveAttribute("open");
+    expect(within(article).getByText("教材里的导数定义。")).toBeVisible();
   });
 
   it("没有讲解时不伪造内容，给出生成入口", async () => {
@@ -105,7 +111,7 @@ describe("知识点讲解面板", () => {
     apiJson.mockResolvedValue({ ...READY, stale: true, stale_reason: "material_changed" });
     render(<KcExplanationPanel kbId="kb-1" kcId="kc-1" />);
 
-    await waitFor(() => expect(screen.getByText(/资料已更新/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/教材已更新/)).toBeInTheDocument());
     expect(screen.getByText("导数的定义")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "重新生成" })).toBeInTheDocument();
   });
@@ -118,7 +124,7 @@ describe("知识点讲解面板", () => {
     });
     render(<KcExplanationPanel kbId="kb-1" kcId="kc-1" />);
 
-    await waitFor(() => expect(screen.getByText(/旧版教学契约/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/之前生成的讲解/)).toBeInTheDocument());
   });
 
   it("讲解按当前学情标注讲法依据", async () => {

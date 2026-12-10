@@ -2,8 +2,7 @@
 
 - POST /api/profile/answer-ratings: 对一条 AI 回答点 👍/👎; bad 档可带快捷原因
   (太啰嗦/太简略/没听懂/不是我想问的) — 原因就是天然的风格偏好信号;
-- 指纹分工: weak_points/profile_used 由前端从该消息的 profile trace 捕获;
-  style/verbosity 落库时由服务端按当前偏好补全 (M3 统计只需近似归属);
+- 画像指纹取自生成该回答时的服务端快照，旧消息仍可评分；
 - (user_id, message_id) 唯一: 同一条消息改主意 = UPDATE, 不堆行;
 - 提交后内联跑 maybe_update_preference_signal (纯 SQL 毫秒级, 失败不影响评分);
 - 这是画像遥测不是工单: 客服流程仍在 /api/feedback。
@@ -16,10 +15,11 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 
 from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited
-from ..models import AnswerRating, UserPreference
+from ..models import AnswerRating, ChatMessage, ChatSession
 from ..preference_signals import maybe_update_preference_signal
 from ..profile_summary import EXPLANATION_STYLES, VERBOSITY_LEVELS
 
@@ -69,47 +69,38 @@ async def submit_answer_rating(
 
     weak_points = [w[:_WEAK_POINT_CHARS] for w in body.weak_points][:_WEAK_POINTS_MAX]
     async with tenant_session(ctx.tenant_id) as session:
-        # 服务端补全风格指纹 (统计只需近似归属; 精确到次的快照成本不值得)
-        pref_row = await session.get(UserPreference, ctx.user_id)
-        fingerprint = {
-            "explanation_style": (
-                pref_row.explanation_style
-                if pref_row and pref_row.explanation_style in EXPLANATION_STYLES
-                else None
-            ),
-            "verbosity": (
-                pref_row.verbosity
-                if pref_row and pref_row.verbosity in VERBOSITY_LEVELS
-                else None
-            ),
-            "weak_points": weak_points,
-            "profile_used": bool(body.profile_used),
-        }
-        row: AnswerRating | None = None
+        profile = {}
         if message_id is not None:
-            row = (
-                await session.scalars(
-                    select(AnswerRating).where(
-                        AnswerRating.user_id == ctx.user_id,
-                        AnswerRating.message_id == message_id,
-                    )
+            meta = await session.scalar(
+                select(ChatMessage.meta_json).join(ChatSession).where(
+                    ChatMessage.id == message_id,
+                    ChatMessage.role == "assistant",
+                    ChatSession.user_id == ctx.user_id,
                 )
-            ).first()
-        if row is None:
-            row = AnswerRating(
-                tenant_id=ctx.tenant_id,
-                user_id=ctx.user_id,
-                message_id=message_id,
-                rating=body.rating,
-                reason=body.reason,
-                fingerprint=fingerprint,
             )
-            session.add(row)
-        else:
-            row.rating = body.rating
-            row.reason = body.reason
-            row.fingerprint = fingerprint
-        await session.flush()
+            if meta is None:
+                raise HTTPException(status_code=404, detail="NOT_FOUND")
+            profile = meta.get("answer_profile") or {}
+        style = profile.get("explanation_style")
+        verbosity = profile.get("verbosity")
+        fingerprint = {
+            "explanation_style": style if style in EXPLANATION_STYLES else None,
+            "verbosity": verbosity if verbosity in VERBOSITY_LEVELS else None,
+            "weak_points": profile.get("weak_points", weak_points),
+            "profile_used": bool(profile) or body.profile_used,
+            "style_source": "assistant_message" if style in EXPLANATION_STYLES else None,
+        }
+        changes = {"rating": body.rating, "reason": body.reason, "fingerprint": fingerprint}
+        stmt = insert(AnswerRating).values(
+            tenant_id=ctx.tenant_id, user_id=ctx.user_id, message_id=message_id, **changes,
+        )
+        if message_id is not None:
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[AnswerRating.user_id, AnswerRating.message_id],
+                index_where=AnswerRating.message_id.is_not(None),
+                set_=changes,
+            )
+        row = (await session.scalars(stmt.returning(AnswerRating))).one()
         payload = _row_out(row)
 
     # 内联统计 (M3): 纯 SQL, 失败只记日志 — 评分已提交, 不因统计回滚

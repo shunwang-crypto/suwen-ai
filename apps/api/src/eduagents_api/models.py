@@ -22,7 +22,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, REAL, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -1270,6 +1270,8 @@ class LearnerInsight(Base):
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="active", server_default="active"
     )
+    embedding_key: Mapped[str | None] = mapped_column(String(64), deferred=True, info={"export": False})
+    embedding: Mapped[list[float] | None] = mapped_column(ARRAY(REAL), deferred=True, info={"export": False})
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -1294,9 +1296,7 @@ class AnswerRating(Base):
 
     - 与 0004 feedback (工单) 分离: 这是画像信号, 不进客服队列;
     - (user_id, message_id) 部分唯一索引保证一条消息一条评价, 改主意走 UPDATE;
-    - fingerprint: 评分时的画像指纹 {style, verbosity, weak_points, profile_used} —
-      style/verbosity 由服务端落库时补全 (当前偏好), weak_points/profile_used
-      来自前端捕获的该消息 profile trace;
+    - fingerprint: 回答生成时的画像快照。仅有服务端风格来源的评分参与偏好统计;
     - M3 统计 (preference_signals.maybe_update_preference_signal) 只读本表,
       产出 preference_signal 洞察待用户确认, 绝不直接改偏好/掌握度;
     - PIPL: user_id FK CASCADE; RLS 同全库 tenant_isolation。

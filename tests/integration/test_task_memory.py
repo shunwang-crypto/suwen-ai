@@ -1,6 +1,7 @@
 """Real PostgreSQL recall, provenance, user controls and concurrent reflection."""
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime
 
@@ -8,18 +9,21 @@ from eduagents_api.db import tenant_session
 from eduagents_api.harness_runtime import PostgresTaskStore
 from eduagents_api.learner_memory import LearnerMemoryService
 from eduagents_api.models import (
+    ChatMessage,
     HarnessSession,
     KnowledgeComponent,
     LearnerInsight,
     LearnerMemoryPolicy,
 )
 from eduagents_api.services import persist_learner_insights
+from eduagents_core.gateway.base import ChatResult
 from eduagents_core.harness.task import TaskRecord
 from eduagents_worker.reflection import reflect_session
 from sqlalchemy import select
 
 from .conftest import requires_services
 from .test_insights_flow import _ctx, _FakeGateway, _register_login, _seed_kc_and_chat
+from .test_research_chat import events
 
 pytestmark = requires_services
 
@@ -155,3 +159,112 @@ async def test_hybrid_recall_falls_back_and_discards_results_after_concurrent_co
         release.set()
     result = await asyncio.wait_for(pending, 10)
     assert result["memory_changed"] and not result["memories"]
+
+
+async def test_chat_entry_points_recall_the_same_memory_and_ratings_keep_original_style(client):
+    user, headers = await _register_login(client, "memory-chat-rating")
+    kc_id, old_session = await _seed_kc_and_chat(uuid.UUID(user))
+    await reflect_session({}, user, user, old_session, gateway=_FakeGateway())
+    async with tenant_session(user) as session:
+        course = (await session.get(KnowledgeComponent, uuid.UUID(kc_id))).kb_id
+        legacy = ChatMessage(tenant_id=uuid.UUID(user), session_id=uuid.UUID(old_session),
+                             role="assistant", content="旧版回答", meta_json={})
+        session.add(legacy)
+        await session.flush()
+        legacy_id = str(legacy.id)
+
+    class Gateway:
+        def __init__(self, steps):
+            self.steps = iter(steps)
+            self.requests = []
+
+        async def chat(self, req):
+            self.requests.append(req)
+            step = next(self.steps)
+            calls = ()
+            if isinstance(step, tuple):
+                name, arguments = step
+                calls = ({"id": f"test-{len(self.requests)}", "type": "function", "function": {
+                    "name": name, "arguments": json.dumps(arguments, ensure_ascii=False),
+                }},)
+            return ChatResult(step if isinstance(step, str) else "", "fixture", "standard", 1, 1, 0, 0,
+                              "stub", tool_calls=calls, finish_reason="tool_calls" if calls else "stop")
+
+    app = client._transport.app
+    question = "上次关于导数定义，我卡在哪里？"
+    assert (await client.put("/api/preferences", headers=headers, json={
+        "explanation_style": "rigorous", "verbosity": "detailed",
+    })).status_code == 200
+    direct = Gateway([("search_learning_memories", {}), "请先看极限定义。"])
+    app.state.gateway = direct
+    response = await client.post("/api/chat", headers=headers, json={"message": question})
+    assert response.status_code == 200
+    [done] = [data for event, data in events(response) if event == "done"]
+    assert done["session_id"] != old_session
+    assert any("严谨、详尽" in m.content for m in direct.requests[0].messages if m.role == "system")
+
+    assert (await client.put("/api/preferences", headers=headers, json={
+        "explanation_style": "analogy", "verbosity": "concise",
+    })).status_code == 200
+    course_gateway = Gateway([
+        ("search_learning_memories", {}),
+        ("search_knowledge_base", {"queries": ["导数定义"]}),
+        ("submit_answer", {"answer": "请先看极限定义。"}),
+        "finished",
+    ])
+    app.state.harness.deps.gateway = course_gateway
+    course_response = await client.post("/api/chat", headers=headers, json={
+        "message": question, "kb_ids": [str(course)], "mode": "fast",
+    })
+    assert course_response.status_code == 200
+    assert any(event == "done" for event, _ in events(course_response)), course_response.text
+    for gateway in (direct, course_gateway):
+        [recalled] = [json.loads(msg.content)["memories"][0] for msg in gateway.requests[1].messages
+                      if msg.role == "tool" and "memories" in msg.content]
+        assert recalled["session_id"] == old_session and recalled["kc_id"] == kc_id
+        assert recalled["source_message_id"] and "直接把 x=1" in recalled["text"]
+
+    async def rate(message_id):
+        result = await client.post("/api/profile/answer-ratings", headers=headers, json={
+            "message_id": message_id, "rating": "bad", "reason": "confusing",
+        })
+        assert result.status_code == 201, result.text
+        return result.json()
+
+    first, second = await asyncio.gather(rate(done["message_id"]), rate(done["message_id"]))
+    assert first["id"] == second["id"]
+    assert first["fingerprint"]["explanation_style"] == "rigorous"
+    assert first["fingerprint"]["verbosity"] == "detailed"
+    assert (await rate(legacy_id))["fingerprint"]["explanation_style"] is None
+
+
+async def test_embeddings_survive_a_new_service_and_only_changed_memory_is_encoded_again(client):
+    user, headers = await _register_login(client, "memory-embeddings")
+    uid = uuid.UUID(user)
+    async with tenant_session(user) as session:
+        session.add_all(LearnerInsight(tenant_id=uid, user_id=uid, source="chat_reflection",
+                                      kind="confused", text=f"第 {i} 个学习观察") for i in range(100))
+
+    class Embedder:
+        def __init__(self):
+            self.batch_sizes = []
+
+        async def embed(self, texts):
+            self.batch_sizes.append(len(texts))
+            return [[1.0, 0.0] for _ in texts]
+
+    state = {"tenant_id": user, "user_id": user}
+    cold = Embedder()
+    result = await LearnerMemoryService(cold, semantic_enabled=True).search(state, "学习观察", [], 4)
+    assert result["retrieval_mode"] == "hybrid"
+    assert len(cold.batch_sizes) == 26 and sum(cold.batch_sizes) == 101
+    warm = Embedder()
+    service = LearnerMemoryService(warm, semantic_enabled=True)
+    assert (await service.search(state, "复习一下", []))["retrieval_mode"] == "hybrid"
+    assert warm.batch_sizes == [1]
+
+    insight_id = result["memories"][0]["id"]
+    patched = await client.patch(f"/api/profile/insights/{insight_id}", headers=headers, json={"text": "我现在需要看例题"})
+    assert patched.status_code == 200
+    await service.search(state, "学习观察", [])
+    assert warm.batch_sizes == [1, 2]

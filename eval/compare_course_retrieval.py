@@ -176,13 +176,19 @@ async def run(args):
     if args.deepseek and "64+evidence" in selected_profiles:
         raise ValueError("The 64+evidence profile requires an Ollama chat model")
     profiles = tuple(profile for profile in PROFILES if profile[0] in selected_profiles)
+    limits = {
+        field: value for field, value in (
+            ("harness_context_window_tokens", args.context_window_tokens),
+            ("retrieval_final_k", args.final_k),
+        ) if value is not None
+    }
     settings = Settings(
         _env_file=None, vector_store_backend="milvus", milvus_uri=args.milvus_uri,
         milvus_collection=args.collection, embedding_mode="ollama",
         ollama_base_url=args.ollama_base, ollama_require_gpu=args.require_gpu, ollama_chat_model="",
         ollama_embedding_base_url=args.embedding_base or args.ollama_base,
         education_prompt_version="edu-v2", retrieval_enable_rerank=False,
-        retrieval_enable_sparse=True, retrieval_final_k=5, harness_context_window_tokens=8192,
+        retrieval_enable_sparse=True, **limits,
     )
     embedder = create_embedder(settings)
     embedder_runtime = await verify_ollama_gpu(settings)
@@ -200,6 +206,9 @@ async def run(args):
         "golden_sha256": hashlib.sha256(source).hexdigest(),
         "case_ids": [case["id"] for case in cases], "vector_backend": "milvus",
         "embedding_model": settings.embedding_model, "embedding_runtime": embedder_runtime, "model": runtime,
+        "harness_context_window_tokens": configured.harness_context_window_tokens,
+        "harness_max_model_calls": configured.harness_max_model_calls,
+        "retrieval_final_k": configured.retrieval_final_k,
         "profiles": {name: [] for name, _, _ in profiles},
         "scope": "Read-only Milvus index and isolated in-memory QA sessions. Model latency covers successful gateway replies.",
     }
@@ -266,6 +275,8 @@ if __name__ == "__main__":
     parser.add_argument("--require-gpu", action="store_true")
     parser.add_argument("--deepseek", action="store_true", help="Use DeepSeek Flash without thinking for QA")
     parser.add_argument("--profile", choices=[name for name, _, _ in PROFILES], action="append")
+    parser.add_argument("--context-window-tokens", type=int, help="Override the Harness context window")
+    parser.add_argument("--final-k", type=int, help="Override the number of passages returned per retrieval")
     parser.add_argument("--max-calls", type=int, default=300)
     parser.add_argument("--max-cost-cny", type=float, default=10.0)
     parser.add_argument("--case-id", action="append")

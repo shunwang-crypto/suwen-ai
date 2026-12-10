@@ -213,6 +213,7 @@ async def test_plan_alive_and_error_book(client):
     from eduagents_api.db import tenant_session
     from eduagents_api.models import (
         ErrorItem,
+        KcEdge,
         KnowledgeBase,
         KnowledgeComponent,
         MasteryLog,
@@ -237,8 +238,15 @@ async def test_plan_alive_and_error_book(client):
         await session.flush()
         kc_weak = KnowledgeComponent(tenant_id=uid, kb_id=kb.id, canonical_name="洛必达法则")
         kc_quiz = KnowledgeComponent(tenant_id=uid, kb_id=kb.id, canonical_name="定积分")
-        session.add_all([kc_weak, kc_quiz])
+        focus = KnowledgeComponent(tenant_id=uid, kb_id=kb.id, canonical_name="微积分综合应用")
+        session.add_all([kc_weak, kc_quiz, focus])
         await session.flush()
+        session.add_all(
+            KcEdge(tenant_id=uid, from_kc=topic.id, to_kc=focus.id, type="prerequisite")
+            for topic in (kc_weak, kc_quiz)
+        )
+        structure = _structure()
+        structure["stages"][0]["days"][0]["tasks"][0]["kc_names"] = [focus.canonical_name]
         plan = Plan(
             tenant_id=uid,
             user_id=uid,
@@ -247,7 +255,7 @@ async def test_plan_alive_and_error_book(client):
             kb_id=kb.id,
             plan_mode="course_bound",
             grounding_status="unreferenced",
-            structure_json=_structure(),
+            structure_json=structure,
         )
         session.add(plan)
         quiz = Quiz(

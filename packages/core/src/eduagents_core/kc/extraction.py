@@ -45,6 +45,10 @@ _GENERIC_HEADINGS = {
     "source", "sources", "references", "contents", "preface", "introduction", "summary",
     "exercises", "examples", "appendix", "chapter",
 }
+_REFERENCE_HEADINGS = {"参考文献", "参考书目", "文献目录", "参考资料", "references", "bibliography", "works cited"}
+_NAVIGATION_HEADINGS = _GENERIC_HEADINGS | {
+    "从零开始实现", "简洁实现", "代码", "下载数据", "更多讨论",
+}
 
 
 class KcExtractionError(Exception):
@@ -170,6 +174,18 @@ def section_heading_names(heading_path: str) -> tuple[str, str]:
     """Return the actual leaf heading and its name without section numbering."""
     leaf = heading_path.rsplit(" > ", 1)[-1].strip()
     return leaf, _SECTION_PREFIX.sub("", leaf).strip(" \t:：")
+
+
+def is_reference_section(heading_path: str, document_name: str) -> bool:
+    title = re.sub(r"^\s*\d+\s+", "", Path(document_name).stem)
+    return any(
+        section_heading_names(part)[1].casefold() in _REFERENCE_HEADINGS
+        for part in [title, *heading_path.split(" > ")]
+    )
+
+
+def is_navigation_heading(title: str) -> bool:
+    return section_heading_names(title)[1].casefold() in _NAVIGATION_HEADINGS
 
 
 def section_topic_name(heading_path: str, document_name: str) -> str:

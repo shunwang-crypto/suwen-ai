@@ -19,16 +19,55 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import Any
 
+from eduagents_core.kc.extraction import is_navigation_heading, is_reference_section
 from eduagents_core.mastery.thresholds import (
     evidence_state,
     evidence_state_label,
     zone_label,
 )
 
-from .kc_hierarchy import FALLBACK_CHAPTER, chapter_sort_key
+from .kc_hierarchy import (
+    FALLBACK_CHAPTER,
+    chapter_from_heading,
+    chapter_sort_key,
+    vote_for_chapters,
+)
+
+
+def course_graph_chapters(kc_rows, chunk_rows, edges):
+    """Group teachable nodes by the chapter represented by their source."""
+    linked, native = set(), set()
+    sections = []
+    for heading, kc_ids, filename, policy in chunk_rows:
+        ids = {str(kc_id) for kc_id in kc_ids or []}
+        linked.update(ids)
+        if is_reference_section(heading, filename):
+            continue
+        native.update(ids)
+        number = re.match(r"^(\d{1,3})\s+", filename) if policy == "headings" else None
+        if number:
+            chapter = heading.split(" > ", 1)[0].strip()
+            if chapter:
+                chapter = f"第{int(number[1])}章 {chapter}"
+        else:
+            chapter = chapter_from_heading(heading)
+        sections.append((chapter, ids))
+    topics = [
+        (kc_id, name) for kc_id, name, source_kind in kc_rows
+        if (str(kc_id) not in linked or str(kc_id) in native)
+        and (source_kind != "chapter_fallback" or not is_navigation_heading(name))
+    ]
+    topic_ids = {str(kc_id) for kc_id, _ in topics}
+    chapters = vote_for_chapters(
+        [(chapter, ids & topic_ids) for chapter, ids in sections],
+        sorted(topic_ids),
+        [(a, b) for a, b in edges if str(a) in topic_ids and str(b) in topic_ids],
+    )
+    return topics, chapters
 
 
 def build_kb_kc_graph(

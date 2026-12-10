@@ -1,5 +1,6 @@
 """A real SDK activity resumes a PostgreSQL confirmation after runtime restart."""
 
+import asyncio
 import json
 import uuid
 
@@ -182,8 +183,6 @@ async def test_quiz_read_export_and_finalize_preserve_generated_order(client):
     assert replay["questions"] == detail["questions"]
 
 async def test_parallel_api_runtimes_share_confirmation_lock_and_native_archive(client):
-    import asyncio
-
     from eduagents_core.gateway.base import GatewayError
     registered = await client.post("/api/auth/register", json={
         "email": f"native-lock-{uuid.uuid4().hex[:10]}@test.eduagents.cn", "password": "pass-12345"})
@@ -207,4 +206,97 @@ async def test_parallel_api_runtimes_share_confirmation_lock_and_native_archive(
             await second.run_task("quiz", thread, {"user_id": str(uuid.uuid4())})
     finally:
         await first.stop()
+        await second.stop()
+
+
+def _event(response, name):
+    assert response.status_code == 200, response.text
+    lines = response.text.replace("\r\n", "\n").split("\n\n")
+    return next(json.loads(block.split("data: ", 1)[1]) for block in lines
+                if block.startswith(f"event: {name}\n"))
+
+
+async def test_confirmed_plan_survives_failed_save_restart_and_concurrent_replay(client, monkeypatch):
+    from eduagents_api.deps import AuthContext
+    from eduagents_api.routers import threads
+    from eduagents_api.services import finalize_plan
+    from eduagents_core.gateway import OpenAIGateway
+
+    email = f"plan-publish-{uuid.uuid4().hex[:10]}@test.eduagents.cn"
+    credentials = {"email": email, "password": "pass-12345"}
+    register = await client.post("/api/auth/register", json=credentials)
+    assert register.status_code == 201, register.text
+    owner = uuid.UUID(register.json()["id"])
+    login = await client.post("/api/auth/login", json=credentials)
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    old_id = str(uuid.uuid4())
+    await finalize_plan(AuthContext(owner, owner, "student", "test"), old_id, {
+        "goal": "现有计划", "budget_hours_per_day": 1,
+        "plan_mode": "goal_only", "plan": {"stages": []},
+    })
+
+    settings = get_settings().model_copy(update={"plan_generation_mode": "guided"})
+    gateway = OpenAIGateway(settings)
+    chat = gateway.chat
+    model_calls = []
+
+    async def counted(req):
+        model_calls.append(req.feature)
+        return await chat(req)
+
+    monkeypatch.setattr(gateway, "chat", counted)
+    attempts = []
+
+    async def fail_once(ctx, local_id, state):
+        attempts.append(local_id)
+        if len(attempts) == 1:
+            raise ConnectionError("injected interruption before plan transaction")
+        return await finalize_plan(ctx, local_id, state)
+
+    monkeypatch.setattr(threads, "finalize_plan", fail_once)
+    deps = EducationDeps(settings=settings, gateway=gateway)
+    app = client._transport.app
+    first = HarnessRuntime(settings, deps)
+    await first.start()
+    try:
+        monkeypatch.setattr(app.state, "harness", first)
+        draft = _event(await client.post("/api/plans", headers=headers, json={
+            "goal": "练习单位换算", "plan_mode": "goal_only", "total_days": 1,
+            "budget_hours_per_day": 1,
+        }), "interrupt")
+        assert draft["kind"] == "plan_confirm"
+        assert model_calls
+        drafted_calls = len(model_calls)
+        resume_url = draft["resume_url"]
+        thread = draft["thread_id"]
+        plan_id = thread.rsplit(":", 1)[-1]
+        first_confirmation = await client.post(resume_url, headers=headers, json={"value": {"approved": True}})
+        assert _event(first_confirmation, "error")["code"] == "PLAN_SAVE_FAILED"
+        assert (await client.get(f"/api/plans/{old_id}", headers=headers)).json()["status"] == "active"
+        assert (await client.get(f"/api/plans/{plan_id}", headers=headers)).status_code == 404
+    finally:
+        await first.stop()
+
+    second = HarnessRuntime(settings, deps)
+    await second.start()
+    try:
+        monkeypatch.setattr(app.state, "harness", second)
+        status_url = f"/api/threads/{thread}/agents"
+        pending = (await client.get(status_url, headers=headers)).json()
+        assert pending["status"] == "completed" and pending["pending"] is None
+        assert pending["plan_delivery"] == {"status": "pending"}
+        assert attempts == [plan_id]  # polling reads the database without writing
+        replies = await asyncio.gather(*(
+            client.post(resume_url, headers=headers, json={"value": {"approved": True}})
+            for _ in range(2)
+        ))
+        results = [_event(reply, "done")["result"] for reply in replies]
+        assert results[0] == results[1]
+        assert results[0]["plan_id"] == plan_id
+        assert len(model_calls) == drafted_calls
+        plans = (await client.get("/api/plans", headers=headers)).json()
+        assert {row["id"]: row["status"] for row in plans} == {old_id: "archived", plan_id: "active"}
+        delivered = (await client.get(status_url, headers=headers)).json()
+        assert delivered["plan_delivery"] == {"status": "saved", "plan_id": plan_id, "kb_id": None}
+    finally:
         await second.stop()

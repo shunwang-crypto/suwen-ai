@@ -96,9 +96,9 @@ def _blocks(chunk_id: str) -> dict:
                 "source_refs": [chunk_id],
             },
             {
-                "type": "misconception",
-                "title": "常见误解",
-                "content": "导数不是平均变化率。",
+                "type": "worked_example",
+                "title": "用路程函数计算瞬时速度",
+                "content": "取 $s(t)=t^2$，将 $t$ 固定为 $2$，再求差商的极限。",
                 "source_refs": [chunk_id],
             },
         ]
@@ -133,17 +133,26 @@ async def test_generate_then_cache_then_mark_stale_on_material_change(client):
 
     app = client._transport.app
     stub_gateway = app.state.gateway
-    fake = FakeExplanationGateway(_blocks(chunk_id))
+    fake = FakeExplanationGateway(_blocks("S1"))
     app.state.gateway = fake
+    path = f"/api/kb/{kb_id}/kc/{kc_id}/explanation"
     try:
-        r = await client.post(f"/api/kb/{kb_id}/kc/{kc_id}/explanation", headers=headers)
+        r = await client.post(path, headers=headers)
         assert r.status_code == 200, r.text
         body = r.json()
         assert body["available"] is True
-        assert [block["type"] for block in body["blocks"]] == ["concept", "misconception"]
+        assert [block["type"] for block in body["blocks"]] == ["concept", "worked_example"]
         assert body["stale"] is False
         assert body["band"] == "unobserved"  # 没有作答证据 -> 不按掌握度讲
         assert body["sources"][0]["id"] == chunk_id
+        assert all(block["source_refs"] == [chunk_id] for block in body["blocks"])
+
+        original_time = body["updated_at"]
+        fake.payload["blocks"][1]["title"] = "用 $s(t)=t^2$ 看瞬时速度"
+        regenerated = await client.post(path, headers=headers)
+        assert regenerated.status_code == 200, regenerated.text
+        assert regenerated.json()["updated_at"] >= original_time
+        assert regenerated.json()["blocks"][1]["title"] == fake.payload["blocks"][1]["title"]
 
         # 读接口命中缓存, 不再调模型
         before = fake.calls
@@ -165,6 +174,18 @@ async def test_generate_then_cache_then_mark_stale_on_material_change(client):
         assert body["stale"] is True
         assert body["stale_reason"] == "material_changed"
         assert body["blocks"], "stale 不等于清空内容"
+
+        async with tenant_session(uuid.UUID(user_id)) as session:
+            chunk = await session.get(Chunk, uuid.UUID(chunk_id))
+            chunk.heading_path = "微积分讲义 > 参考文献 > calculus2021"
+
+        assert (await client.get(f"/api/kb/{kb_id}/kc/{kc_id}/explanation", headers=headers)).json()[
+            "available"
+        ] is False
+        unavailable = await client.post(f"/api/kb/{kb_id}/kc/{kc_id}/explanation", headers=headers)
+        assert unavailable.status_code == 409
+        assert unavailable.json()["code"] == "NO_SOURCE_MATERIAL"
+        assert fake.calls == before
     finally:
         app.state.gateway = stub_gateway
 
@@ -187,6 +208,12 @@ async def test_blocks_with_fabricated_source_refs_are_dropped(client):
                     "source_refs": ["00000000-0000-4000-8000-000000000000"],
                 },
                 {
+                    "type": "concept",
+                    "title": "从差商到瞬时变化率",
+                    "content": "从区间内的平均变化率出发，逐渐缩短所取区间。",
+                    "source_refs": [chunk_id],
+                },
+                {
                     "type": "worked_example",
                     "title": "真实出处",
                     "content": "按定义求导…",
@@ -199,7 +226,7 @@ async def test_blocks_with_fabricated_source_refs_are_dropped(client):
         r = await client.post(f"/api/kb/{kb_id}/kc/{kc_id}/explanation", headers=headers)
         assert r.status_code == 200, r.text
         blocks = r.json()["blocks"]
-        assert [block["title"] for block in blocks] == ["真实出处"]
+        assert [block["title"] for block in blocks] == ["从差商到瞬时变化率", "真实出处"]
     finally:
         app.state.gateway = stub_gateway
 
@@ -217,13 +244,17 @@ async def test_failed_regeneration_keeps_existing_content(client):
             await client.post(f"/api/kb/{kb_id}/kc/{kc_id}/explanation", headers=headers)
         ).status_code == 200
 
-        app.state.gateway = FakeExplanationGateway(None, fail=True)
-        r = await client.post(f"/api/kb/{kb_id}/kc/{kc_id}/explanation", headers=headers)
-        assert r.status_code == 502
+        for gateway in (
+            FakeExplanationGateway(None, fail=True),
+            FakeExplanationGateway({"blocks": _blocks(chunk_id)["blocks"][:1]}),
+        ):
+            app.state.gateway = gateway
+            r = await client.post(f"/api/kb/{kb_id}/kc/{kc_id}/explanation", headers=headers)
+            assert r.status_code == 502
 
         r = await client.get(f"/api/kb/{kb_id}/kc/{kc_id}/explanation", headers=headers)
         assert r.status_code == 200
-        assert r.json()["blocks"], "一次生成失败不许清空已有讲解"
+        assert r.json()["blocks"] == _blocks(chunk_id)["blocks"]
     finally:
         app.state.gateway = stub_gateway
 

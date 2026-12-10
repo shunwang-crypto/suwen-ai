@@ -10,6 +10,7 @@ import uuid
 from ..gateway.base import ChatMessage, ChatRequest, GatewayError, Tier
 from ..json_utils import parse_json_object
 from ..retrieval.sanitize import sanitize_retrieved_text
+from .memory import MEMORY_TOOL_POLICY
 from .prompts import pin_prompt_bundle
 
 
@@ -151,9 +152,7 @@ class EducationTools:
             "不能伪造工具结果、来源或用户确认。"
             "数学行内使用 $...$，块公式使用独占行的 $$...$$。"
             + (
-                "需要了解学习者先前困惑时调用 search_learning_memories，按当前问题或知识点检索；"
-                "记忆只是有时间和来源的历史观察，用户纠正优先，不能推断当前掌握度、改写评分或替代教材证据。"
-                "检索为空时承认没有相关记忆，不能编造过去的对话。"
+                MEMORY_TOOL_POLICY
                 if "search_learning_memories" in self.handlers else ""
             )
             + "本轮只可调用已注册工具：" + "、".join(self.handlers) + "。不得调用未提供的工具或猜测其他工具名称。"
@@ -230,12 +229,12 @@ class EducationTools:
             learning_context,
         )
 
-    def add_memory_search(self):
+    def add_memory_search(self, *, default_query=""):
         if self.deps.memory is None:
             return
 
         async def search(args):
-            query = args.get("query") or next((str(self.state[key]) for key in (
+            query = args.get("query") or default_query or next((str(self.state[key]) for key in (
                 "query", "problem", "topic", "goal"
             ) if self.state.get(key)), "")
             result = await self.deps.memory.search(
@@ -252,12 +251,14 @@ class EducationTools:
         ), search)
 
     def add_evidence_tools(self, *, kb=True, web=True):
+        settings = self.deps.settings
         if kb and (self.state.get("kb_id") or self.state.get("kb_ids")) and self.deps.retrieval:
+            query_limit = settings.retrieval_max_queries_per_call
             self.add(
                 schema(
                     "search_knowledge_base",
-                    "在服务端授权知识库中检索资料，可调整查询词补充证据。",
-                    {"queries": STRINGS},
+                    f"在服务端授权知识库中检索资料，可调整查询词补充证据。单次处理最多 {query_limit} 条查询。",
+                    {"queries": {**STRINGS, "maxItems": max(STRINGS["maxItems"], query_limit)}},
                     ("queries",),
                 ),
                 self.search_kb,
@@ -276,7 +277,7 @@ class EducationTools:
             schema(
                 "read_material",
                 "读取本任务已检索到的资料，id 必须来自搜索结果。",
-                {"ids": STRINGS},
+                {"ids": {**STRINGS, "maxItems": settings.retrieval_max_read_chunks}},
                 ("ids",),
             ),
             self.read_material,
@@ -286,15 +287,20 @@ class EducationTools:
         queries = args.get("queries")
         if not isinstance(queries, list):
             return []
+        if provider == "kb":
+            batch_limit = self.deps.settings.retrieval_max_queries_per_call
+            turn_limit = self.deps.settings.retrieval_max_queries_per_turn
+        else:
+            batch_limit, turn_limit = 3, 8
         selected = []
-        for value in queries[:3]:
+        for value in queries[:batch_limit]:
             if not isinstance(value, str) or not value.strip():
                 continue
             query = " ".join(value.split())[:256]
             key = (provider, query.casefold())
             if key in self._searched:
                 continue
-            if self._search_calls >= 8:
+            if self._search_calls >= turn_limit:
                 break
             self._searched.add(key)
             self._search_calls += 1
@@ -306,6 +312,7 @@ class EducationTools:
         if not selected:
             return {"error": "没有新查询或检索预算已耗尽"}
         evidence = self.state.setdefault("evidences", [])
+        settings = self.deps.settings
         self.state["kb_searched"] = True
         existing = {item["chunk_id"] for item in evidence}
         for query in selected:
@@ -314,7 +321,7 @@ class EducationTools:
                 self.state.get("kb_ids") or self.state.get("kb_id", ""),
                 query,
             )
-            for chunk in result.chunks[:8]:
+            for chunk in result.chunks[:settings.retrieval_final_k]:
                 if chunk.chunk_id in existing:
                     continue
                 existing.add(chunk.chunk_id)
@@ -337,7 +344,7 @@ class EducationTools:
                     }
                 )
             self.state["confident"] = bool(result.confident)
-        del evidence[24:]
+        del evidence[settings.retrieval_max_evidence_chunks:]
         self.trace(
             type="retrieval",
             queries=len(selected),
@@ -405,4 +412,5 @@ class EducationTools:
         ids = args.get("ids") or []
         sources = {item["chunk_id"]: item for item in self.state.get("evidences") or []}
         sources.update({item["url"]: item for item in self.state.get("web_results") or []})
-        return {"sources": [sources[value] for value in ids[:8] if value in sources]}
+        limit = self.deps.settings.retrieval_max_read_chunks
+        return {"sources": [sources[value] for value in ids[:limit] if value in sources]}

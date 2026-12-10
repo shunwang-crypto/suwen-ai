@@ -34,19 +34,34 @@ const ACTION_LABELS: Record<string, string> = {
   cold_start: "建立起点",
 };
 
-/** 阶段 3（规则 B）：复习/练习类行动改入专注会话；后端 href 契约不变，前端做映射。 */
-function focusActionHref(href: string): string {
-  const from = encodeURIComponent("/today");
-  if (href === "/reviews") {
-    return `/practice/session?mode=review&from=${from}`;
+function todayActionHref(item: NextActionItem): string {
+  const [path, query] = item.href.split("?", 2);
+  const params = new URLSearchParams(query);
+  if (item.type === "plan_task") {
+    const planId = params.get("plan_id");
+    const taskId = params.get("task_id");
+    const kbId = params.get("kb");
+    if (planId && taskId) {
+      const target = new URLSearchParams({ task_id: taskId, from: "/today" });
+      if (kbId) {
+        target.set("tab", "plan");
+        target.set("plan_id", planId);
+        return `/courses/${encodeURIComponent(kbId)}?${target}`;
+      }
+      target.set("id", planId);
+      return `/plans?${target}`;
+    }
   }
-  if (href === "/quiz?weak=1") {
-    return `/practice/session?mode=quiz&from=${from}&weak=1`;
+  if (path === "/quiz" || path === "/reviews") {
+    params.set("mode", path === "/quiz" ? "quiz" : "review");
+    params.set("from", "/today");
+    return `/practice/session?${params}`;
   }
-  if (href === "/quiz") {
-    return `/practice/session?mode=quiz&from=${from}`;
+  if (path === "/tutor" || path === "/chat") {
+    params.set("from", "/today");
+    return `${path}?${params}`;
   }
-  return href;
+  return item.href;
 }
 
 function ArrowIcon() {
@@ -215,8 +230,8 @@ export default function TodayPage() {
           <div className="mt-2 max-w-2xl text-[13px] leading-6 text-ink-secondary">
             <MathText text={reasonTextOf(primary)} />
           </div>
-          <Link href={focusActionHref(primary.href)} className="mt-7 inline-flex h-11 items-center gap-2 rounded-control bg-ink px-5 text-[13px] font-semibold text-white transition-colors hover:bg-black">
-            开始这一项
+          <Link href={todayActionHref(primary)} className="mt-7 inline-flex h-11 items-center gap-2 rounded-control bg-ink px-5 text-[13px] font-semibold text-white transition-colors hover:bg-black">
+            {primary.type === "plan_task" ? "打开学习任务" : "开始这一项"}
             <ArrowIcon />
           </Link>
           {primary.type === "cold_start" && !primary.href.includes("mode=goal_only") && (
@@ -234,7 +249,7 @@ export default function TodayPage() {
             <ul className="divide-y divide-line border-t border-line">
               {secondary.map((item) => (
                 <li key={`${item.type}-${item.href}`}>
-                  <Link href={focusActionHref(item.href)} className="flex items-center gap-4 px-6 py-4 transition-colors hover:bg-surface-muted sm:px-8">
+                  <Link href={todayActionHref(item)} className="flex items-center gap-4 px-6 py-4 transition-colors hover:bg-surface-muted sm:px-8">
                     <span className="min-w-0 flex-1">
                       <span className="block text-[13px] font-medium text-ink"><MathText text={item.title} singleLine /></span>
                       <span className="mt-1 block truncate text-body-sm text-ink-muted"><MathText text={reasonTextOf(item)} singleLine /></span>

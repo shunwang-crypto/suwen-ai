@@ -181,6 +181,7 @@ async def test_web_answer_recovers_with_only_retrieved_source_ids(invalid_submis
     assert record.state["source_ids"] == [url]
     assert record.state["answer"].endswith("[1]")
     [repair] = [req for req in model.requests if req.feature == "agent_qa" and req.response_schema]
+    assert model.requests[0].max_tokens == repair.max_tokens == 16_384
     assert repair.response_schema["properties"]["source_ids"]["items"]["enum"] == [url]
 
 

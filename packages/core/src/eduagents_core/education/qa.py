@@ -20,6 +20,7 @@ from .toolkit import STRINGS, TEXT, EducationTools, schema
 log = get_logger("qa_tools")
 
 _MAX_WEB_RESULTS = 14
+_ANSWER_TEXT = {"type": "string", "maxLength": 128_000}
 _CITATION_MARKER = re.compile(r"\[\s*来源\s*(\d+)\s*\]")
 _TECHNICAL_IDENTIFIER = re.compile(r"`([A-Za-z_]\w*(?:[.-][A-Za-z_]\w*)+)(?:\([^\n`]*\))?`")
 
@@ -123,6 +124,9 @@ def moderate_web_results(state: QaState, raw_results: list[dict]) -> tuple[list[
 class QuestionAnswerTools(EducationTools):
     """Evidence gathering and checked answer submission, selected by the agent."""
 
+    max_tokens = 16_384
+    repair_max_tokens = max_tokens
+
     def __init__(self, deps, record, emit):
         super().__init__(deps, record, emit)
         self.tier = Tier.strong if self.state.get("answer_tier") == "strong" else Tier.standard
@@ -132,7 +136,7 @@ class QuestionAnswerTools(EducationTools):
             schema(
                 "submit_answer",
                 "提交最终回答、已检索来源 id 和至多三个追问建议；校验失败后修正。",
-                {"answer": TEXT, "source_ids": STRINGS, "followups": STRINGS,
+                {"answer": _ANSWER_TEXT, "source_ids": STRINGS, "followups": STRINGS,
                  "insufficient_evidence": {"type": "boolean", "description": "已实际检索，但资料不能回答此问题时设为 true。"}},
                 ("answer",),
             ),
@@ -210,7 +214,7 @@ class QuestionAnswerTools(EducationTools):
                     item["sanitized"] = bool(hits)
                 self.state["evidences"] = list({
                     item["chunk_id"]: item for item in [*rows, *ranked]
-                }.values())[:24]
+                }.values())[:self.deps.settings.retrieval_max_evidence_chunks]
                 self.state["qa_section_loaded"] = True
                 self.trace(type="retrieval", stage="section_context", returned=len(rows))
                 return {"sources": [
@@ -227,7 +231,7 @@ class QuestionAnswerTools(EducationTools):
             route = "kb"
         if route == "kb" and "search_knowledge_base" in self.handlers:
             search_tool, searched = "search_knowledge_base", self.state.get("kb_searched")
-            limit = 20 if self.state.get("qa_section_loaded") else 12
+            limit = 24 if self.state.get("qa_section_loaded") else 16
             sources = [
                 {"id": item["chunk_id"], "heading": item["heading_path"], "text": item["text"][:700],
                  **({"matched_quote": item["matched_quote"]} if item.get("matched_quote") else {})}
@@ -264,7 +268,7 @@ class QuestionAnswerTools(EducationTools):
             "properties": {
                 "insufficient_evidence": {"type": "boolean"},
                 "source_ids": source_list,
-                "answer": {"type": "string"},
+                "answer": _ANSWER_TEXT,
             },
             "required": ["insufficient_evidence", "source_ids", "answer"],
         }
@@ -274,7 +278,8 @@ class QuestionAnswerTools(EducationTools):
             "verification_errors": self._verification_errors,
             "instructions": (
                 "只输出 JSON，字段为 answer（文本）、source_ids（字符串数组）、insufficient_evidence（布尔值）。"
-                "逐项简明回答原问题，修正 verification_errors，删去缺少依据或没有被问到的细节。"
+                "逐项回答原问题，按用户要求保留必要的推导和示例。"
+                "修正 verification_errors，删去缺少依据或没有被问到的细节。"
                 "只选择支撑结论的来源，正文用 [来源 1] 等标记，按 source_ids 的顺序编号。"
                 "若只能回答一部分，说明缺少哪部分依据。全部无法回答时设 insufficient_evidence=true、source_ids=[]。"
             ),

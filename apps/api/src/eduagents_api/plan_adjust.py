@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import uuid
+from collections import defaultdict
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -26,6 +27,7 @@ from eduagents_core.mastery.thresholds import (
     zone_label,
 )
 from sqlalchemy import exists, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .budget import CN_TZ
 from .models import (
@@ -33,6 +35,7 @@ from .models import (
     Attempt,
     Chunk,
     Document,
+    KcEdge,
     KnowledgeComponent,
     MasteryLog,
     MasteryRecord,
@@ -436,8 +439,52 @@ def _existing_kc_keys(structure: dict | None) -> set[str]:
             continue
         for name in task.get("kc_names") or []:
             if isinstance(name, str) and name.strip():
-                keys.add(normalize_kc_name(name))
+                key = normalize_kc_name(name)
+                keys.update((key, key.partition(":")[0]))
     return keys
+
+
+async def _reinforcement_scope(session: AsyncSession, plan: Plan) -> set[str]:
+    """The confirmed plan topics and their in-course prerequisites."""
+    names = {
+        normalize_kc_name(name)
+        for *_idx, task in iter_tasks(plan.structure_json)
+        if task.get("source") != "adjust"
+        for name in task.get("kc_names") or []
+        if isinstance(name, str) and name.strip()
+    }
+    if not names:
+        return set()
+    rows = (await session.execute(
+        select(KnowledgeComponent.id, KnowledgeComponent.canonical_name, KnowledgeComponent.aliases)
+        .where(KnowledgeComponent.kb_id == plan.kb_id, KnowledgeComponent.superseded_by_id.is_(None))
+    )).all()
+    topics_by_name: dict[str, set[uuid.UUID]] = defaultdict(set)
+    for kc_id, canonical, aliases in rows:
+        for label in (canonical, *(aliases or [])):
+            topics_by_name[normalize_kc_name(label)].add(kc_id)
+    scope = set()
+    for name in names:
+        matches = topics_by_name.get(name) or topics_by_name.get(name.partition(":")[0], set())
+        if len(matches) == 1:
+            scope.update(matches)
+    if not scope:
+        return set()
+    course_ids = {kc_id for kc_id, _, _ in rows}
+    edges = (await session.execute(
+        select(KcEdge.from_kc, KcEdge.to_kc).where(
+            KcEdge.type == "prerequisite", KcEdge.to_kc.in_(course_ids), KcEdge.from_kc.in_(course_ids),
+        )
+    )).all()
+    by_target: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
+    for prerequisite, target in edges:
+        by_target[target].add(prerequisite)
+    pending = list(scope)
+    while pending:
+        additions = by_target.get(pending.pop(), set()) - scope
+        scope.update(additions)
+        pending.extend(additions)
+    return {str(kc_id) for kc_id in scope}
 
 
 def _pending_day_slots(structure: dict | None) -> list[tuple[int, int]]:
@@ -650,15 +697,17 @@ async def adjust_plan(
     wrong_attempts_by_kc = wrong_attempts_by_kc or {}
     weak = await _weak_kcs(session, user_id, plan.kb_id)
     covered = _existing_kc_keys(plan.structure_json)
+    scope = await _reinforcement_scope(session, plan) if weak else set()
     candidates = [
         (kc, name, score)
         for kc, name, score in weak
-        if (not automatic or kc in wrong_attempts_by_kc) and normalize_kc_name(name) not in covered
+        if kc in scope and (not automatic or kc in wrong_attempts_by_kc)
+        and normalize_kc_name(name) not in covered
     ]
     if not candidates:
         if automatic:
-            return empty("本次测评没有可安排补强的错题知识点，计划无需调整。")
-        return empty("当前没有未覆盖的薄弱知识点，计划无需调整。")
+            return empty("本次测评没有需要在这份计划内补强的错题。")
+        return empty("这份计划的学习目标和先修知识点暂无需要新增的补强任务，计划无需调整。")
 
     slots = list(
         reinforcement_slots(plan.structure_json, int(round(plan.budget_hours * 60)), first_day)
@@ -856,6 +905,8 @@ async def adjustment_evidence(session, plan, diffs):
         quiz_evidence = await _wrong_quiz_evidence(session, plan, quiz_results)
 
     weak_ids = {kc for kc, _name, _score in await _weak_kcs(session, plan.user_id, plan.kb_id)}
+    if weak_ids:
+        weak_ids &= await _reinforcement_scope(session, plan)
     referenced = set()
     for diff in pending:
         tasks = diff.get("inserted")

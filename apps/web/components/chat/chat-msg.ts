@@ -3,6 +3,7 @@ import type {ChatAttachmentOut, CitationData, DoneData, InterruptData} from "@/l
 
 export interface ChatMsg {
   id: string;
+  messageId?: string;
   role: "user" | "assistant";
   content: string;
   timeline: TimelineItem[];

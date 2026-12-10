@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { readPendingPlan, writePendingPlan } from "@/components/plans/plan-parts";
+import { clearPendingPlan, readPendingPlan, writePendingPlan } from "@/components/plans/plan-parts";
 import { apiJson } from "@/lib/api";
 import { streamSse } from "@/lib/sse";
 import type { GraphInterruptData } from "@/lib/types";
@@ -68,4 +68,86 @@ it("keeps rejected edits after refresh and submits corrections to the original t
   expect(sent[1]).toMatchObject({ value: { approved: true, plan: { stages: [
     { days: [{ tasks: [{ title: "原任务", minutes: 25 }] }] },
   ] } } });
+});
+
+it("restores a draft on its course creation link and opens the saved course plan", async () => {
+  const thread = "plan:learner:course";
+  const interrupt: GraphInterruptData = {
+    kind: "plan_confirm", thread_id: thread, resume_url: `/api/threads/${thread}/resume`,
+    plan_mode: "course_bound",
+    plan: { stages: [{ name: "Agent 工具调用", days: [{ day: 1, tasks: [{
+      task_id: "t1", title: "验证工具参数", minutes: 20, kc_names: ["工具调用"], status: "pending",
+    }] }] }] },
+  };
+  params.set("create", "1");
+  params.set("mode", "course_bound");
+  params.set("kb", "agent-course");
+  writePendingPlan("learner", {
+    thread_id: thread, status: "await_confirm", startedAt: Date.now(), interrupt,
+    form: {
+      goal: "学会工具调用", currentLevel: "", targetOutcome: "", successCriteria: "",
+      planMode: "course_bound", kbId: "agent-course", hours: 0.5, totalDays: 1,
+    },
+  });
+  vi.mocked(apiJson).mockImplementation(async (path) => path.endsWith("/agents")
+    ? { status: "awaiting_confirmation", pending: interrupt, events: [] } : []);
+  vi.mocked(streamSse).mockImplementationOnce(async function* () {
+    yield { event: "done", data: { thread_id: thread, result: { plan_id: "saved-agent-plan" } } };
+  });
+
+  try {
+    render(<PlansPage />);
+    const confirm = await screen.findByRole("button", { name: "确认并保存计划" });
+    expect(screen.queryByRole("textbox", { name: /一句话目标/ })).not.toBeInTheDocument();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/courses/agent-course?tab=plan&plan_id=saved-agent-plan"));
+    expect(vi.mocked(streamSse).mock.calls[0][0]).toBe(interrupt.resume_url);
+  } finally {
+    for (const key of ["create", "mode", "kb"]) params.delete(key);
+    clearPendingPlan("learner");
+  }
+});
+
+it.each(["pending", "saved"] as const)("recovers an interrupted confirmation when publication is %s", async (status) => {
+  const thread = "plan:learner:recoverable";
+  const resumeUrl = `/api/threads/${thread}/resume`;
+  const interrupt: GraphInterruptData = {
+    kind: "plan_confirm",
+    thread_id: thread,
+    resume_url: resumeUrl,
+    plan: { stages: [] },
+  };
+  writePendingPlan("learner", {
+    thread_id: thread, status: "resuming", startedAt: Date.now(), interrupt,
+    form: {
+      goal: "学习工具调用", currentLevel: "", targetOutcome: "", successCriteria: "",
+      planMode: "course_bound", kbId: "agent-course", hours: 1, totalDays: 2,
+    },
+  });
+  const saved = { status: "saved", plan_id: "saved-once", kb_id: "agent-course" };
+  vi.mocked(apiJson).mockImplementation(async (path) => path.endsWith("/agents")
+    ? { status: "completed", events: [], plan_delivery: status === "pending" ? { status } : saved }
+    : []);
+  vi.mocked(streamSse).mockImplementationOnce(async function* () {
+    yield { event: "done", data: { thread_id: thread, result: saved } };
+  });
+
+  try {
+    render(<PlansPage />);
+    if (status === "pending") {
+      const save = await screen.findByRole("button", { name: "保存已确认的计划" });
+      expect(readPendingPlan("learner")?.thread_id).toBe(thread);
+      fireEvent.click(save);
+    }
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/courses/agent-course?tab=plan&plan_id=saved-once"));
+    expect(readPendingPlan("learner")).toBeNull();
+    if (status === "pending") {
+      expect(vi.mocked(streamSse).mock.calls[0][0]).toBe(`/api/threads/${encodeURIComponent(thread)}/resume`);
+      expect(vi.mocked(streamSse).mock.calls[0][1]).toEqual({ value: { approved: true } });
+    } else {
+      expect(streamSse).not.toHaveBeenCalled();
+    }
+  } finally {
+    clearPendingPlan("learner");
+  }
 });

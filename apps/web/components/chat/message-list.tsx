@@ -401,6 +401,7 @@ export function MessageList(props: MessageListProps) {
                         type="button"
                         aria-label="讲得好"
                         aria-pressed={m.rating === "good"}
+                        disabled={!m.messageId}
                         onClick={() => void submitRating(m, "good", null)}
                         className={`rounded-full px-2 py-0.5 transition-colors ${
                           m.rating === "good"
@@ -414,6 +415,7 @@ export function MessageList(props: MessageListProps) {
                         type="button"
                         aria-label="讲得不好"
                         aria-pressed={m.rating === "bad"}
+                        disabled={!m.messageId}
                         onClick={() =>
                           m.rating === "bad"
                             ? setRatingPick(ratingPick === m.id ? null : m.id)
