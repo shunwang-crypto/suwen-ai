@@ -1,72 +1,61 @@
-# 本地开发与测试
+# 开发与评测
 
-> 本文只描述本地工作流。项目 Python 固定使用 Conda 环境，不维护部署或线上操作说明。
+本文涵盖环境搭建、模型配置、测试和评测复现。首次使用可从 [README 快速开始](../README.md#快速开始)进入。
 
 ## 环境
 
-- Python 3.12：`$HOME/miniforge3/envs/eduagents`
-- Node.js 20+ 与 npm
-- DSH SDK/runtime 固定 `0.2.2rc2`；平台 wheel 自带运行时，无须升级系统 Node 来运行 DSH
-- PostgreSQL 16、Redis 7、Qdrant
-- 文件对象链路按 `.env` 使用 MinIO 或本地实现
+- Linux 或 WSL、Python 3.12、Node.js 22、npm、GNU Make 和 `flock`
+- PostgreSQL 16、Redis 7、Qdrant 1.18
+- DeepSeek Harness SDK `0.2.2rc2`。对应平台的 Python wheel 包含运行时
+- 文件存储默认使用本地目录，可按配置接入 MinIO
 
-即使终端当前处于 `base`，也不要裸跑 `python`、`pip`、`pytest` 或 `alembic`。所有 Python
-命令从仓库根目录通过 Makefile 执行：
+激活 Python 3.12 虚拟环境后，设置 `PY_ENV`。以下命令在仓库根目录执行。
 
 ~~~bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+export PY_ENV="$VIRTUAL_ENV"
 make env-check
 ~~~
 
-Makefile 会直接调用：
+已有 Python 3.12 环境时，把 `PY_ENV` 指向该环境的绝对路径。后续每个执行 `make` 的终端都使用同一个环境。
 
-~~~text
-$HOME/miniforge3/envs/eduagents/bin/python
-~~~
+## 依赖服务
 
-并校验 `sys.prefix` 和 Python 3.12。其他机器可显式覆盖：
+已有服务时，把 `DATABASE_URL`、`MIGRATION_DATABASE_URL`、`REDIS_URL` 和 `QDRANT_URL` 指向开发环境。迁移连接需要建表及创建应用角色的权限，API 使用独立的应用角色。
+
+使用容器启动一套开发依赖时，以下端口与 `.env.example` 一致。端口已占用时，可映射到其他端口并同步调整连接地址。
 
 ~~~bash
-make PY_ENV=/absolute/path/to/conda-env env-check
+docker run -d --name suwen-dev-postgres \
+  -e POSTGRES_USER=edu -e POSTGRES_PASSWORD=edu -e POSTGRES_DB=eduagents \
+  -p 127.0.0.1:5432:5432 -v suwen-dev-postgres:/var/lib/postgresql/data postgres:16-alpine
+
+docker run -d --name suwen-dev-redis \
+  -p 127.0.0.1:6379:6379 -v suwen-dev-redis:/data redis:7-alpine redis-server --appendonly yes
+
+docker run -d --name suwen-dev-qdrant \
+  -p 127.0.0.1:6333:6333 -v suwen-dev-qdrant:/qdrant/storage qdrant/qdrant:v1.18.3
 ~~~
+
+首次启动时，用 `docker exec suwen-dev-postgres pg_isready -U edu -h 127.0.0.1 -d eduagents`
+确认数据库已就绪。Redis 可使用 `docker exec suwen-dev-redis redis-cli ping` 检查，Qdrant 可访问
+`http://127.0.0.1:6333/healthz`。
 
 ## 初始化与启动
 
 ~~~bash
-cd /path/to/eduagent
-[ -f .env ] || cp .env.example .env
+test -f .env || cp .env.example .env
 make install
-(cd apps/web && npm ci)
-make dev-infra
+npm --prefix apps/web ci
 make migrate
-make seed
 ~~~
 
-`make dev-infra` 幂等启动本机 PostgreSQL、Redis 和 Qdrant。然后在三个终端运行：
+在三个终端分别运行 `make api`、`make worker` 和 `npm --prefix apps/web run dev`。
+Web 默认使用端口 3000，API 默认使用 8000。API 代理目标可通过 Web 的 `EDU_API_ORIGIN` 设置。
+启动后访问 [API 就绪检查](http://127.0.0.1:8000/api/health/ready)。
 
-~~~bash
-make api
-~~~
-
-~~~bash
-make worker
-~~~
-
-~~~bash
-cd apps/web
-npm run dev
-~~~
-
-本地地址：
-
-- Web：`http://127.0.0.1:3000`
-- API：`http://127.0.0.1:8000`
-- Swagger：`http://127.0.0.1:8000/api/docs`
-- 就绪检查：`http://127.0.0.1:8000/api/health/ready`
-
-本地 seed 账号：
-
-- `demo@eduagents.cn` / `demo-pass-123`
-- `admin@eduagents.cn` / `admin-pass-123`
+执行 `make seed` 可以导入演示教材并创建开发账号。脚本会打印账号和生成的知识库 ID。
 
 ## 模型模式
 
@@ -86,11 +75,11 @@ stub 输出不能用来判断模型质量。真实模型、嵌入、重排和联
 和 plan 四个档位，并关闭可选的 `MODEL_ROUTING_ENABLED` 路由。密钥只保存在本地 `.env`；
 token 单价用于预算估算，实际费用以模型提供方账单为准。
 
-## 教材检索与本地 GPU
+## 教材检索与 Ollama
 
-在 WSL 终端用 `nvidia-smi` 确认显卡，使用 WSL 能访问的 Ollama 服务。新知识库可先
-运行 `ollama pull bge-m3` 和 `ollama pull qwen3:4b-instruct-2507-q4_K_M`。
-在本地 `.env` 使用以下配置并重启 API 和 Worker。
+Ollama 提供生成模型和 BGE-M3 Embedding。运行 `ollama pull bge-m3` 与
+`ollama pull qwen3:4b-instruct-2507-q4_K_M` 下载模型。
+将以下配置写入 `.env`，并将 `OLLAMA_BASE_URL` 指向 API 和 Worker 都能访问的服务。
 
 ~~~dotenv
 EMBEDDING_MODE=ollama
@@ -104,18 +93,17 @@ WORKER_MAX_JOBS=1
 ~~~
 
 教材和语义记忆共享 Ollama。嵌入客户端按四条一批串行请求 1024 维向量。
-API 和 Worker 启动时分别预热并核对已加载模型的 `size_vram` 和 `size`，发现 CPU 分层即停止启动。
+开启 `OLLAMA_REQUIRE_GPU=true` 时，API 和 Worker 在启动阶段核对模型的 `size_vram` 和 `size`。无法完全驻留 GPU 时启动失败。
 可在服务日志查 `ollama_gpu_verified`，或在运行时访问 `/api/ps`。单模型调度时两种模型轮流占用显存。
 设置 `OLLAMA_CHAT_MODEL` 后，文本生成和来源核验均使用本地模型，关闭该模型开关即可使用配置的云网关。
 模型用法见 [Ollama embed](https://docs.ollama.com/api/embed) 和
 [运行中模型的显存字段](https://docs.ollama.com/api/ps)。
 
-启动本机服务并登录演示账号后，可从一个新知识库导入《动手学深度学习》中文教材，再运行真实课程评测。
+启动服务并准备演示账号后，可将《动手学深度学习》中文教材导入新知识库，再运行课程评测。
 
 ~~~bash
-py="$HOME/miniforge3/envs/eduagents/bin/python"
-"$py" scripts/import_d2l_course.py --demo
-"$py" -m eval.run_course_rag --demo --output /tmp/eduagents-deep-learning-course.json
+python scripts/import_d2l_course.py --demo
+python -m eval.run_course_rag --demo --output /tmp/eduagents-deep-learning-course.json
 ~~~
 
 导入器按固定版本的官方目录获取 140 份 Markdown 和一份书目文件，合并为 20 份课程资料。代码、公式和原文链接随章节保存。
@@ -124,15 +112,15 @@ py="$HOME/miniforge3/envs/eduagents/bin/python"
 其中 5 道课程题和 3 道资料外题串行经过实际聊天接口。评测分别记录指定小节排名、答案关键词、引用打开结果、拒答原因和缓存命中。
 原文与许可证见 [D2L 中文教材仓库](https://github.com/d2l-ai/d2l-zh/tree/e6b18ccea71451a55fcd861d7b96fddf2587b09a)。
 
-本机这次导入生成 1585 个父块和 3374 个可检索子块，逐个核对了 PostgreSQL 与 Qdrant 的子块 ID 和租户。
+该评测的教材索引包含 1585 个父块和 3374 个可检索子块，逐个核对了 PostgreSQL 与 Qdrant 的子块 ID 和租户。
 15 道章节题中，14 道的指定小节排在第一；GPU 异步计时题未进入前三。8 道聊天均未使用答案缓存，5 道课内题
 通过内容检查并引用了可打开的指定章节，3 道资料外题在检索后以 `insufficient_evidence` 拒答。
 首次测量发现关键词检查漏掉交并比解释中的错误，复测增加了矛盾表述检查。这组结果用于回归，样本数量不足以估计整门课的教学正确率。
-本轮串行测试用了 272 秒。RTX 5060 Laptop 的整卡显存采样峰值为 3839 MiB，
+该次串行评测耗时 272 秒。RTX 5060 Laptop 的整卡显存采样峰值为 3839 MiB，
 WSL 的 7797 MiB 内存中最低有 3496 MiB 可用。API、Worker、评测及其子进程合计 PSS 的采样峰值为 1154 MiB。
 
 已有教材切换时先停写入索引的 API 和 Worker，保留原配置，执行
-`EMBEDDING_MODE=ollama $HOME/miniforge3/envs/eduagents/bin/python scripts/reembed_ollama.py`。
+`EMBEDDING_MODE=ollama python scripts/reembed_ollama.py`。
 脚本分页重建独立集合，并复核新旧所有片段的 ID 与内容散列。核对成功后切换配置、重启服务。
 原集合保留迁移时的内容，后续新增资料需在回切时重新索引。
 
@@ -142,12 +130,11 @@ WSL 的 7797 MiB 内存中最低有 3496 MiB 可用。API、Worker、评测及�
 [Qdrant Hybrid Queries](https://qdrant.tech/documentation/concepts/hybrid-queries/)。
 
 ~~~bash
-py="$HOME/miniforge3/envs/eduagents/bin/python"
-EMBEDDING_MODE=ollama "$py" eval/run_retrieval_eval.py --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --no-sparse --output /tmp/eduagents-dense.md
-EMBEDDING_MODE=ollama "$py" eval/run_retrieval_eval.py --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --output /tmp/eduagents-hybrid.md
+EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --no-sparse --output /tmp/eduagents-dense.md
+EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --output /tmp/eduagents-hybrid.md
 ~~~
 
-本机 RTX 5060 Laptop 实测，三本合成教材共 60 题，其中 54 题有答案。
+这组实验使用 RTX 5060 Laptop。三本合成教材共 60 题，其中 54 题有答案。
 
 | 检索方式 | 正确来源排第 1 | 正确来源进前 3 | MRR |
 |---|---:|---:|---:|
@@ -168,7 +155,7 @@ EMBEDDING_MODE=ollama "$py" eval/run_retrieval_eval.py --golden eval/golden_set/
 教育任务由原生 DSH 运行，领域工具定义教学规则；单次评分/评审服务仍可直接使用网关。
 `HARNESS_TIMEOUT_SECONDS` 默认 180 秒，`HARNESS_MAX_CONCURRENCY` 默认 8，
 `HARNESS_MAX_MODEL_CALLS` 默认 16，`HARNESS_CONTEXT_WINDOW_TOKENS` 默认 32768。
-本地 `.env.example` 将根会话并发设为 2、全局子 Agent 并发设为 1、后台 Worker 同时运行的作业设为 2，适合低内存 WSL。
+示例配置将根会话并发设为 2、全局子 Agent 并发设为 1、Worker 并发作业数设为 2。
 自动压缩请求也计入模型调用上限。超时和取消回收子进程并保存可用原生检查点。
 SDK 处于预览阶段，升级时同时验证 profile patch、原生日志、压缩及工具协议。
 
@@ -192,7 +179,7 @@ make migrate
 且需要恢复其待确认业务状态时，停 API/Worker 后显式执行离线导入：
 
 ~~~bash
-"$HOME/miniforge3/envs/eduagents/bin/pip" install -e 'packages/core[legacy-migration]'
+python -m pip install -e 'packages/core[legacy-migration]'
 make migrate-legacy
 ~~~
 
@@ -216,7 +203,7 @@ make test-unit
 ~~~bash
 make eval-prompts-smoke
 # 显式调用已配置的真实模型；候选与报告保存在临时目录。
-$HOME/miniforge3/envs/eduagents/bin/python eval/run_prompt_evolution.py \
+python eval/run_prompt_evolution.py \
   --live --propose-version edu-v3-candidate --candidate-output /tmp/edu-v3-candidate.json \
   --repetitions 2 --max-calls 600 --max-cost-cny 10 \
   --output /tmp/eduagents-prompt-comparison.json
@@ -232,7 +219,7 @@ edu-v2 的进化候选必须保留四个协作角色策略；固定权限与程�
 
 ~~~bash
 make eval-agents-smoke
-$HOME/miniforge3/envs/eduagents/bin/python eval/run_agent_ablation.py \
+python eval/run_agent_ablation.py \
   --live --case-id plan-holdout-prerequisite --case-id plan-holdout-observable \
   --repetitions 2 --max-calls 600 --max-cost-cny 10 \
   --output /tmp/eduagents-agent-ablation.json
@@ -248,13 +235,13 @@ $HOME/miniforge3/envs/eduagents/bin/python eval/run_agent_ablation.py \
 `generation_calls_per_clean` 和 `generation_wall_ms_per_clean` 将该架构所有已记录尝试
 的生成开销除以合格数，包含失败尝试，单列评审开销；合格数为零时这两个值为 `null`。
 
-本机生成模型也能走同一评测入口。以下命令预热模型后，串行跑直接生成、单 Harness 和协作
+Ollama 生成模型共用同一评测入口。以下命令预热模型后，串行跑直接生成、单 Harness 和协作
 Harness。12 个计划约束案例各自声明了天数、可用时间、教材和验收标准，可按 ID 选择。
-报告分别记录生成和评审的调用次数、费用与耗时，本机费用字段表示云供应商收费。
+报告分别记录生成和评审的调用次数、费用与耗时。费用字段仅统计云供应商调用。
 
 ~~~bash
 ollama pull qwen3:4b-instruct-2507-q4_K_M
-"$HOME/miniforge3/envs/eduagents/bin/python" eval/run_agent_ablation.py \
+python eval/run_agent_ablation.py \
   --ollama-model qwen3:4b-instruct-2507-q4_K_M --golden eval/golden_set/plan-constraints.jsonl \
   --case-id plan-simple-units --case-id plan-complex-short --repetitions 1 --max-calls 250 \
   --output /tmp/eduagents-plan-gpu.json
@@ -269,12 +256,12 @@ ollama pull qwen3:4b-instruct-2507-q4_K_M
 
 ~~~bash
 OLLAMA_REQUIRE_GPU=true AGENT_COLLABORATION_MAX_PARALLEL=1 \
-flock .eduagents-check.lock "$HOME/miniforge3/envs/eduagents/bin/python" -m eval.run_agent_ablation \
+flock .eduagents-check.lock python -m eval.run_agent_ablation \
   --ollama-model qwen3:4b-instruct-2507-q4_K_M --golden eval/golden_set/plan-constraints.jsonl \
   --architecture direct --architecture default --repetitions 1 --output /tmp/eduagents-paired-plan.json
 ~~~
 
-本机 RTX 5060 Laptop、Qwen 4B Q4_K_M、8192 token 上下文的 12 题配对实测中，两组均生成了 12 份草案。
+在 RTX 5060 Laptop 上，以 Qwen 4B Q4_K_M 和 8192 token 上下文进行 12 题配对实验时，两组均生成了 12 份草案。
 直接生成有 8 份出现先练后学，6 份超出每日预算。按天数、预算、授权引用、学习顺序和可观察验收逐项核验，
 直接生成 0/12 份全部通过，默认 guided 12/12 份全部通过。两组的同模型匿名裁判都给 12/12 份及格；
 只用裁判分数会漏掉这些失败。guided 的 12 次交付共用 75 次生成调用，每份 6.25 次，
@@ -285,9 +272,9 @@ flock .eduagents-check.lock "$HOME/miniforge3/envs/eduagents/bin/python" -m eval
 脚本通过 HTTP 上传教材、执行学习活动，只读学习数据库核对用量与掌握度审计记录。
 
 ~~~bash
-flock .eduagents-check.lock "$HOME/miniforge3/envs/eduagents/bin/python" -m eval.run_learning_journey \
+flock .eduagents-check.lock python -m eval.run_learning_journey \
   --case eval/fixtures/learning_journey/lunar-geometry.json --output /tmp/eduagents-lunar.json
-flock .eduagents-check.lock "$HOME/miniforge3/envs/eduagents/bin/python" -m eval.run_learning_journey \
+flock .eduagents-check.lock python -m eval.run_learning_journey \
   --case eval/fixtures/learning_journey/topographic-reading.json --output /tmp/eduagents-topography.json
 ~~~
 
@@ -356,7 +343,7 @@ make test-migration TEST=tests/integration/test_migration_0039.py
 专项验证评分异常、并发提交去重、评分重试与账号生命周期：
 
 ~~~bash
-INTEGRATION=1 "$HOME/miniforge3/envs/eduagents/bin/python" -m pytest tests/integration/test_assessment_submissions.py -q
+make test-integration TEST=tests/integration/test_assessment_submissions.py
 ~~~
 
 前端：
@@ -410,9 +397,9 @@ make migration-check
 
 | 现象 | 处理 |
 |---|---|
-| 命令跑到 base 或 Python 3.13 | 停止裸跑，改用 Makefile；先执行 `make env-check` |
+| Python 环境检查失败 | 确认已激活 Python 3.12 环境且 `PY_ENV` 指向该环境，再运行 `make env-check` |
 | API 报缺表或列 | `make migrate && make migration-check` |
-| PostgreSQL/Redis 未就绪 | `make dev-infra`，查看 `~/.local/share/eduagents/` 日志 |
+| PostgreSQL/Redis 未就绪 | 检查开发服务进程和连接地址。容器启动时可用 `docker logs` 查看日志 |
 | Qdrant 未就绪 | `curl http://127.0.0.1:6333/healthz` |
 | 异步任务不执行 | 确认 `make worker` 进程和 API ready 心跳 |
 | Web 类型或构建异常 | `cd apps/web && npm ci && npm run build` |
@@ -424,7 +411,7 @@ make migration-check
 ~~~bash
 export READONLY_DATABASE_URL='<local PostgreSQL DSN>'
 export READONLY_QDRANT_URL='http://127.0.0.1:6333'
-$HOME/miniforge3/envs/eduagents/bin/python scripts/check_vector_drift.py
+python scripts/check_vector_drift.py
 ~~~
 
 ## 提交前
@@ -441,5 +428,4 @@ make migration-check
 make test-web
 ~~~
 
-不要把截图、运行证据、临时报告、一次性提示词或新增说明文档提交到仓库。长期事实只更新
-根 README 与 `docs/` 中现有四份文档。
+更新受影响的 README 或现有指南，并在 Pull Request 描述中附复现命令和验证结果。临时评测输出保存在独立目录。
