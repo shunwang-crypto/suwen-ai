@@ -9,7 +9,6 @@ from urllib.parse import unquote
 
 ACTIVE_DOCUMENTS = (
     "README.md",
-    "CONTRIBUTING.md",
     "docs/architecture.md",
     "docs/development.md",
     "docs/api-contract.md",

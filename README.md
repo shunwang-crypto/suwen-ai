@@ -1,6 +1,6 @@
 # 苏问 AI 课堂
 
-苏问 AI 课堂是一个以课程资料和学习证据为基础的 AI 学习助手。它把教材问答、学习计划、分级辅导、作答和复习放在同一门课程中。
+苏问 AI 课堂是一个个人开发和维护的 AI 学习助手。它以课程资料和学习证据为基础，把教材问答、学习计划、分级辅导、作答和复习放在同一门课程中。
 
 ## 功能
 
@@ -73,12 +73,10 @@ Next.js 提供 Web 界面，FastAPI 负责 API 和权限，ARQ Worker 处理资�
 - [系统架构](docs/architecture.md)、[API 契约](docs/api-contract.md)、[数据模型](docs/data-model.md)
 - [开发与评测](docs/development.md)
 
-## 分支与贡献
+## 分支
 
 | 分支 | 用途 |
 | --- | --- |
 | `main` | 默认体验入口，提供当前版本的代码、文档和评测记录 |
 | [course-learning](https://github.com/shunwang-crypto/suwen-ai/tree/course-learning) | 课程功能开发 |
 | [langgraph](https://github.com/shunwang-crypto/suwen-ai/tree/langgraph) | 迁移到 DeepSeek Harness 之前的最后一个 LangGraph 版本 |
-
-报告问题、运行验证或提交 Pull Request 时，可参阅[贡献指南](CONTRIBUTING.md)。
