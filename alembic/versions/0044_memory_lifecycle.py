@@ -59,6 +59,10 @@ def downgrade():
     # lifecycle contract: preserve only current pointers as active for old code.
     op.execute("""UPDATE learner_insights i SET status='obsolete' WHERE scope_key IS NOT NULL AND kind<>'preference_signal'
         AND NOT EXISTS(SELECT 1 FROM learner_memory_heads h WHERE h.current_id=i.id)""")
+    # The legacy extractor has no event receipts/scoped boundaries. A global
+    # rollback cutoff prevents it re-importing erased quotes from old chats
+    # after these tables are removed. New source messages remain eligible.
+    op.execute("UPDATE learner_memory_policies SET extraction_after=now(),revision=revision+1,updated_at=now()")
     op.drop_index("ix_memory_embedding_work", "learner_insights")
     op.drop_index("uq_memory_source_event", "learner_insights")
     for name in ("learner_insights", "learner_memory_cursors", "learner_memory_heads"):

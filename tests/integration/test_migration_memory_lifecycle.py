@@ -56,6 +56,8 @@ def test_memory_backfill_null_head_and_context_rollback_keep_business_state():
         rows = asyncio.run(_fetch(url, "SELECT state,pending,status,native_archive FROM harness_sessions WHERE thread_id=$1", thread))
         assert rows[0]["status"] == "awaiting_confirmation" and "合法草案" in rows[0]["pending"]
         assert rows[0]["native_archive"] == "{}"
+        policy = asyncio.run(_fetch(url, "SELECT extraction_after,revision FROM learner_memory_policies WHERE user_id=$1", uuid.UUID(owner)))[0]
+        assert policy["extraction_after"] is not None and policy["revision"] > 0
         assert asyncio.run(_fetch(url, "SELECT status FROM learner_insights WHERE id=$1", uuid.UUID(old)))[0]["status"] == "obsolete"
         _alembic(url, "upgrade", "head")
 

@@ -93,7 +93,8 @@ Head 指针外键 `ON DELETE SET NULL` 保留失效边界；凭证不因物理�
 Memory ID/条目版本，审计不含原文。旧归档标为依赖未知；在受控恢复或控制操作时保守
 新建 Session，保留 State/Pending 中合法业务成果。Checkpoint 只允许固定代际条件更新，
 旧运行不能覆盖新代际归档或业务状态。迁移降级保留已失效历史状态并清空不再受代际保护
-的归档，需要停 API/Worker 后执行；不默认保留包含已删除内容的旧 Archive 副本。
+的归档，并设置旧提取器的全局水位防止历史来源回灌，需要停 API/Worker 后执行；不默认
+保留包含已删除内容的旧 Archive 副本。
 
 ~~~mermaid
 erDiagram

@@ -2193,7 +2193,7 @@
     "integration": "INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/integration -q",
     "integration_result": "286 passed, 24 skipped, 167 warnings in 244.08s",
     "migration": "MIGRATION_TESTS=1 LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/integration/test_migration_memory_lifecycle.py tests/integration/test_migration_0043.py tests/integration/test_migration_0042.py -q",
-    "migration_result": "3 passed in 13.37s",
+    "migration_result": "3 passed in 12.59s after rollback extraction-cutoff guard",
     "final_targeted": "INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/integration/test_memory_async.py tests/integration/test_preferences_flow.py tests/integration/test_vlse_loop.py -q",
     "final_targeted_result": "26 passed, 15 warnings in 28.60s",
     "final_checks": [
@@ -2203,7 +2203,8 @@
       "git diff --check: passed",
       "Alembic: single head 0045",
       "Web ESLint and TypeScript: passed"
-    ]
+    ],
+    "migration_initial_result": "3 passed in 13.37s"
   },
   "runtime_verification": {
     "sdk_version": "0.2.2rc2",
@@ -2236,7 +2237,7 @@
       "0045"
     ],
     "deployment": "isolated test databases only; no server business migration or deployment",
-    "rollback": "Stop API/ARQ, downgrade to 0043, deploy old code. Obsolete history stays obsolete and unsafe archives are cleared; legal state/pending remain."
+    "rollback": "Stop API/ARQ, downgrade to 0043, deploy old code. Preserve obsolete history and legal state/pending, clear unsafe archives, and set a global legacy extraction cutoff to prevent erased historical sources from being re-imported."
   },
   "initial_regression_failures": {
     "unit": "New ORM tables missing from runtime purge allowlist; fixed and targeted 4 passed.",
@@ -2256,5 +2257,6 @@
     "Legacy users with more than 20 explicit corrections retain them; new correction admission is blocked until below capacity.",
     "Inactive users may retain content-free expired event metadata until a subsequent write/governance or account deletion.",
     "The prompt-injection citation fixture failed on the first full run, then passed the targeted and final full runs without a ranking change; this potential nondeterminism has not been isolated."
-  ]
+  ],
+  "implementation_commit": "43f01690fda39107393f0fdc3fdb3f0b3c5e6a45"
 }

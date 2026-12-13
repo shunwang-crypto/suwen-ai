@@ -801,7 +801,7 @@ PG+DSH 用例控制检索/生成期间删除、旧 Checkpoint、Compaction、无
 Plan/Quiz 写入和确认恢复；原 Quiz/练习推荐/评分/BKT 的 37 项定向回归也通过。
 首次全量暴露了通用 SSE 将 `context` 元数据误判为结束的问题，修正后全量通过。
 真实 0043→0044→0045 回填/RLS/空 Head 与降级、重新升级及旧 Embedding/协作者迁移
-合并 3 passed（13.37 s）。最后补测暂停/恢复后台工作、原偏好及问答画像回归，26 passed
+合并 3 passed；补充降级防回灌水位后再次验证 3 passed（12.59 s）。最后补测暂停/恢复后台工作、原偏好及问答画像回归，26 passed
 （28.60 s）。Ruff、编译、Web lint/TypeScript、文档链接及 diff 检查通过，Alembic 单一 head
 为 0045。
 
@@ -809,7 +809,8 @@ Plan/Quiz 写入和确认恢复；原 Quiz/练习推荐/评分/BKT 的 37 项定
 `python -m alembic upgrade head`，核对唯一事件、Head、RLS 和既有草案，再启用新代码。
 本次只对隔离数据库迁移，没有对服务器业务库部署。旧缺失来源无法凭空补建；历史归档
 依赖未知，恢复时保守重建。回滚需先停新 API/ARQ，再 `alembic downgrade 0043` 并恢复
-旧代码；降级保留历史失效状态和合法 State/Pending，清空无法受代际保护的原生 Archive，
+旧代码；降级保留历史失效状态和合法 State/Pending，设置全局提取水位防止旧代码从历史
+聊天回灌已删除内容，清空无法受代际保护的原生 Archive，
 不默认长期备份含已删除记忆的旧归档。
 
 边界包括：TTL 在治理扫描前的既有运行上下文窗口；子 Agent 的依赖传播有实现但尚未做
