@@ -752,6 +752,8 @@ async def debug_retrieve(
         "dense_hits": result.dense_hits,
         "sparse_hits": result.sparse_hits,
         "used_sparse": result.used_sparse,
+        "retrieval_errors": result.errors,
+        "retrieval_timings_ms": result.timings_ms,
         "used_rerank": result.used_rerank,
         "evidence_model_calls": result.evidence_model_calls,
         "evidence_wall_ms": result.evidence_wall_ms,

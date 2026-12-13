@@ -31,6 +31,8 @@ class RetrievalResult:
     stages: dict | None = None
     evidence_model_calls: int = 0
     evidence_wall_ms: int = 0
+    errors: dict[str, str] = field(default_factory=dict)
+    timings_ms: dict[str, float] = field(default_factory=dict)
 
 
 def rrf_fuse(

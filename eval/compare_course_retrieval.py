@@ -14,7 +14,6 @@ from eduagents_core.config import Settings
 from eduagents_core.education.context import EducationDeps
 from eduagents_core.education.prompt_evolution import EvaluationGateway
 from eduagents_core.embedding.providers import create_embedder
-from eduagents_core.embedding.sparse import Bm25SparseEncoder
 from eduagents_core.gateway import OpenAIGateway
 from eduagents_core.gateway.base import GatewayError
 from eduagents_core.gateway.ollama import verify_ollama_gpu
@@ -200,7 +199,7 @@ async def run(args):
         configured, runtime = await prepare_ollama(settings, args.model)
     gateway = EvaluationGateway(OpenAIGateway(configured), max_calls=args.max_calls, max_cost_cny=args.max_cost_cny)
     store = create_vector_store(configured)
-    sparse = Bm25SparseEncoder()
+    sparse = None
     report = {
         "status": "running", "source_revision": receipt["revision"],
         "golden_sha256": hashlib.sha256(source).hexdigest(),

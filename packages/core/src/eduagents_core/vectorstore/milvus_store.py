@@ -7,16 +7,23 @@ import json
 from collections import Counter
 from threading import Lock
 
-from pymilvus import DataType, MilvusClient
+from pymilvus import DataType, Function, FunctionType, MilvusClient
 
 from ..config import Settings
-from .base import SearchHit, VectorPoint, VectorPointRef
+from ..logging import get_logger
+from .base import SearchHit, VectorPoint, VectorPointRef, retrieval_text
 
 _TIMEOUT = 15
 _BATCH_SIZE = 128
 _SCOPE_FIELDS = ("tenant_id", "kb_id", "doc_id")
 _clients: dict[tuple[str, str], MilvusClient] = {}
 _clients_lock = Lock()
+TEXT_MAX_BYTES = 65535
+BM25_ANALYZER = {
+    "tokenizer": {"type": "jieba"},
+    "filter": ["lowercase", {"type": "stop", "stop_words": [" ", "\n", "\t", "\r"]}],
+}
+log = get_logger("milvus")
 
 
 def _match(field: str, value: str | list[str] | int) -> str:
@@ -32,10 +39,13 @@ class MilvusStore:
         self._answer_cache = answer_cache
         self._collection = settings.milvus_collection
         self._retired = settings.retired_chunk_collection
+        self._search_slots = asyncio.Semaphore(settings.retrieval_max_concurrency)
         if answer_cache:
-            self._collection += "_answers"
+            self._collection = settings.milvus_answer_cache_collection or self._collection + "_answers"
             if self._retired:
                 self._retired += "_answers"
+            if settings.milvus_answer_cache_collection:
+                self._retired = None
 
     @property
     def _client(self) -> MilvusClient:
@@ -52,7 +62,16 @@ class MilvusStore:
             client.close()
 
     async def probe(self, timeout: float) -> None:
-        await asyncio.to_thread(lambda: self._client.list_collections(timeout=timeout))
+        await asyncio.to_thread(self._probe, timeout)
+
+    def _probe(self, timeout: float) -> None:
+        client = self._client
+        if self._collection in client.list_collections(timeout=timeout):
+            self._validate_schema(client.describe_collection(self._collection, timeout=timeout))
+            if not self._answer_cache:
+                index = client.describe_index(self._collection, "sparse", timeout=timeout)
+                if index.get("metric_type") != "BM25" or index.get("index_type") != "SPARSE_INVERTED_INDEX":
+                    raise ValueError("Milvus sparse index must use native BM25")
 
     async def collection_exists(self) -> bool:
         return await asyncio.to_thread(self._has_collection, self._collection)
@@ -79,19 +98,20 @@ class MilvusStore:
             schema.add_field("payload", DataType.JSON)
             schema.add_field("dense", DataType.FLOAT_VECTOR, dim=self._dim)
             if not self._answer_cache:
-                schema.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR, nullable=True)
+                schema.add_field(
+                    "search_text", DataType.VARCHAR, max_length=TEXT_MAX_BYTES,
+                    enable_analyzer=True, analyzer_params=BM25_ANALYZER,
+                )
+                schema.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR)
+                schema.add_function(Function(
+                    name="chunk_bm25", function_type=FunctionType.BM25,
+                    input_field_names=["search_text"], output_field_names=["sparse"],
+                ))
             client.create_collection(
                 collection, schema=schema, consistency_level="Strong", timeout=_TIMEOUT
             )
 
-        fields = {
-            field["name"]: field
-            for field in client.describe_collection(collection, timeout=_TIMEOUT)["fields"]
-        }
-        if int(fields.get("dense", {}).get("params", {}).get("dim", 0)) != self._dim:
-            raise ValueError("Milvus collection dimension does not match the embedder")
-        if not self._answer_cache and "sparse" not in fields:
-            raise ValueError("Milvus chunk collection requires a sparse vector field")
+        self._validate_schema(client.describe_collection(collection, timeout=_TIMEOUT))
 
         indexed = set(client.list_indexes(collection, timeout=_TIMEOUT))
         indexes = MilvusClient.prepare_index_params()
@@ -108,8 +128,13 @@ class MilvusStore:
                 "sparse",
                 index_name="sparse",
                 index_type="SPARSE_INVERTED_INDEX",
-                metric_type="IP",
+                metric_type="BM25",
+                params={"bm25_k1": 1.5, "bm25_b": 0.75},
             )
+        elif not self._answer_cache:
+            index = client.describe_index(collection, "sparse", timeout=_TIMEOUT)
+            if index.get("metric_type") != "BM25" or index.get("index_type") != "SPARSE_INVERTED_INDEX":
+                raise ValueError("Milvus sparse index must use native BM25")
         for field in _SCOPE_FIELDS:
             if field not in indexed:
                 indexes.add_index(field, index_name=field, index_type="INVERTED")
@@ -117,7 +142,30 @@ class MilvusStore:
             client.create_index(collection, indexes, timeout=60)
         client.load_collection(collection, timeout=60)
 
+    def _validate_schema(self, description: dict) -> None:
+        fields = {
+            field["name"]: field
+            for field in description["fields"]
+        }
+        if int(fields.get("dense", {}).get("params", {}).get("dim", 0)) != self._dim:
+            raise ValueError("Milvus collection dimension does not match the embedder")
+        if not self._answer_cache:
+            functions = description.get("functions", [])
+            if "search_text" not in fields or not any(
+                f.get("type") == FunctionType.BM25
+                and f.get("input_field_names") == ["search_text"]
+                and f.get("output_field_names") == ["sparse"] for f in functions
+            ):
+                raise ValueError("Legacy Milvus schema: migrate to a new native BM25 collection")
+            analyzer = fields["search_text"].get("params", {}).get("analyzer_params")
+            if isinstance(analyzer, str):
+                analyzer = json.loads(analyzer)
+            if analyzer != BM25_ANALYZER:
+                raise ValueError("Milvus analyzer differs; use a versioned collection migration")
+
     def _row(self, point: VectorPoint) -> dict:
+        if len(point.dense) != self._dim:
+            raise ValueError(f"Chunk {point.id} dense dimension does not match the collection")
         doc_id = point.payload.get("doc_id", "") if self._answer_cache else point.payload["doc_id"]
         row = {
             "id": point.id,
@@ -128,7 +176,11 @@ class MilvusStore:
             "dense": point.dense,
         }
         if not self._answer_cache:
-            row["sparse"] = point.sparse or None
+            text = retrieval_text(point.payload)
+            size = len(text.encode("utf-8"))
+            if size > TEXT_MAX_BYTES:
+                raise ValueError(f"Chunk {point.id} search_text is {size} bytes; limit {TEXT_MAX_BYTES}. Split the source chunk before ingestion")
+            row["search_text"] = text
         return row
 
     async def upsert(self, points: list[VectorPoint]) -> None:
@@ -256,19 +308,43 @@ class MilvusStore:
                 _match(f"payload[{json.dumps(key)}]", value)
                 for key, value in payload_equals.items()
             )
-        return await asyncio.to_thread(self._search, "dense", vector, " and ".join(clauses), limit)
+        return await self._bounded_search("dense", vector, " and ".join(clauses), limit)
 
     async def search_sparse(
         self,
         tenant_id: str | list[str],
         kb_id: str | list[str],
-        sparse: dict[int, float],
+        query: str,
         limit: int,
     ) -> list[SearchHit]:
-        if not tenant_id or not kb_id or not sparse:
+        if not tenant_id or not kb_id or not query.strip():
             return []
+        if self._answer_cache:
+            raise ValueError("The semantic answer cache has no BM25 index")
         scope = f"{_match('tenant_id', tenant_id)} and {_match('kb_id', kb_id)}"
-        return await asyncio.to_thread(self._search, "sparse", sparse, scope, limit)
+        return await self._bounded_search("sparse", query, scope, limit)
+
+    async def _bounded_search(self, field, query, scope, limit):
+        # A canceled to_thread call keeps running until its RPC timeout. Hold
+        # the slot until the thread really exits so cancellations cannot
+        # create an unbounded RPC queue.
+        await self._search_slots.acquire()
+        task = asyncio.create_task(asyncio.to_thread(self._search, field, query, scope, limit))
+        detached = False
+
+        def finished(done):
+            self._search_slots.release()
+            if not done.cancelled():
+                error = done.exception()
+                if detached and error is not None:
+                    log.warning("canceled_milvus_rpc_failed", route=field, error_type=type(error).__name__, error=str(error))
+
+        task.add_done_callback(finished)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            detached = True
+            raise
 
     def _search(self, field, vector, filter_expression, limit) -> list[SearchHit]:
         if not self._has_collection(self._collection):
@@ -281,7 +357,7 @@ class MilvusStore:
             filter=filter_expression,
             limit=limit,
             output_fields=["payload"],
-            search_params={"params": params},
+            search_params={"metric_type": "COSINE" if field == "dense" else "BM25", "params": params},
             timeout=_TIMEOUT,
         )
         return [

@@ -107,14 +107,13 @@ async def lifespan(app: FastAPI):
     try:
         from eduagents_core.embedding.providers import create_embedder
         from eduagents_core.embedding.rerankers import create_reranker
-        from eduagents_core.embedding.sparse import Bm25SparseEncoder
         from eduagents_core.retrieval.service import RetrievalService
         from eduagents_core.vectorstore import create_vector_store
 
         app.state.retrieval = RetrievalService(
             settings,
             create_embedder(settings),
-            Bm25SparseEncoder(),
+            None,
             create_vector_store(settings),
             create_reranker(settings),
         )

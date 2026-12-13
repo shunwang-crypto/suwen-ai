@@ -1,7 +1,7 @@
 """健康检查 (P1-2): liveness / readiness 拆分。
 
 - /api/health/live  — 进程存活探针: 恒 200, 不探任何依赖 (供重启判定)。
-- /api/health/ready — 就绪探针: PG / Redis / Qdrant / 生产 Harness 任一挂 → 503 (供反代摘流量,
+- /api/health/ready — 就绪探针: PG / Redis / 向量后端 / 生产 Harness 任一挂 → 503 (供反代摘流量,
   compose healthcheck 打这里)。worker 心跳缺失只降级 (degraded, 仍 200):
   worker 挂不影响同步 API 流量, 不应让反代摘掉 api 实例。
 - /api/health       — 旧路径兼容: 响应体形状不变, 但 PG/Redis 挂时返 503

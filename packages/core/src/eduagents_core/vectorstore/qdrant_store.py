@@ -97,18 +97,26 @@ class QdrantStore:
     async def upsert(self, points: list[VectorPoint]) -> None:
         if not points:
             return
+        from ..embedding.sparse import Bm25SparseEncoder
+
+        encoder = Bm25SparseEncoder()
+        sparse_vectors = [
+            p.sparse if p.sparse is not None else encoder.encode_document("\n".join(
+                str(p.payload.get(key) or "") for key in ("context_prefix", "heading_path", "text")
+            )) for p in points
+        ]
         structs = [
             models.PointStruct(
                 id=p.id,
                 vector={
                     "dense": p.dense,
                     "sparse": models.SparseVector(
-                        indices=list(p.sparse.keys()), values=list(p.sparse.values())
+                        indices=list(sparse.keys()), values=list(sparse.values())
                     ),
                 },
                 payload=p.payload,
             )
-            for p in points
+            for p, sparse in zip(points, sparse_vectors, strict=True)
         ]
         await asyncio.to_thread(
             self._client.upsert, self._collection, points=structs, wait=True
@@ -294,9 +302,14 @@ class QdrantStore:
         self,
         tenant_id: str | list[str],
         kb_id: str | list[str],
-        sparse: dict[int, float],
+        query: str | dict[int, float],
         limit: int,
     ) -> list[SearchHit]:
+        from ..embedding.sparse import Bm25SparseEncoder
+
+        sparse = Bm25SparseEncoder().encode_query(query) if isinstance(query, str) else query
+        if not tenant_id or not kb_id or not sparse:
+            return []
         return await self._query(
             query=models.SparseVector(
                 indices=list(sparse.keys()), values=list(sparse.values())

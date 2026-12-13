@@ -1,6 +1,6 @@
 """Distributed locks for destructive per-document vector operations.
 
-Qdrant has no transaction spanning a document's delete/upsert sequence.  All
+Vector stores have no transaction spanning a document's delete/upsert sequence. All
 worker paths that replace or remove one document's points therefore share the
 same Redis lock.  A small process-local fallback keeps direct unit/integration
 invocations deterministic when a fake Redis client is not supplied.

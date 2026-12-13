@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 from eduagents_core.config import get_settings
 from eduagents_core.vectorstore.base import VectorPoint
 from eduagents_core.vectorstore.milvus_store import MilvusStore
-from qdrant_client import QdrantClient, models
+from qdrant_client import QdrantClient
 
 _PAGE_SIZE = 128
 _OWNERSHIP_FIELDS = ("tenant_id", "kb_id", "doc_id")
@@ -20,18 +20,16 @@ def _to_point(record, dimension: int) -> VectorPoint:
     vectors = record.vector
     if not isinstance(vectors, dict):
         raise ValueError("source chunk does not have named dense and sparse vectors")
-    dense, sparse = vectors.get("dense"), vectors.get("sparse")
+    dense = vectors.get("dense")
     if not isinstance(dense, list) or len(dense) != dimension:
         raise ValueError("source dense vector dimension does not match EMBEDDING_DIM")
-    if not isinstance(sparse, models.SparseVector):
-        raise ValueError("source chunk has no sparse vector")
     payload = record.payload or {}
     if any(
         not isinstance(payload.get(field), str) or not payload[field] for field in _OWNERSHIP_FIELDS
     ):
         raise ValueError("source chunk is missing tenant, knowledge base, or document metadata")
     return VectorPoint(
-        str(record.id), dense, dict(zip(sparse.indices, sparse.values, strict=True)), payload
+        str(record.id), dense, payload=payload
     )
 
 
@@ -66,7 +64,7 @@ async def copy_index(source: QdrantClient, source_collection: str, settings) -> 
             offset=offset,
             limit=_PAGE_SIZE,
             with_payload=True,
-            with_vectors=["dense", "sparse"],
+            with_vectors=["dense"],
         )
         points = [_to_point(record, settings.embedding_dim) for record in records]
         if points:

@@ -341,7 +341,6 @@ async def ingest_document(
     from eduagents_api.models import Chunk, Document
     from eduagents_core.chunking.base import chunk_document
     from eduagents_core.embedding.providers import create_embedder
-    from eduagents_core.embedding.sparse import Bm25SparseEncoder
     from eduagents_core.parsing.base import ParseError
     from eduagents_core.parsing.registry import get_parser
     from eduagents_core.storage import create_storage
@@ -615,14 +614,12 @@ async def ingest_document(
         ):
             return "missing"
         embedder = create_embedder(settings)
-        sparse_encoder = Bm25SparseEncoder()
         texts = [f"{meta['heading_path']}\n{text}" for _, text, meta in child_rows]
         dense_vectors = await embedder.embed(texts)
         points = [
             VectorPoint(
                 id=str(child_id),
                 dense=dense_vectors[i],
-                sparse=sparse_encoder.encode_document(texts[i]),
                 payload={
                     "tenant_id": tenant_id,
                     "kb_id": kb_id,

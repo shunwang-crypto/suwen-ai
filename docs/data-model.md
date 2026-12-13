@@ -145,6 +145,12 @@ erDiagram
 | `KnowledgeComponent` | 知识库受控知识点词表和别名 |
 | `KcEdge` | 知识点先修 DAG；应用层拒绝成环 |
 
+Milvus 子块集合另存 `id/tenant_id/kb_id/doc_id`、完整 JSON `payload`、Dense Vector 和
+`search_text`（heading_path + 子块原文，最多65535 UTF-8字节）。`sparse` 是 BM25 Function 的
+输出字段，应用不写入自定义向量。BM25 语料统计属于整个 Collection，权限过滤不隔离 IDF。
+旧 IP 集合通过新版本集合迁移，PG 的 Chunk、Document.version 和 KB 版本机制保持原样。
+答案语义缓存使用独立 Dense-only 集合，迁移子块时通过显式名称保持其身份。
+
 文档状态由上传进入文本提取、可选扫描页识别、分块、索引、增强或失败；`partial_ready`
 表示至少一页成功且部分页明确失败。`recognition_meta_json` 只保存逐页方法、状态、计数和
 有界错误码，不保存全文、图片/Base64 或模型原始响应。向量库只存可重建的索引投影，关系库

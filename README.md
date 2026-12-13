@@ -61,7 +61,7 @@ npm --prefix apps/web run dev
 
 ## 架构
 
-Next.js 提供 Web 界面，FastAPI 负责 API 和权限，ARQ Worker 处理资料摄取等后台任务。PostgreSQL 保存业务数据与 Harness 检查点，Redis 提供队列、限流和缓存，Milvus 保存稠密向量和关键词稀疏向量。Harness 通过领域工具访问资料和学习状态，模型调用由统一网关处理。已有 Qdrant 索引可按[迁移步骤](docs/development.md#迁移已有-qdrant-索引)切换。
+Next.js 提供 Web 界面，FastAPI 负责 API 和权限，ARQ Worker 处理资料摄取等后台任务。PostgreSQL 保存业务数据与 Harness 检查点，Redis 提供队列、限流和缓存，Milvus 使用 HNSW Dense 与原生 BM25 全文检索，经 RRF 融合。Harness 通过领域工具访问资料和学习状态，模型调用由统一网关处理。旧 Milvus 索引按[原生 BM25 迁移步骤](docs/development.md#milvus-原生-bm25-迁移与回滚)切换。
 
 | 路径 | 职责 |
 | --- | --- |

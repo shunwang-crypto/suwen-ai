@@ -26,9 +26,15 @@ from urllib.parse import urlparse
 from eduagents_api.vector_reconcile import reconcile_vectors
 from eduagents_core.config import get_settings
 from eduagents_core.vectorstore.base import VectorPoint
+from eduagents_core.vectorstore.milvus_store import MilvusStore
 from eduagents_core.vectorstore.qdrant_store import QdrantStore
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
+
+
+def _store(settings):
+    return MilvusStore(settings) if settings.vector_store_backend == "milvus" else QdrantStore(settings)
+
 
 _DEFAULT_MAX_POINTS = 100
 _DEFAULT_BATCH_SIZE = 32
@@ -456,7 +462,7 @@ async def _read_matching_chunk_ids(
     return matched
 
 
-def _point(candidate: RepairCandidate, dense: list[float], sparse: dict[int, float]) -> VectorPoint:
+def _point(candidate: RepairCandidate, dense: list[float], sparse: dict[int, float] | None) -> VectorPoint:
     return VectorPoint(
         id=candidate.chunk_id,
         dense=dense,
@@ -488,7 +494,7 @@ async def execute_plan(
     """Explicit maintenance path; never called by the default CLI mode.
 
     The smoke check uses the vectors produced for the just-written points and
-    Qdrant's tenant-filtered read API.  It therefore does not invoke another
+    the selected backend's tenant-filtered read API. It does not invoke another
     embedding or LLM request, and it cannot accidentally query another tenant.
     """
     _validate_plan(plan)
@@ -503,11 +509,11 @@ async def execute_plan(
     from eduagents_core.embedding.sparse import Bm25SparseEncoder
 
     embedder = create_embedder(settings)
-    sparse_encoder = Bm25SparseEncoder()
-    store = QdrantStore(settings)
+    sparse_encoder = Bm25SparseEncoder() if settings.vector_store_backend == "qdrant" else None
+    store = _store(settings)
     semaphore = asyncio.Semaphore(concurrency)
     dense_by_id: dict[str, list[float]] = {}
-    sparse_by_id: dict[str, dict[int, float]] = {}
+    sparse_by_id: dict[str, dict[int, float] | None] = {}
 
     async def write_batch(batch: tuple[RepairCandidate, ...]) -> None:
         async with semaphore:
@@ -518,13 +524,14 @@ async def execute_plan(
             points: list[VectorPoint] = []
             for index, candidate in enumerate(batch):
                 dense_vector = [float(value) for value in dense[index]]
-                sparse_vector = sparse_encoder.encode_document(texts[index])
+                sparse_vector = sparse_encoder.encode_document(texts[index]) if sparse_encoder else None
                 dense_by_id[candidate.chunk_id] = dense_vector
                 sparse_by_id[candidate.chunk_id] = sparse_vector
                 points.append(_point(candidate, dense_vector, sparse_vector))
             await store.upsert(points)
 
     try:
+        await store.ensure_ready()
         batches = [
             tuple(plan.candidates[start : start + batch_size])
             for start in range(0, len(plan.candidates), batch_size)
@@ -548,7 +555,7 @@ async def _run_retrieval_smoke(
     store,
     candidates: tuple[RepairCandidate, ...],
     dense_by_id: dict[str, list[float]],
-    sparse_by_id: dict[str, dict[int, float]],
+    sparse_by_id: dict[str, dict[int, float] | None],
 ) -> int:
     """Confirm one freshly repaired point per tenant/KB through read filters."""
     samples: dict[tuple[str, str], RepairCandidate] = {}
@@ -562,6 +569,8 @@ async def _run_retrieval_smoke(
             _RETRIEVAL_SMOKE_LIMIT,
         )
         sparse_vector = sparse_by_id[candidate.chunk_id]
+        if isinstance(store, MilvusStore):
+            sparse_vector = f"{candidate.heading_path}\n{candidate.text}"
         sparse_hits = (
             await store.search_sparse(tenant_id, kb_id, sparse_vector, _RETRIEVAL_SMOKE_LIMIT)
             if sparse_vector
@@ -612,7 +621,7 @@ async def verify_execute_plan(
             "remaining_wrong_tenant_points_in_scope": 0,
             "remaining_malformed_points_in_scope": 0,
         }
-    store = QdrantStore(settings)
+    store = _store(settings)
     try:
         report = await reconcile_vectors(
             store,
@@ -639,15 +648,17 @@ def _validate_target(args: argparse.Namespace) -> None:
         or database_host in {"127.0.0.1", "localhost", "::1"}
     ):
         raise RepairContractError("database endpoint is missing or local dev")
-    qdrant = urlparse(args.qdrant_url or "")
+    vector_uri = getattr(args, "milvus_uri", None) or args.qdrant_url
+    qdrant = urlparse(vector_uri or "")
     qdrant_host = (qdrant.hostname or "").lower().rstrip(".")
     if (
-        not args.qdrant_url
+        not vector_uri
         or qdrant.scheme not in {"http", "https"}
         or not qdrant_host
         or qdrant_host in {"127.0.0.1", "localhost", "::1"}
     ):
-        raise RepairContractError("qdrant endpoint is missing or local dev")
+        backend = "milvus" if getattr(args, "milvus_uri", None) else "qdrant"
+        raise RepairContractError(f"{backend} endpoint is missing or local dev")
 
 
 async def _build_plan(args: argparse.Namespace) -> tuple[RepairPlan, Any]:
@@ -655,9 +666,14 @@ async def _build_plan(args: argparse.Namespace) -> tuple[RepairPlan, Any]:
     os.environ["DATABASE_URL"] = args.database_url
     get_settings.cache_clear()
     settings = get_settings().model_copy(
-        update={"database_url": args.database_url, "qdrant_url": args.qdrant_url, "qdrant_local_path": ""}
+        update={"database_url": args.database_url, "qdrant_url": args.qdrant_url,
+                "qdrant_local_path": "", "vector_store_backend": "milvus" if getattr(args, "milvus_uri", None) else "qdrant"}
     )
-    store = QdrantStore(settings)
+    if getattr(args, "milvus_uri", None):
+        if not args.milvus_collection:
+            raise RepairContractError("explicit Milvus collection is required")
+        settings = settings.model_copy(update={"vector_store_backend": "milvus", "milvus_uri": args.milvus_uri, "milvus_collection": args.milvus_collection})
+    store = _store(settings)
     try:
         report = await reconcile_vectors(
             store,
@@ -720,6 +736,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--environment", choices=("prod", "staging"), required=True)
     parser.add_argument("--database-url", default=os.getenv("READONLY_DATABASE_URL"))
     parser.add_argument("--qdrant-url", default=os.getenv("READONLY_QDRANT_URL"))
+    parser.add_argument("--milvus-uri", default=os.getenv("READONLY_MILVUS_URI"))
+    parser.add_argument("--milvus-collection", default=os.getenv("READONLY_MILVUS_COLLECTION"))
     parser.add_argument("--admin-tenant", default="00000000-0000-0000-0000-000000000000")
     parser.add_argument("--kb")
     parser.add_argument("--doc")

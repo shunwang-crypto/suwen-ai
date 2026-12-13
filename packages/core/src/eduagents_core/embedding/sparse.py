@@ -1,6 +1,7 @@
-"""BM25 风格稀疏编码 (本地, 零 API)。
+"""Legacy Qdrant TF/length approximation, retained for old indexes and rollback.
 
-jieba 分词 (中文必须分词, §14) + xxhash.xxh32 词项哈希 -> {index: weight}。
+This encoder has no corpus IDF or measured average document length. It is not
+native BM25 and is never used by the Milvus ingestion or retrieval path.
 """
 
 from __future__ import annotations
@@ -21,15 +22,10 @@ _STOPWORDS = frozenset(
 
 
 class Bm25SparseEncoder:
-    """BM25 文档/查询端稀疏权重编码器。
+    """Historical name for the Qdrant approximation (no native BM25 or IDF).
 
-    取舍说明: 标准 BM25 的 avgdl 需要全局语料统计, 这里没有全局语料,
-    取常量 AVG_DOC_LEN=512 作为本地近似 (与 fastembed 的 BM25 实现同思路)。
-    IDF 同样依赖全局 DF, 留给检索端 (Qdrant 稀疏检索/RRF 融合) 处理,
-    文档端只编码 tf 饱和 + 长度归一, 查询端每个去重词项权重恒为 1.0。
-
-    词项索引用 xxhash.xxh32_intdigest(token): 稳定哈希, 跨进程/跨调用一致,
-    文档端与查询端同 token 必然映射到同一索引。
+    Qdrant IP and RRF do not automatically supply missing IDF. Keep the exact
+    weights here so existing indexes and the old baseline remain reproducible.
     """
 
     K1 = 1.5

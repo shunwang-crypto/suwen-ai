@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
 import httpx
+import pytest
 from eduagents_core.config import Settings
 from eduagents_core.retrieval.evidence import EvidenceSelection, _pick, select_evidence
 from eduagents_core.retrieval.service import RetrievalService
@@ -207,7 +209,7 @@ async def test_sparse_on_changes_result_and_flags():
     assert result.used_sparse is True
     assert result.sparse_hits == 2
     assert store.sparse_calls == 1
-    assert sparse.query_calls == 1
+    assert sparse.query_calls == 0  # Raw text goes directly to the backend.
     assert result.chunks[0].source == "fused"
     assert result.chunks[1].source == "dense"
 
@@ -386,3 +388,124 @@ async def test_payload_mapped_to_chunk_fields():
     assert chunk.page_start == 3
     assert chunk.page_end == 4
     assert chunk.payload["text"] == "text-A"
+
+
+async def test_sparse_starts_while_embedding_is_in_progress():
+    embedding_started, sparse_started = asyncio.Event(), asyncio.Event()
+
+    class Embedder(FakeEmbedder):
+        async def embed(self, texts):
+            embedding_started.set()
+            await asyncio.wait_for(sparse_started.wait(), 1)
+            return [[1.0] * self.dim]
+
+    class Store(FakeStore):
+        async def search_sparse(self, tenant_id, kb_id, query, limit):
+            await embedding_started.wait()
+            assert query == "原始 Query 中文"
+            sparse_started.set()
+            return self.sparse
+
+    store = Store([hit("A", 1)], [hit("B", 2)])
+    service = RetrievalService(make_settings(retrieval_enable_rerank=False), Embedder(), None, store, None)
+    result = await service.retrieve("t", "kb", "原始 Query 中文", debug=True)
+    assert result.dense_hits == result.sparse_hits == 1
+    assert result.errors == {} and result.timings_ms["embedding"] >= 0
+
+
+@pytest.mark.parametrize("failed", ["dense", "sparse"])
+async def test_route_failure_is_observable_and_can_degrade(failed):
+    from eduagents_core.retrieval.service import RetrievalError
+
+    class Store(FakeStore):
+        async def search_dense(self, *args):
+            if failed == "dense":
+                raise RuntimeError("dense unavailable")
+            return self.dense
+
+        async def search_sparse(self, *args):
+            if failed == "sparse":
+                raise RuntimeError("sparse unavailable")
+            return self.sparse
+
+    store = Store([hit("A", 1)], [hit("B", 1)])
+    service, _, _ = make_service(make_settings(retrieval_enable_rerank=False), store)
+    result = await service.retrieve("t", "kb", "query", debug=True)
+    assert len(result.chunks) == 1
+    assert failed in result.errors and result.stages["errors"] == result.errors
+    strict, _, _ = make_service(make_settings(retrieval_allow_degraded=False), store)
+    with pytest.raises(RetrievalError):
+        await strict.retrieve("t", "kb", "query")
+
+
+async def test_all_route_failures_raise_with_both_errors():
+    from eduagents_core.retrieval.service import RetrievalError
+
+    class Store(FakeStore):
+        async def search_dense(self, *args):
+            raise RuntimeError("dense down")
+
+        async def search_sparse(self, *args):
+            raise ValueError("sparse down")
+
+    service, _, _ = make_service(make_settings(), Store([], []))
+    with pytest.raises(RetrievalError) as error:
+        await service.retrieve("t", "kb", "query")
+    assert set(error.value.errors) == {"dense", "sparse"}
+
+
+async def test_timeout_degrades_and_caller_cancellation_cleans_both_routes():
+    canceled = []
+    both_started = asyncio.Event()
+    active = []
+
+    class Store(FakeStore):
+        async def slow(self, name):
+            active.append(name)
+            if len(active) == 2:
+                both_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                canceled.append(name)
+
+        async def search_dense(self, *args):
+            return await self.slow("dense")
+
+        async def search_sparse(self, *args):
+            return await self.slow("sparse")
+
+    service, _, _ = make_service(make_settings(retrieval_timeout_seconds=1), Store([], []))
+    task = asyncio.create_task(service.retrieve("t", "kb", "q"))
+    await both_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert set(canceled) == {"dense", "sparse"}
+
+    class Partial(Store):
+        async def search_dense(self, *args):
+            return [hit("A", 1)]
+
+    service, _, _ = make_service(make_settings(retrieval_timeout_seconds=0.02), Partial([], []))
+    result = await service.retrieve("t", "kb", "q")
+    assert "TimeoutError" in result.errors["sparse"] and result.chunks[0].chunk_id == "A"
+
+
+async def test_bm25_only_and_shared_concurrency_limit():
+    active = peak = 0
+
+    class Store(FakeStore):
+        async def search_sparse(self, *args):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return [hit("B", 1)]
+
+    settings = make_settings(retrieval_enable_dense=False, retrieval_enable_rerank=False, retrieval_max_concurrency=2)
+    service, _, _ = make_service(settings, Store([], []))
+    results = await asyncio.gather(*(service.retrieve("t", "kb", "q") for _ in range(8)))
+    assert peak == 2 and all(r.chunks[0].source == "sparse" for r in results)
+    assert service._embedder.calls == 0

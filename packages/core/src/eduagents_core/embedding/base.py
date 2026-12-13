@@ -13,8 +13,7 @@ class EmbeddingProvider(Protocol):
 
 
 class SparseEncoder(Protocol):
-    """BM25 风格稀疏编码 (本地, 零 API): jieba 分词 + 词项哈希 -> {index: weight}。
-    文档端与查询端权重公式不同, 分开两个方法。实现见 embedding/sparse.py。"""
+    """Legacy Qdrant encoder. Milvus full-text retrieval takes raw text."""
 
     def encode_document(self, text: str) -> dict[int, float]: ...
 

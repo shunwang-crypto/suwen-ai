@@ -397,6 +397,8 @@ class Settings(BaseSettings):
 
     @property
     def retired_chunk_collection(self) -> str | None:
+        if self.vector_store_backend == "milvus" and self.milvus_retired_collection:
+            return self.milvus_retired_collection
         if self.embedding_mode == "ollama":
             retired = self.vector_collection.removesuffix("_ollama_bge_m3_v1")
             if retired != self.vector_collection:
@@ -440,12 +442,14 @@ class Settings(BaseSettings):
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
 
     # --- vector store (M2) ---
-    # Keep existing .env deployments on their indexed backend. New deployments
-    # select Milvus explicitly in .env.example.
-    vector_store_backend: Literal["qdrant", "milvus"] = "qdrant"
+    # Qdrant remains available only for legacy compatibility.
+    vector_store_backend: Literal["qdrant", "milvus"] = "milvus"
     milvus_uri: str = "http://127.0.0.1:19530"
     milvus_token: str = ""
-    milvus_collection: str = "eduagents_chunks"
+    milvus_collection: str = "eduagents_chunks_bm25_v2"
+    milvus_retired_collection: str = ""
+    # Pin this to the existing dense-only answer cache during chunk migrations.
+    milvus_answer_cache_collection: str = ""
     # qdrant_local_path 非空 -> qdrant-client 纯本地模式 (无服务依赖);
     # 为空 -> 连 qdrant_url 服务端
     qdrant_local_path: str = ""
@@ -464,6 +468,11 @@ class Settings(BaseSettings):
     retrieval_max_read_chunks: int = Field(default=12, gt=0)
     rrf_k: int = 60
     retrieval_enable_sparse: bool = True
+    retrieval_enable_dense: bool = True
+    retrieval_parallel: bool = True
+    retrieval_allow_degraded: bool = True
+    retrieval_timeout_seconds: float = Field(default=20, gt=0)
+    retrieval_max_concurrency: int = Field(default=8, ge=2, le=64)
     retrieval_enable_rerank: bool = True
     retrieval_local_evidence: bool = False
     retrieval_confidence_threshold: float = 0.35

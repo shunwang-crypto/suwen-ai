@@ -8,7 +8,7 @@ from typing import Protocol
 class VectorPoint:
     id: str  # chunk_id (uuid str)
     dense: list[float]
-    sparse: dict[int, float]
+    sparse: dict[int, float] | None = None  # Legacy Qdrant vectors only; Milvus generates BM25.
     payload: dict = field(default_factory=dict)
     # payload 必含: tenant_id, kb_id, doc_id, parent_id, text, heading_path,
     #              page_start, page_end, is_table
@@ -19,6 +19,11 @@ class SearchHit:
     id: str
     score: float
     payload: dict
+
+
+def retrieval_text(payload: dict) -> str:
+    """Original heading and child body used by native full-text retrieval."""
+    return "\n".join(str(payload.get(key) or "") for key in ("heading_path", "text"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +89,6 @@ class VectorStore(Protocol):
         self,
         tenant_id: str | list[str],
         kb_id: str | list[str],
-        sparse: dict[int, float],
+        query: str,
         limit: int,
     ) -> list[SearchHit]: ...

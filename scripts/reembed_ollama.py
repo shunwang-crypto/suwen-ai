@@ -1,4 +1,8 @@
-"""Rebuild an offline knowledge index into the separate Ollama embedding space."""
+"""Legacy offline Qdrant embedding-space helper.
+
+The current Milvus BM25 schema migration uses migrate_milvus_bm25.py and
+reuses dense vectors; this historical re-embedding path is not invoked there.
+"""
 
 from __future__ import annotations
 

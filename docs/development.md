@@ -58,11 +58,11 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:19530:127.0.0.1:19530 deploy@ser
 ### 迁移已有 Qdrant 索引
 
 1. 暂停 API 和 Worker 对源索引的写入，保持 Qdrant 可读，并保留当前的 Embedding 配置。
-2. 用以下命令把已保存的稠密、稀疏向量及元数据复制到新集合。源连接默认取现有设置，也可通过
+2. 用以下命令把已保存的稠密向量及元数据复制到新集合，并由 Milvus 重新构建原生 BM25。源连接默认取现有设置，也可通过
    `--source-url` 或 `--source-path` 显式指定。脚本逐批核对 ID、租户、知识库、文档及最终点数。
 
    ~~~bash
-   python scripts/migrate_qdrant_to_milvus.py --target-uri http://127.0.0.1:19530 --target-collection eduagents_chunks
+   python scripts/migrate_qdrant_to_milvus.py --target-uri http://127.0.0.1:19530 --target-collection eduagents_chunks_bm25_v2
    ~~~
 
 3. 确认脚本输出 `verified`，用[只读对账命令](#常见故障)核对 PostgreSQL 和目标集合，再设置
@@ -70,6 +70,133 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:19530:127.0.0.1:19530 deploy@ser
    确认就绪探针的 `checks.milvus` 为 `ok`，再在原有知识库验证检索与引用。
 
 迁移不修改源集合及 PostgreSQL，答案语义缓存会在目标后端重新填充。回切之前，需要同步切换期间新增、删除或重建的资料索引。
+
+### Milvus 原生 BM25 迁移与回滚
+
+固定版本为 Milvus `3.0.7`、pymilvus `3.0.4`。真实服务器已验证 Jieba tokenizer、lowercase/stop
+filter、`FunctionType.BM25`、`SPARSE_INVERTED_INDEX` 和 `BM25` metric。默认新集合使用
+`eduagents_chunks_bm25_v2`，Ollama 空间仍加 `_ollama_bge_m3_v1`。旧集合不会原地改 Schema 或删除；
+`ensure_ready` 会拒绝旧 IP Schema，要求版本化迁移。
+
+迁移采用冻结写入，没有双写或增量追平。必须停止所有写入该集合的 API、Worker、后台 cron 和维护脚本，
+包括宿主机运行的进程及另一套容器部署，等待在途任务退出；在切换配置、验证与回滚决定完成前保持停写。
+ARQ 队列保留，恢复后继续执行。只暂停一个 Worker 或仅验证源点数不构成冻结。
+脚本可反复检查指定容器和 PID 已停止，但操作者仍须完整列出所有写入方；它不能发现未登记的远程写入者。
+以下变量必须替换为实际集合名、所有写入容器及同模型空间。远程 Milvus 场景应在写入方所在主机执行冻结检查。
+
+~~~bash
+docker compose -p suwen-ai-app -f compose.app.yml stop api worker
+# 同时停止宿主机 API/Worker、cron、修复/重嵌入脚本；记录原配置和所有 PID。
+python scripts/migrate_milvus_bm25.py \
+  --uri http://127.0.0.1:19530 \
+  --source eduagents_chunks_ollama_bge_m3_v1 \
+  --target eduagents_chunks_bm25_v2_ollama_bge_m3_v1 --dimension 1024 \
+  --rpc-timeout 120 \
+  --writer-container suwen-ai-app-api-1 --writer-container suwen-ai-app-worker-1 \
+  --receipt /tmp/bm25-migration.json
+~~~
+
+脚本复用现有 Dense，不调用 Embedding。相同维度并不能证明模型空间相同，迁移前需核对模型、权重摘要、
+前缀策略及集合命名。脚本逐点验证 Chunk ID、tenant/kb/doc 顶层字段、全部 payload（含 parent_id、页码、
+原文、表格/公式、版本）和 float32 Dense，并核对源在整个复制期间未变化。新 BM25 文本只取
+heading_path 和子块正文，不使用模型生成的 context_prefix；Dense 的已有前缀策略保持不变。
+VARCHAR 限制为 **65535 UTF-8 字节**，超长中文/表格/公式明确报错，迁移预检查在创建目标之前完成。
+不截断原文或静默丢块；遇到超限须先按现有分块策略处理该文档，再重试到另一个新集合。
+
+`verified` 后仍保持停写：运行 `scripts/check_vector_drift.py` 对 PG 和新集合逐点对账，
+用真实业务查询验证引用、权限、删除与重建；保留旧配置与集合，更新 API/Worker 的同一份环境：
+
+迁移批量扫描/写入的 RPC 超时默认为120秒，可通过 `--rpc-timeout` 增大。该参数独立于在线检索的
+15秒 SDK RPC 超时和20秒单路期限。跨 SSH 的完整 Dense 批量响应曾超过旧30秒期限；可在 Milvus
+所在主机执行迁移以减少传输，同时保留超时错误及源/目标校验，不能把超时当作成功。
+
+~~~dotenv
+VECTOR_STORE_BACKEND=milvus
+MILVUS_COLLECTION=eduagents_chunks_bm25_v2_ollama_bge_m3_v1
+MILVUS_RETIRED_COLLECTION=eduagents_chunks_ollama_bge_m3_v1
+MILVUS_ANSWER_CACHE_COLLECTION=eduagents_chunks_ollama_bge_m3_v1_answers
+~~~
+
+答案缓存保持原 Dense-only 集合，按原 owner/kb_version、TTL 和清理机制工作；新 chunk 集合不改变缓存语义。
+原文和 Dense 未改变的迁移不增加 kb_version；正常重建、富化仍执行已有版本检查和缓存失效。
+删除文档/库/租户仍清理当前与显式 retired 集合；精确过期任务清理仅作用于该任务的当前点集。
+修复和漂移审计支持新 Milvus 集合，缺失向量修复的 BM25 smoke check 使用原始文本。
+
+回滚有两种情况。尚未恢复写入时，可恢复旧代码和旧配置，原集合仍完整。恢复写入后，旧集合可能缺少新增/
+更新数据，不能直接回切：再次冻结所有写入方，从**当前 BM25 集合**复制到一个新的 IP 回滚集合，
+复用 Dense，并用历史编码器重建旧稀疏权重，然后验证全部元数据和当前点集。
+
+~~~bash
+python scripts/migrate_milvus_bm25.py --rollback \
+  --uri http://127.0.0.1:19530 \
+  --source eduagents_chunks_bm25_v2_ollama_bge_m3_v1 \
+  --target eduagents_chunks_rollback_v3_ollama_bge_m3_v1 --dimension 1024 \
+  --answer-cache-source eduagents_chunks_ollama_bge_m3_v1_answers \
+  --writer-container suwen-ai-app-api-1 --writer-container suwen-ai-app-worker-1 \
+  --receipt /tmp/bm25-rollback.json
+# 确认 verified 后，在独立旧代码 checkout/镜像中配置回滚 IP 集合和原答案缓存，再恢复服务。
+~~~
+
+切回代码基线为本次变更之前的 `06d8250`。旧代码没有显式答案缓存命名配置，`--answer-cache-source`
+用独立 Dense-only Schema 将原答案缓存逐点复制到“回滚集合名 + _answers”，验证后再启动旧代码；
+源没有答案缓存集合时省略该参数，旧代码会在新 Dense-only 答案集合重填缓存。缓存是可重建结果，
+严禁把答案缓存作为 chunk 迁移源。失败时保留源与目标，保持停写并修复原因，不删除旧索引。
+
+### 原生 BM25 的真实验证与配对评测
+
+~~~bash
+EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 \
+  python -m pytest tests/unit/test_milvus_store.py tests/unit/test_retrieval_service.py -q
+INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 \
+  python -m pytest tests/integration -q
+python -m eval.compare_bm25_retrieval \
+  --receipt "$HOME/.local/share/eduagents/course-imports/d2l-zh/import.json" \
+  --prepare --qdrant-uri http://127.0.0.1:6334 \
+  --collection suwen_eval_bm25_20261213 --legacy-collection suwen_eval_ip_20261213 \
+  --embedding-uri http://127.0.0.1:11435 --repetitions 2 \
+  --output /tmp/bm25-comparison.json
+~~~
+
+最后一条命令的 Qdrant 连接仅用于读取**历史离线副本**中的原 Dense 和旧稀疏权重；四种检索实际
+都运行在隔离 Milvus。已有 Milvus 双集合可省略 `--prepare` 并传 `--tenant-id`。临时集合名必须未使用。
+评测未调用 LLM；质量对照共享每题一次真实 BGE-M3 Query Embedding；延迟实验每次都调用真实 Embedding。
+
+2026-12-13，固定教材版本 `e6b18ccea71451a55fcd861d7b96fddf2587b09a`、20 文档、3374 子块、15 章节题，
+Candidate-K=64、Final-K=8、RRF-k=60，关闭 Rerank 和本地引文选择。原始记录及逐阶段失败样本见
+[服务器评测 JSON](../eval/results/bm25-native-server-20261213.json)及[本机 Milvus 对照](../eval/results/bm25-native-20261213.json)。
+
+| 路径 | Hit@1 | Hit@3 | Hit@8 | MRR |
+|---|---:|---:|---:|---:|
+| 旧稀疏/IP | 13/15 | 14/15 | 14/15 | 0.8889 |
+| 原生 BM25 | 13/15 | 14/15 | 15/15 | 0.9111 |
+| Dense-only | 14/15 | 14/15 | 14/15 | 0.9333 |
+| Dense + 原生 BM25 + RRF | 14/15 | 14/15 | 14/15 | 0.9333 |
+
+GPU 异步计时题 dl12：旧 Sparse 排27、Dense 排31、原生 BM25 排6、RRF 排10，Final-K=8 时 RRF
+仍漏掉该小节。召回阶段已命中，漏检发生在融合后的最终截断；未为单题改变融合权重或 Top-K。
+只有章节/小节标签，没有完整相关 Chunk 标注，因此不计算 Recall@K。旧向量仅记录模型标签
+bge-m3:latest，旧权重摘要未记录；当前 Query 模型 GGUF F16 摘要见 JSON，这也是复现限制。
+
+顺序与并发各30次，逐题交替先后顺序，预热15题，请求并发度1，检索上限8。Milvus 在 WSL2/i7-14650HX
+的12逻辑CPU环境（4 GiB 容器限制），远程 BGE-M3 在4 vCPU Neoverse-N1 主机（3 CPU/3 GiB 容器限制，
+100% CPU）。顺序 P50/P95 为743.16/1740.14 ms，并发为881.77/2061.06 ms，均无失败或降级。
+本次**没有测得端到端加速**：Embedding 和跨主机波动占主导，且最后部分样本与本机回归测试共享负载。
+保留该结果与运行条件，不把并发结构上的可重叠性表述为性能收益。
+
+随后在实际服务器本机重跑相同15题与条件：4 vCPU ARM Neoverse-N1，Milvus 3.0.7（4 GiB），
+BGE-M3 CPU（3 CPU/3 GiB），临时评测容器使用生产后端镜像、pymilvus 3.0.4 和本次源码
+（1 CPU/1.5 GiB），均通过回环地址连接。顺序 P50/P95 为148.75/216.13 ms，并发为144.58/185.47 ms，
+各30样本，无失败或降级。此次观察到小幅降低，不能用30样本保证加速；线上 API/Worker 仍在运行。
+四条路径的命中率与 MRR@8 与上表一致。完整逐阶段排名和耗时保存在服务器评测 JSON。
+
+全量单元1025项通过，追加定向52项通过；实际服务器原生 BM25 测试11项通过；全量业务集成254项通过、
+22项按环境条件跳过；前端186项及类型检查/ESLint通过；Python编译、Ruff、文档和 Alembic 单 head
+`0043` 检查通过。后续迁移超时和独立答案缓存回滚的2项定向测试、Schema 就绪检查和迁移的2项测试通过。
+首次集成回归中两条固定断言 Qdrant 的健康测试已改为所选后端，并补测 Milvus 不可达，重跑全量通过。
+
+隔离3374点的版本化迁移已在本机和实际服务器逐点验证，重建 BM25 使用0次 Dense Embedding；新增/删除后再构建 IP 回滚集合
+的真实测试已覆盖。当前远程业务集合为16点，仍有容器和宿主机两套写入方运行；本轮没有冻结线上服务、
+迁移这16点或切换部署配置。执行实际切换时必须按上述完整冻结方案操作。
 
 ## 初始化与启动
 
@@ -247,7 +374,7 @@ WSL 的 7797 MiB 内存中最低有 3496 MiB 可用。API、Worker、评测及�
 原集合保留迁移时的内容，后续新增资料需在回切时重新索引。
 
 以下两次运行分别重建独立临时索引。评测先检查教材文件名，再匹配标注片段或章节。
-稠密向量取自 BGE-M3，关键词使用分词与 BM25 稀疏权重，排序使用 RRF 融合。
+稠密向量取自 BGE-M3。历史 Qdrant 使用本地 TF/长度近似；当前 Milvus 使用原生 BM25，排序使用 RRF 融合。
 模型和融合方法见 [M3-Embedding](https://arxiv.org/abs/2402.03216) 和
 [Qdrant Hybrid Queries](https://qdrant.tech/documentation/concepts/hybrid-queries/)。
 

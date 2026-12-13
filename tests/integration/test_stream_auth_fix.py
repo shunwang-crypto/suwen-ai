@@ -3,7 +3,7 @@
 - P0-6   流中途断开 → 后台继续生成并落完整答案；显式停止才截断
 - 登出漏洞 过期 access token 登出仍 204 且 refresh 被撤销
 - P0-1   登录账号维度桶: 同邮箱第 6 次 429, 不同邮箱不受影响
-- P1-2   /api/health/ready: Qdrant 不可达 → 503; /live 恒 200
+- P1-2   /api/health/ready: 向量后端不可达 → 503; /live 恒 200
 - P1-11  答案缓存作用域 = kb owner (机构库成员共享)
 - P0-4   删会话 → 该会话 checkpoint 三表零残留
 """
@@ -375,10 +375,12 @@ async def test_login_account_bucket_blocks_same_email_across_ips(strict_auth_app
 # ---------------------------------------------------------------------------
 
 
-async def test_ready_returns_503_when_qdrant_unreachable(monkeypatch):
-    # 关掉本地嵌入模式并把 Qdrant 指到坏端口 → 就绪探针必须 503
+@pytest.mark.parametrize("backend", ["milvus", "qdrant"])
+async def test_ready_returns_503_when_vector_store_unreachable(monkeypatch, backend):
+    monkeypatch.setenv("VECTOR_STORE_BACKEND", backend)
     monkeypatch.setenv("QDRANT_LOCAL_PATH", "")
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("MILVUS_URI", "http://127.0.0.1:9")
     from eduagents_core.config import get_settings
 
     get_settings.cache_clear()
@@ -391,7 +393,7 @@ async def test_ready_returns_503_when_qdrant_unreachable(monkeypatch):
             r = await c.get("/api/health/ready")
             assert r.status_code == 503, r.text
             body = r.json()
-            assert body["checks"]["qdrant"].startswith("error"), body
+            assert body["checks"][backend].startswith("error"), body
             assert body["status"] == "down"
             # liveness 与依赖无关, 恒 200
             r = await c.get("/api/health/live")
@@ -400,13 +402,15 @@ async def test_ready_returns_503_when_qdrant_unreachable(monkeypatch):
 
 
 async def test_ready_and_legacy_health_ok_with_healthy_deps(client):
-    # 本地 Qdrant 模式 + PG/Redis 就绪: ready 200 (worker 未跑时 degraded 但不 503)
+    # Selected vector backend + PG/Redis ready; missing worker only degrades.
     r = await client.get("/api/health/ready")
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["checks"]["postgres"] == "ok"
     assert body["checks"]["redis"] == "ok"
-    assert body["checks"]["qdrant"] == "ok"
+    from eduagents_core.config import get_settings
+
+    assert body["checks"][get_settings().vector_store_backend] == "ok"
     assert body["status"] in ("ok", "degraded")
     # 旧路径兼容: 形状不变
     r = await client.get("/api/health")

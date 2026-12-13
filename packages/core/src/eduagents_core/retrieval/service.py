@@ -1,10 +1,22 @@
 from __future__ import annotations
 
+import asyncio
+import time
+
 from eduagents_core.config import Settings
 from eduagents_core.embedding.base import EmbeddingProvider, Reranker, SparseEncoder
+from eduagents_core.logging import get_logger
 from eduagents_core.retrieval.base import RetrievalResult, RetrievedChunk, rrf_fuse
 from eduagents_core.retrieval.evidence import select_evidence
 from eduagents_core.vectorstore.base import SearchHit, VectorStore
+
+log = get_logger("retrieval")
+
+
+class RetrievalError(RuntimeError):
+    def __init__(self, errors: dict[str, str]) -> None:
+        self.errors = errors
+        super().__init__("Retrieval failed: " + ", ".join(f"{route}: {error}" for route, error in errors.items()))
 
 
 class RetrievalService:
@@ -19,15 +31,15 @@ class RetrievalService:
         self,
         settings: Settings,
         embedder: EmbeddingProvider,
-        sparse: SparseEncoder,
+        sparse: SparseEncoder | None,
         store: VectorStore,
         reranker: Reranker,
     ) -> None:
         self._settings = settings
         self._embedder = embedder
-        self._sparse = sparse
         self._store = store
         self._reranker = reranker
+        self._slots = asyncio.Semaphore(settings.retrieval_max_concurrency)
 
     async def retrieve(
         self,
@@ -39,7 +51,7 @@ class RetrievalService:
     ) -> RetrievalResult:
         """debug=True 时额外回填 stages 四阶段中间列表 (命中测试页); 默认关, 不影响常规路径。
 
-        Wave3 联合检索: kb_ids/tenant_id 接受单值或列表 — 列表走 Qdrant MatchAny
+        联合检索: kb_ids/tenant_id 接受单值或列表 — 查询带相同的权限过滤
         单次查询 (所有库同 collection 同嵌入, 分数同尺度, 全局 top-K 严格优于逐库
         RRF, 见 brief-2 §3)。tenant_id 列表 = 可见 owner 集 (个人 + 成员机构),
         属纵深防御; 授权来源是 PG 侧可见性校验, 不是这里。
@@ -48,18 +60,61 @@ class RetrievalService:
         candidate_k = s.retrieval_candidate_k
         final_k = s.retrieval_final_k
 
-        # a) dense 通道
-        dense_vec = (await self._embedder.embed([query]))[0]
-        dense_hits = await self._store.search_dense(tenant_id, kb_ids, dense_vec, candidate_k)
-
-        # b) sparse 通道 (开关生效; 关闭时完全不触发 sparse 编码与检索)
         used_sparse = s.retrieval_enable_sparse
-        sparse_hits: list[SearchHit] = []
+        errors: dict[str, str] = {}
+        timings: dict[str, float] = {}
+
+        async def dense():
+            started = time.monotonic()
+            vector = (await self._embedder.embed([query]))[0]
+            timings["embedding"] = (time.monotonic() - started) * 1000
+            started = time.monotonic()
+            hits = await self._store.search_dense(tenant_id, kb_ids, vector, candidate_k)
+            timings["dense_search"] = (time.monotonic() - started) * 1000
+            return hits
+
+        async def sparse_route():
+            return await self._store.search_sparse(tenant_id, kb_ids, query, candidate_k)
+
+        async def route(name, call):
+            started = time.monotonic()
+            try:
+                # Includes waiting for a slot. Each request creates at most two tasks.
+                async with asyncio.timeout(s.retrieval_timeout_seconds):
+                    async with self._slots:
+                        return await call()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                errors[name] = f"{type(exc).__name__}: {exc}"
+                log.exception("retrieval_route_failed", route=name, error_type=type(exc).__name__)
+                return []
+            finally:
+                timings[name] = (time.monotonic() - started) * 1000
+
+        calls = []
+        if s.retrieval_enable_dense:
+            calls.append(("dense", dense))
         if used_sparse:
-            sparse_query = self._sparse.encode_query(query)
-            sparse_hits = await self._store.search_sparse(
-                tenant_id, kb_ids, sparse_query, candidate_k
-            )
+            calls.append(("sparse", sparse_route))
+        if not calls:
+            raise ValueError("At least one retrieval route must be enabled")
+        if s.retrieval_parallel and len(calls) == 2:
+            tasks = [asyncio.create_task(route(name, call)) for name, call in calls]
+            try:
+                results = await asyncio.gather(*tasks)
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        else:
+            results = [await route(name, call) for name, call in calls]
+        by_route = dict(zip((name for name, _ in calls), results, strict=True))
+        if errors and (not s.retrieval_allow_degraded or len(errors) == len(calls)):
+            raise RetrievalError(errors)
+        dense_hits = by_route.get("dense", [])
+        sparse_hits = by_route.get("sparse", [])
 
         hit_by_id: dict[str, SearchHit] = {}
         in_dense: set[str] = set()
@@ -91,6 +146,8 @@ class RetrievalService:
                 "sparse": [{"chunk_id": h.id, "score": h.score} for h in sparse_hits],
                 "fused": [{"chunk_id": cid, "score": score} for cid, score in ordered],
                 "reranked": [],
+                "errors": errors,
+                "timings_ms": timings,
                 "chunk_meta": {
                     cid: {
                         "text": (h.payload or {}).get("text", ""),
@@ -182,4 +239,6 @@ class RetrievalService:
             evidence_model_calls=evidence_model_calls,
             evidence_wall_ms=evidence_wall_ms,
             stages=stages,
+            errors=errors,
+            timings_ms=timings,
         )

@@ -73,7 +73,7 @@ async def test_create_embedder_live_mode_returns_siliconflow():
     assert embedder.dim == settings.embedding_dim
 
 
-# --- Bm25SparseEncoder ---
+# --- Legacy Qdrant TF/length encoder; native BM25 is tested on real Milvus ---
 
 
 def test_sparse_chinese_segmentation_and_stable_indices():

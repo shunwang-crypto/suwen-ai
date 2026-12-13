@@ -114,9 +114,42 @@ BKT。Explain-back 只写 observation-only 反馈记录；对话反思和辅导�
 | ARQ Worker | 文档摄取、题目识别、导出、清理、报告等异步任务 | 本地开发时与 API 分进程启动；知识增强 claim 同时保存 `enrich_job_id` 与 `Document.version`，旧版本任务不能回写新分块/KC或提交终态 |
 | PostgreSQL | 关系数据、状态机、审计、RLS、多租户 | migration 使用独立高权限连接 |
 | Redis | 限流、预算、缓存、任务队列、虚拟时钟 | 不是长期事实存储 |
-| Milvus | 文档稠密向量、关键词稀疏向量和答案缓存向量 | HNSW 使用余弦相似度，稀疏倒排索引使用内积，查询携带租户和知识库过滤 |
+| Milvus | 文档 Dense、原生 BM25 全文检索和独立答案缓存向量 | HNSW 使用 COSINE；BM25 Function + Jieba Analyzer + SPARSE_INVERTED_INDEX/BM25；两路均带租户和知识库过滤 |
 | 对象存储 | 知识库原件、题目资料、错题来源、聊天附件、导出包 | 下载统一经过授权 API |
 | ModelGateway | live/record/replay/stub、重试、熔断、降级与计量 | stub 结果不得当作真实质量证据 |
+
+### 原生 BM25 与混合检索
+
+~~~mermaid
+flowchart LR
+    CHILD[父子分块中的子块] --> EMB[BGE-M3 Dense]
+    CHILD --> TEXT[heading_path + 子块原文]
+    EMB --> HNSW[HNSW / COSINE]
+    TEXT --> FUNC[Jieba Analyzer + BM25 Function]
+    FUNC --> IDX[SPARSE_INVERTED_INDEX / BM25]
+    Q[原始 Query] --> QE[BGE-M3 Query Embedding]
+    Q --> IDX
+    QE --> HNSW
+    HNSW --> RRF[RRF]
+    IDX --> RRF
+    RRF --> RERANK[现有 Rerank / 引文选择 / final_k]
+~~~
+
+之前的 Milvus 稀疏路径由 Python 用固定 avgdl=512 编码 TF/长度近似，并以 IP 排序，
+没有真实语料 IDF。现在入库只写 Dense、原始检索文本和 payload，Milvus Function 生成
+稀疏表示；查询端直接传原始字符串。IDF、文档长度统计、平均长度和归一化由 Milvus 处理。
+共享 Collection 的语料统计覆盖该集合，租户/知识库过滤只限制可返回的文档，不产生每租户独立 IDF。
+多租户受控实测中，另一租户增加词项文档改变了原租户的 BM25 分数，但没有越权返回。
+
+`RetrievalService.retrieve` 同时启动 Dense（含 Embedding）和 Sparse 两路任务；每次至多两路，
+服务信号量限制跨请求并发，单路超时包含排队时间。Milvus RPC 被取消后仍可能运行到 SDK 超时，
+其信号量保持到真实线程退出。用户取消会取消并收取两路任务；单路失败默认允许另一条成功路径降级，
+通过结构化日志、`RetrievalResult.errors/timings_ms` 和 debug 接口保留原因。两路都失败或关闭降级
+时抛出 `RetrievalError`；Sparse 开关关闭后仍只执行原 Dense 链路。RRF、Rerank、权限过滤和四阶段
+debug 列表保持原设计。`retrieval_parallel=False` 保留顺序执行以便配对测量。
+
+Qdrant 仅保留旧索引兼容，历史 TF 近似封装在其后端和回滚/评测工具中，Milvus 主链路不调用该编码器。
+答案语义缓存使用独立 Dense-only Collection，迁移时可用 `MILVUS_ANSWER_CACHE_COLLECTION` 固定旧名称。
 
 见[容器部署步骤](development.md#依赖服务)启动 PostgreSQL、Redis 和 Milvus。API、Worker 和
 Web 各自运行。对象存储可按 `.env` 使用 MinIO 或文件系统。已有 Qdrant 部署可以继续连接旧索引并逐步迁移。

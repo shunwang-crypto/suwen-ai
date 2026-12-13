@@ -31,7 +31,6 @@ from pathlib import Path
 from eduagents_core.config import get_settings
 from eduagents_core.embedding.providers import create_embedder
 from eduagents_core.embedding.rerankers import create_reranker
-from eduagents_core.embedding.sparse import Bm25SparseEncoder
 from eduagents_core.retrieval.base import RetrievedChunk
 from eduagents_core.retrieval.service import RetrievalService
 from eduagents_core.vectorstore import create_vector_store
@@ -260,8 +259,8 @@ async def index_corpus(directory, settings, store, embedder, sparse, tenant, kb)
             texts = [f"{child.heading_path}\n{child.text}" for child in parent.children]
             dense = await embedder.embed(texts)
             await store.upsert([VectorPoint(
-                str(uuid.uuid5(uuid.UUID(doc_id), f"{pi}:{ci}")), vector, sparse.encode_document(text),
-                {"tenant_id": tenant, "kb_id": kb, "doc_id": doc_id, "text": child.text,
+                str(uuid.uuid5(uuid.UUID(doc_id), f"{pi}:{ci}")), vector,
+                payload={"tenant_id": tenant, "kb_id": kb, "doc_id": doc_id, "text": child.text,
                  "heading_path": child.heading_path, "page_start": child.page_start, "page_end": child.page_end},
             ) for ci, (child, text, vector) in enumerate(zip(parent.children, texts, dense, strict=True))])
     return documents
@@ -365,7 +364,7 @@ async def run_grounded_qa(args, settings, service, documents, items):
 
 async def measure(args, settings, store):
     embedder = create_embedder(settings)
-    sparse = Bm25SparseEncoder()
+    sparse = None
     reranker = create_reranker(settings)
     await store.ensure_ready()
     service = RetrievalService(settings, embedder, sparse, store, reranker)
