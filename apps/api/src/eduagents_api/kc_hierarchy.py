@@ -158,7 +158,8 @@ async def _kb_chapter_map(session, kb: KnowledgeBase, redis=None) -> dict[str, s
         await session.execute(
             select(Chunk.heading_path, Chunk.kc_ids)
             .join(Document, Document.id == Chunk.doc_id)
-            .where(Document.kb_id == kb.id)
+            .where(Document.kb_id == kb.id, Document.published_version > 0,
+                   Chunk.document_version == Document.published_version)
         )
     ).all()
     edge_rows = (

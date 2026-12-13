@@ -86,6 +86,11 @@ async def delete_account(
             raise HTTPException(status_code=403, detail="PASSWORD_MISMATCH")
 
     async with tenant_session(ctx.user_id) as session:
+        from ..learner_memory import lock_memory
+        from ..plan_publication import lock_plan_lifecycle
+
+        await lock_memory(session, ctx.user_id)
+        await lock_plan_lifecycle(session, ctx.tenant_id, ctx.user_id)
         # reflect:{sid} 计数键在 Redis, 会话行马上级联删除 -> 先收集进 payload
         session_ids = [str(s) for s in (await session.scalars(select(ChatSession.id))).all()]
         # Deleting the source KB cascades through its documents and chunks.

@@ -8,6 +8,7 @@ import pytest
 from eduagents_api.harness_runtime import HarnessRuntime
 from eduagents_core.config import get_settings
 from eduagents_core.education.context import EducationDeps
+from eduagents_core.gateway.base import GatewayError
 
 from .conftest import requires_services
 
@@ -113,13 +114,19 @@ async def test_restart_and_duplicate_resume_do_not_recreate_quiz(client):
                 "quiz", thread, None, resume={"approved": True}
             )
         ]
-        assert replay == [{"kind": "end", "state": state}]
+        assert len(replay) == 1 and replay[0]["kind"] == "end"
+        assert {key: value for key, value in replay[0]["state"].items() if key != "_thread_lock_owner"} == {
+            key: value for key, value in state.items() if key != "_thread_lock_owner"}
+        assert replay[0]["state"]["_thread_lock_owner"] != state["_thread_lock_owner"]
         assert len(gateway.features) == model_calls
         ctx = AuthContext(
             user_id=uuid.UUID(owner), tenant_id=uuid.UUID(owner), role="student", jti="test"
         )
-        saved = await finalize_quiz(ctx, local_id, state)
-        assert await finalize_quiz(ctx, local_id, state) == saved
+        with pytest.raises(GatewayError, match="HARNESS_THREAD_LOCK_LOST"):
+            await finalize_quiz(ctx, local_id, state)
+        current_state = replay[0]["state"]
+        saved = await finalize_quiz(ctx, local_id, current_state)
+        assert await finalize_quiz(ctx, local_id, current_state) == saved
         async with tenant_session(owner) as session:
             assert (
                 await session.scalar(
@@ -200,7 +207,10 @@ async def test_parallel_api_runtimes_share_confirmation_lock_and_native_archive(
         a, b = await asyncio.gather(first.run_task("quiz", thread, resume={"approved": True}),
                                    second.run_task("quiz", thread, resume={"approved": True}))
         assert a.status == b.status == "completed"
-        assert a.state == b.state and a.native_archive == b.native_archive
+        assert {key: value for key, value in a.state.items() if key != "_thread_lock_owner"} == {
+            key: value for key, value in b.state.items() if key != "_thread_lock_owner"}
+        assert a.state["_thread_lock_owner"] != b.state["_thread_lock_owner"]
+        assert a.native_archive == b.native_archive
         assert gateway.features.count("quiz_generate") == 1
         with pytest.raises(GatewayError, match="HARNESS_OWNER_MISMATCH"):
             await second.run_task("quiz", thread, {"user_id": str(uuid.uuid4())})

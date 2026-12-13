@@ -284,6 +284,8 @@ class Document(Base):
     # 最小审计 (机构库演示"谁传的"); 存量行为 NULL, 不回填
     uploaded_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # Building a later version must not hide the last complete publication.
+    published_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
@@ -297,6 +299,7 @@ class Chunk(Base):
     doc_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), index=True
     )
+    document_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     parent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     context_prefix: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -1089,6 +1092,47 @@ class Plan(Base):
     structure_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[datetime] = _created_at()
+
+
+class PlanPublicationHead(Base):
+    """Latest durable confirmation, separate from publication completion order."""
+
+    __tablename__ = "plan_publication_heads"
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    tenant_id: Mapped[uuid.UUID] = _tenant_col()
+    generation: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    updated_at: Mapped[datetime] = _created_at()
+
+
+class PlanPublicationIntent(Base):
+    """Transactional outbox containing only a user-confirmed business artifact."""
+
+    __tablename__ = "plan_publication_intents"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending','published','superseded','rejected','needs_confirmation')",
+                        name="ck_plan_publication_status"),
+        Index("ix_plan_publication_due", "status", "next_attempt_at", "lease_until"),
+        Index("uq_plan_publication_generation", "user_id", "generation", unique=True,
+              postgresql_where=text("generation > 0")),
+    )
+    plan_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_col()
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    generation: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    thread_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    state_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", server_default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    error_code: Mapped[str | None] = mapped_column(String(96), nullable=True)
+    confirmed_at: Mapped[datetime] = _created_at()
+    next_attempt_at: Mapped[datetime] = _created_at()
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
 
 
 class PlanResource(Base):

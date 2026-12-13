@@ -23,6 +23,22 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 _ADMIN_GUC = text("SELECT set_config('app.is_admin', 'true', true)")
 
 
+@router.get("/runtime-metrics")
+async def runtime_metrics(request: Request, ctx: AuthContext = Depends(require_admin)):
+    from eduagents_core.runtime_resources import metrics
+
+    from ..db import get_engine
+
+    result = metrics.snapshot()
+    runtime = getattr(request.app.state, "harness", None)
+    pool = getattr(runtime, "_pool", None)
+    result["harness_connection_pool"] = pool.get_stats() if pool is not None else {}
+    engine_pool = get_engine().pool
+    result["database_checked_out"] = engine_pool.checkedout() if hasattr(engine_pool, "checkedout") else None
+    result["provider_quota_scope"] = "shared_redis_account" if get_settings().provider_rate_limits else "shared_retry_after_only"
+    return result
+
+
 @router.get("/usage")
 async def usage_overview(
     days: int = Query(default=7, ge=1, le=90),

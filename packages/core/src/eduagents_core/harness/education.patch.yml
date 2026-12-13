@@ -13,9 +13,9 @@
   disabled: true
 - id: compaction-basic
   config:
-    headroomTokens: 1024
-    maxTokens: 2048
-    retainRatio: 0.16
+    headroomTokens: EDU_DSH_COMPACTION_HEADROOM
+    maxTokens: EDU_DSH_COMPACTION_MAX_TOKENS
+    retainRatio: EDU_DSH_COMPACTION_RETAIN_RATIO
 - id: system-prompt
   config:
     includeHarnessIdentity: false

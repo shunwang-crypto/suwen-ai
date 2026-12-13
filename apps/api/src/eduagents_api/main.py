@@ -80,6 +80,9 @@ async def lifespan(app: FastAPI):
     app.state.settings = settings
     get_engine()
     app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    from eduagents_core.gateway.provider_quota import configure_provider_limiter
+
+    configure_provider_limiter(app.state.redis, settings)
     app.state.rate_limiter = RateLimiter(app.state.redis)
     # 网关入口预检 (0006): 先钱包 (余额<=0 -> 402) 后预算 (<80% 正常 / 80-100%
     # 降 cheap / ≥100% 拒绝 429) — WalletBudgetGuard 组合两者, 见 wallet.py
@@ -110,12 +113,15 @@ async def lifespan(app: FastAPI):
         from eduagents_core.retrieval.service import RetrievalService
         from eduagents_core.vectorstore import create_vector_store
 
+        from .document_visibility import validate_vector_candidates
+
         app.state.retrieval = RetrievalService(
             settings,
             create_embedder(settings),
             None,
             create_vector_store(settings),
             create_reranker(settings),
+            candidate_validator=validate_vector_candidates,
         )
     except Exception:  # noqa: BLE001 — 检索栈缺失时 API 其余功能照常, kb 问答 503
         app.state.retrieval = None
@@ -170,6 +176,7 @@ async def lifespan(app: FastAPI):
     if getattr(app.state, "harness", None) is not None:
         await app.state.harness.stop()
     await app.state.arq.aclose()
+    configure_provider_limiter()
     await app.state.redis.aclose()
     await dispose_engine()
     # M3-D1: Langfuse OTel 后台队列冲干净 (未启用时零操作, 内部 try/except)

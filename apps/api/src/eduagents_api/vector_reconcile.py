@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from eduagents_core.logging import get_logger
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 
 from .db import tenant_session
 from .models import Chunk, Document, KnowledgeBase
@@ -222,7 +222,11 @@ async def _list_knowledge_bases(admin_tenant_id: uuid.UUID | str) -> list[tuple]
 
 
 async def _pg_done_chunks(tenant_id: uuid.UUID | str, kb_id: uuid.UUID | str) -> list[PgChunkRef]:
-    """Read exact done child identities inside the owning tenant session."""
+    """Audit retained physical generations until their cleanup completes.
+
+    Retrieval separately checks the published generation. Retired vectors
+    with retained rows are intentional during transactional cleanup retries.
+    """
     async with tenant_session(tenant_id) as session:
         rows = await session.execute(
             select(Chunk.id, Chunk.tenant_id, Chunk.doc_id)
@@ -261,6 +265,7 @@ async def _pg_document_inconsistencies(
         Chunk.tenant_id == tenant_id,
         Chunk.parent_id.isnot(None),
         Chunk.embedding_status == "done",
+        Chunk.document_version == Document.published_version,
     )
     async with tenant_session(tenant_id) as session:
         rows = await session.execute(
@@ -269,7 +274,7 @@ async def _pg_document_inconsistencies(
             .where(
                 Document.kb_id == kb_id,
                 Document.tenant_id == tenant_id,
-                Document.status.in_(_READY_DOCUMENT_STATUSES),
+                or_(Document.published_version > 0, Document.status.in_(_READY_DOCUMENT_STATUSES)),
             )
             .group_by(Document.id, Document.status)
             .having(func.count(Chunk.id) == 0)

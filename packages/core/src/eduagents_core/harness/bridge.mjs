@@ -20,13 +20,18 @@ export async function apply(ctx) {
     imageRequestPricing: () => undefined,
     imageRequestTarget: (_provider, _model, image) => ({ width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes }),
     listModels: async provider => [{ provider, id: 'education', name: 'Education' }],
-    resolveModel: async (provider, id) => ({ provider, id, name: id, context: { contextWindow: Number(process.env.EDU_DSH_CONTEXT_WINDOW) } }),
+    resolveModel: async (provider, id) => ({ provider, id, name: id,
+      context: { contextWindow: Number(process.env.EDU_DSH_CONTEXT_WINDOW) },
+      ...(Number(process.env.EDU_DSH_DEFAULT_OUTPUT_TOKENS) > 0
+        ? { defaultMaxTokens: Number(process.env.EDU_DSH_DEFAULT_OUTPUT_TOKENS) } : {}),
+    }),
     async prepareCall(provider, model) {
       return { model: await this.resolveModel(provider, model), stream: options => this.stream(options) };
     },
     async *stream(options) {
       const response = await post('model', {
         messages: options.messages, tools: options.tools ?? [], purpose: options.purpose,
+        max_tokens: options.maxTokens,
       }, options.signal);
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -57,7 +62,7 @@ export async function apply(ctx) {
         render: (_args, value) => [{ type: 'text', text: value }],
       },
       async execute(args, exec) {
-        const response = await post('tool', { name: schema.name, args }, exec.signal);
+        const response = await post('tool', { name: schema.name, args, call_id: exec.callId }, exec.signal);
         return JSON.stringify(await response.json());
       },
     });

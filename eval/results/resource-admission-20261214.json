@@ -1,0 +1,99 @@
+{
+  "baseline_commit": "8ebacebec519b12177ddbe07b312af2c9f6e1021",
+  "controlled_model": true,
+  "live_model_calls": 0,
+  "hardware": {
+    "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+    "machine": "x86_64",
+    "logical_cpus": 12
+  },
+  "warmup": "none; controlled 5ms tasks",
+  "configured_active": 4,
+  "configured_waiting": 4,
+  "before": {
+    "stable": {
+      "request_samples": 24,
+      "model_calls": 24,
+      "accepted": 24,
+      "rejected": 0,
+      "peak_model_active": 4,
+      "peak_waiting": 0,
+      "successful_request_latencies": {
+        "p50_ms": 5.2623239971580915,
+        "p95_ms": 5.385912998463027,
+        "p99_ms": 5.4060749971540645
+      },
+      "wall_ms": 32.09702699678019,
+      "latency_scope": "API admission plus controlled replacement domain task; no PG or native SDK"
+    },
+    "burst": {
+      "request_samples": 32,
+      "model_calls": 32,
+      "accepted": 32,
+      "rejected": 0,
+      "peak_model_active": 4,
+      "peak_waiting": 28,
+      "successful_request_latencies": {
+        "p50_ms": 57.596660997660365,
+        "p95_ms": 78.02918199740816,
+        "p99_ms": 78.03267200506525
+      },
+      "wall_ms": 78.41997400100809,
+      "latency_scope": "API admission plus controlled replacement domain task; no PG or native SDK"
+    },
+    "unconsumed_buffer": {
+      "input_events": 6000,
+      "subscriber_reads": 0,
+      "retained_events": 6000,
+      "retained_chars": null,
+      "python_current_bytes": 3021138,
+      "python_peak_bytes": 3022360,
+      "wall_ms": 109.60967600112781,
+      "subscriber_detached": false,
+      "scope": "unconsumed event-buffer microbenchmark; overflow ends subscription, not producer"
+    }
+  },
+  "after": {
+    "stable": {
+      "request_samples": 24,
+      "model_calls": 24,
+      "accepted": 24,
+      "rejected": 0,
+      "peak_model_active": 4,
+      "peak_waiting": 0,
+      "successful_request_latencies": {
+        "p50_ms": 5.256847995042335,
+        "p95_ms": 5.31343900365755,
+        "p99_ms": 5.352213003789075
+      },
+      "wall_ms": 32.149534999916796,
+      "latency_scope": "API admission plus controlled replacement domain task; no PG or native SDK"
+    },
+    "burst": {
+      "request_samples": 32,
+      "model_calls": 8,
+      "accepted": 8,
+      "rejected": 24,
+      "peak_model_active": 4,
+      "peak_waiting": 4,
+      "successful_request_latencies": {
+        "p50_ms": 35.672126003191806,
+        "p95_ms": 40.84947900264524,
+        "p99_ms": 40.84947900264524
+      },
+      "wall_ms": 41.03028900135541,
+      "latency_scope": "API admission plus controlled replacement domain task; no PG or native SDK"
+    },
+    "unconsumed_buffer": {
+      "input_events": 6000,
+      "subscriber_reads": 0,
+      "retained_events": 1,
+      "retained_chars": 75,
+      "python_current_bytes": 7639,
+      "python_peak_bytes": 285425,
+      "wall_ms": 49.58307699416764,
+      "subscriber_detached": true,
+      "scope": "unconsumed event-buffer microbenchmark; overflow ends subscription, not producer"
+    }
+  }
+}

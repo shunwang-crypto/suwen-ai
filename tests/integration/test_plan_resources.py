@@ -51,7 +51,7 @@ async def test_plan_resource_finalize_detail_is_atomic_and_scoped(client):
         kb = KnowledgeBase(tenant_id=user_id, name="资源库", subject="math")
         session.add(kb)
         await session.flush()
-        document = Document(
+        document = Document(published_version=1,
             tenant_id=user_id,
             kb_id=kb.id,
             filename="limits.md",

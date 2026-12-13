@@ -44,8 +44,17 @@ import { useApiResource } from "@/lib/use-api-resource";
 import * as Parts from "@/components/plans/plan-parts";
 
 type PlanDelivery =
-  | { status: "pending" }
-  | { status: "saved"; plan_id: string; kb_id: string | null };
+  | { status: "pending"; confirmation_required?: boolean }
+  | { status: "saved"; plan_id: string; kb_id: string | null }
+  | { status: "superseded" | "rejected" | "expired"; error_code?: string | null };
+
+const publicationErrors: Record<string, string> = {
+  PLAN_CONFIRMATION_SUPERSEDED: "已有更新确认的计划，这份旧计划不会替换当前计划。",
+  PLAN_SAVE_REJECTED: "计划无法发布，请检查课程范围和计划内容后重新制定。",
+  PLAN_CONFIRMATION_CONFLICT: "确认内容已经变化，请重新制定计划。",
+  PLAN_DELETED: "这份计划已经删除，请重新制定计划。",
+  PLAN_EXPIRED: "这份计划草案已过期，请重新制定计划。",
+};
 
 function PlansView() {
   const router = useRouter();
@@ -89,6 +98,7 @@ function PlansView() {
   const abortRef = useRef<AbortController | null>(null);
   const [activeThread, setActiveThread] = useState<string | null>(null);
   const [taskStatus, setTaskStatus] = useState<string | null>(null);
+  const [confirmationRequired, setConfirmationRequired] = useState(false);
 
   // 计划列表只有一个请求入口；reload 会使旧响应失效（latest-wins）。
   const plansListRes = useApiResource<PlanListItem[]>("/api/plans", {
@@ -210,6 +220,7 @@ function PlansView() {
     setActiveThread(null);
     setPhase("idle");
     setTaskStatus("completed");
+    setConfirmationRequired(false);
     setInterruptData(null);
     setFlowError(null);
     setNotice(null);
@@ -229,6 +240,16 @@ function PlansView() {
     }
   }, [from, reloadPlans, requestedCreate, requestedPlanId, router, userId]);
 
+  const finishUnavailablePublication = useCallback((message: string) => {
+    Parts.clearPendingPlan(userId);
+    setActiveThread(null);
+    setTaskStatus(null);
+    setInterruptData(null);
+    setConfirmationRequired(false);
+    setPhase("idle");
+    setFlowError(message);
+  }, [userId]);
+
   const consume = useCallback(
     async (path: string, body: unknown, submission?: Parts.PendingPlanDraft) => {
       const controller = new AbortController();
@@ -242,6 +263,7 @@ function PlansView() {
               const data = msg.data as { thread_id: string };
               setActiveThread(data.thread_id);
               setTaskStatus("running");
+              setConfirmationRequired(false);
               const pending = Parts.readPendingPlan(userId);
               if (pending) Parts.writePendingPlan(userId, { ...pending, thread_id: data.thread_id });
               break;
@@ -308,10 +330,14 @@ function PlansView() {
                 setPhase("idle");
                 break;
               }
-              if (d.code === "PLAN_SAVE_REJECTED") {
-                Parts.clearPendingPlan(userId);
-                setActiveThread(null);
-                setTaskStatus(null);
+              if (publicationErrors[d.code]) {
+                finishUnavailablePublication(publicationErrors[d.code]);
+                break;
+              }
+              if (d.code === "PLAN_CONFIRMATION_REQUIRED") {
+                setFlowError(null);
+                setConfirmationRequired(true);
+                setTaskStatus("publish_pending");
                 setInterruptData(null);
                 setPhase("idle");
                 break;
@@ -337,6 +363,10 @@ function PlansView() {
         }
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
+        if (err instanceof ApiError && err.status === 404) {
+          finishUnavailablePublication("计划任务已不可用，请重新制定计划。");
+          return;
+        }
         setFlowError(
           err instanceof ApiError
             ? err.message
@@ -357,6 +387,7 @@ function PlansView() {
     },
     [
       currentLevel,
+      finishUnavailablePublication,
       goal,
       hours,
       kbId,
@@ -390,6 +421,15 @@ function PlansView() {
         }>(`/api/threads/${encodeURIComponent(activeThread)}/agents`, { signal: controller.signal });
         if (disposed) return;
         failures = 0;
+        const delivery = value.plan_delivery;
+        if (delivery?.status === "superseded" || delivery?.status === "rejected" || delivery?.status === "expired") {
+          finishUnavailablePublication(delivery.status === "superseded"
+            ? publicationErrors.PLAN_CONFIRMATION_SUPERSEDED
+            : delivery.status === "expired" ? publicationErrors.PLAN_EXPIRED
+              : publicationErrors[delivery.error_code ?? ""] ?? publicationErrors.PLAN_SAVE_REJECTED);
+          return;
+        }
+        setConfirmationRequired(delivery?.status === "pending" && Boolean(delivery.confirmation_required));
         setTaskStatus(value.plan_delivery?.status === "pending" ? "publish_pending" : value.status);
         if (!abortRef.current) {
           setTimeline(value.events.map((data) => ({ kind: "trace", data })));
@@ -422,6 +462,10 @@ function PlansView() {
       } catch (error) {
         if (disposed) return;
         if (!isRetryablePollError(error)) {
+          if (error instanceof ApiError && error.status === 404) {
+            finishUnavailablePublication("计划任务已不可用，请重新制定计划。");
+            return;
+          }
           if (phase === "streaming" || phase === "resuming") {
             setFlowError(error instanceof ApiError ? error.message : "任务状态读取失败，请重新打开计划");
             setPhase("idle");
@@ -434,7 +478,7 @@ function PlansView() {
     };
     void poll();
     return () => { disposed = true; controller.abort(); clearTimeout(timer); };
-  }, [activeThread, openSavedPlan, reloadPlans, userId, phase]);
+  }, [activeThread, finishUnavailablePublication, openSavedPlan, reloadPlans, userId, phase]);
 
   const stopTask = async () => {
     if (!activeThread) return;
@@ -817,10 +861,12 @@ function PlansView() {
         {/* 右：流程 / 日历 */}
         <div className="min-w-0 flex-1 space-y-4">
           {savePending && !busy && (
-            <Card title="继续保存计划">
-              <p className="text-body-sm text-ink-secondary">这份草案已经确认，可以继续保存。</p>
+            <Card title={confirmationRequired ? "重新确认计划" : "继续保存计划"}>
+              <p className="text-body-sm text-ink-secondary">{confirmationRequired
+                ? "请再次确认要使用这份计划。保存成功后，它会成为当前计划。"
+                : "这份草案已经确认，可以继续保存。"}</p>
               <button type="button" onClick={retrySave} className="mt-3 rounded-control bg-brand-600 px-4 py-2 text-body-sm font-medium text-white">
-                保存已确认的计划
+                {confirmationRequired ? "再次确认并保存此计划" : "保存已确认的计划"}
               </button>
             </Card>
           )}

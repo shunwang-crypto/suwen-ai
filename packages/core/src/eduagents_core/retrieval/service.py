@@ -34,20 +34,35 @@ class RetrievalService:
         sparse: SparseEncoder | None,
         store: VectorStore,
         reranker: Reranker,
+        *,
+        candidate_validator=None,
     ) -> None:
         self._settings = settings
         self._embedder = embedder
         self._store = store
         self._reranker = reranker
+        self._candidate_validator = candidate_validator
         self._slots = asyncio.Semaphore(settings.retrieval_max_concurrency)
+        from ..runtime_resources import TaskAdmission
+
+        self._admission = TaskAdmission(settings.retrieval_max_concurrency, settings.retrieval_max_waiting_requests,
+                                        settings.retrieval_timeout_seconds, name="retrieval")
 
     async def retrieve(
+        self, tenant_id: str | list[str], kb_ids: str | list[str], query: str, *, debug: bool = False,
+        user_id: str | None = None,
+    ) -> RetrievalResult:
+        async with self._admission.slot():
+            return await self._retrieve(tenant_id, kb_ids, query, debug=debug, user_id=user_id)
+
+    async def _retrieve(
         self,
         tenant_id: str | list[str],
         kb_ids: str | list[str],
         query: str,
         *,
         debug: bool = False,
+        user_id: str | None = None,
     ) -> RetrievalResult:
         """debug=True 时额外回填 stages 四阶段中间列表 (命中测试页); 默认关, 不影响常规路径。
 
@@ -64,17 +79,32 @@ class RetrievalService:
         errors: dict[str, str] = {}
         timings: dict[str, float] = {}
 
+        async def validated_search(search):
+            hits = []
+            limit = candidate_k
+            for _round in range(1 + s.retrieval_validation_rounds if self._candidate_validator else 1):
+                candidates = await search(limit)
+                hits = (await self._candidate_validator(tenant_id, kb_ids, candidates, user_id=user_id)
+                        if self._candidate_validator else candidates)
+                if len(hits) >= candidate_k or len(candidates) < limit:
+                    break
+                next_limit = min(limit * 2, candidate_k * s.retrieval_candidate_overfetch_factor)
+                if next_limit == limit:
+                    break
+                limit = next_limit
+            return hits[:candidate_k]
+
         async def dense():
             started = time.monotonic()
             vector = (await self._embedder.embed([query]))[0]
             timings["embedding"] = (time.monotonic() - started) * 1000
             started = time.monotonic()
-            hits = await self._store.search_dense(tenant_id, kb_ids, vector, candidate_k)
+            hits = await validated_search(lambda limit: self._store.search_dense(tenant_id, kb_ids, vector, limit))
             timings["dense_search"] = (time.monotonic() - started) * 1000
             return hits
 
         async def sparse_route():
-            return await self._store.search_sparse(tenant_id, kb_ids, query, candidate_k)
+            return await validated_search(lambda limit: self._store.search_sparse(tenant_id, kb_ids, query, limit))
 
         async def route(name, call):
             started = time.monotonic()
@@ -229,6 +259,19 @@ class RetrievalService:
             top = chunks[:final_k]
             # rerank 关闭时无可信度依据, 恒 False
 
+        if self._candidate_validator and hit_by_id:
+            surviving = await self._candidate_validator(tenant_id, kb_ids,
+                list(hit_by_id.values()), user_id=user_id)
+            valid_ids = {hit.id for hit in surviving}
+            top = [chunk for chunk in chunks if chunk.chunk_id in valid_ids][:final_k]
+            confident = confident and bool(top) and all(
+                chunk.rerank_score is not None and chunk.rerank_score >= s.retrieval_confidence_threshold for chunk in top)
+            dense_hits = [hit for hit in dense_hits if hit.id in valid_ids]
+            sparse_hits = [hit for hit in sparse_hits if hit.id in valid_ids]
+            if stages is not None:
+                stages["chunk_meta"] = {key: value for key, value in stages["chunk_meta"].items() if key in valid_ids}
+                for stage in ("dense", "sparse", "fused", "reranked"):
+                    stages[stage] = [item for item in stages[stage] if item["chunk_id"] in valid_ids]
         return RetrievalResult(
             chunks=top,
             dense_hits=len(dense_hits),

@@ -62,7 +62,7 @@ async def _seed_kc_with_chunk(user_id: str, kb_id: str, kc_name: str = "导数")
             tenant_id=uuid.UUID(user_id), kb_id=uuid.UUID(kb_id), canonical_name=kc_name
         )
         session.add(kc)
-        doc = Document(
+        doc = Document(published_version=1,
             tenant_id=uuid.UUID(user_id),
             kb_id=uuid.UUID(kb_id),
             filename="微积分讲义.md",

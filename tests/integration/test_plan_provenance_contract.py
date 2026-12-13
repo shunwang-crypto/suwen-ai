@@ -391,7 +391,7 @@ async def test_course_summary_api_reports_sources_questions_plan_and_next_action
         await session.flush()
         for index, status in enumerate(("enriched", "parsing", "failed"), start=1):
             session.add(
-                Document(
+                Document(published_version=1 if status in {"ready","partial_ready","enriched","enriching"} else 0,
                     tenant_id=user_id,
                     kb_id=course.id,
                     filename=f"source-{index}.md",

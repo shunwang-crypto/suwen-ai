@@ -502,9 +502,10 @@ class EducationTools:
             try:
                 parameters = inspect.signature(self.deps.retrieval.retrieve).parameters
                 debug = "debug" in parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+                scope = {"user_id": self.state.get("user_id")} if "user_id" in parameters else {}
                 result = await self.deps.retrieval.retrieve(
                     self.state.get("owner_ids") or self.state.get("tenant_id", ""),
-                    self.state.get("kb_ids") or self.state.get("kb_id", ""), query, **({"debug": True} if debug else {}),
+                    self.state.get("kb_ids") or self.state.get("kb_id", ""), query, **scope, **({"debug": True} if debug else {}),
                 )
                 items = [{**(chunk.payload or {}), "chunk_id": chunk.chunk_id,
                           "doc_id": chunk.doc_id, "text": chunk.text,

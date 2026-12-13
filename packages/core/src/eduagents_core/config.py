@@ -160,21 +160,62 @@ class Settings(BaseSettings):
     gateway_stream_delay_ms: int = 0
     gateway_max_retries: int = 3
     gateway_timeout_seconds: float = 60.0
-    harness_timeout_seconds: float = Field(default=180.0, gt=0, le=600)
-    harness_max_concurrency: int = Field(default=8, ge=1, le=32)
-    harness_max_model_calls: int = Field(default=24, ge=2, le=40)
+    gateway_request_timeout_seconds: float = Field(default=180.0, gt=0)
+    gateway_max_concurrency: int = Field(default=16, ge=1)
+    gateway_max_waiting_requests: int = Field(default=64, ge=0)
+    harness_timeout_seconds: float = Field(default=180.0, gt=0)
+    harness_max_concurrency: int = Field(default=8, ge=1)
+    harness_max_model_calls: int = Field(default=24, ge=2)
+    harness_max_repair_turns: int = Field(default=1, ge=0)
+    harness_max_waiting_tasks: int = Field(default=32, ge=0)
+    harness_queue_timeout_seconds: float = Field(default=30.0, gt=0)
+    harness_thread_lock_timeout_seconds: float | None = Field(default=None, gt=0)
+    plan_publication_batch_size: int = Field(default=20, ge=1)
+    plan_publication_max_attempts: int = Field(default=5, ge=1)
+    chat_event_buffer_size: int = Field(default=128, ge=4)
+    chat_event_buffer_chars: int = Field(default=1024 * 1024, ge=1024)
+    harness_compaction_max_tokens: int | None = Field(default=None, ge=256)
+    harness_compaction_retain_ratio: float = Field(default=0.2, gt=0, lt=1)
+    harness_compaction_headroom_tokens: int | None = Field(default=None, ge=256)
+    harness_archive_max_bytes: int = Field(default=100 * 1024 * 1024, ge=1024)
+    harness_startup_timeout_seconds: float = Field(default=30.0, gt=0)
+    harness_shutdown_timeout_seconds: float = Field(default=10.0, gt=0)
+    harness_stream_buffer_chars: int = Field(default=65536, ge=1024)
+    # Unknown endpoints use declared operator capacities; per-model overrides
+    # must reflect that provider's actual deployment, including fallback routes.
+    gateway_model_capabilities: dict[str, dict[str, int]] = Field(default_factory=dict)
+    gateway_default_max_output_tokens: int = Field(default=393216, ge=256)
+    gateway_default_output_tokens: int = Field(default=65536, ge=256)
+    provider_rate_limits: dict[str, dict] = Field(default_factory=dict)
+    provider_rate_limit_wait_seconds: float = Field(default=5.0, ge=0)
+    provider_quota_io_timeout_seconds: float = Field(default=3.0, gt=0)
+    provider_retry_after_coordination: bool = True
+    provider_rate_limit_output_reservation: int = Field(default=65536, ge=0)
+    task_stream_max_events: int = Field(default=128, ge=4)
+    task_stream_max_bytes: int = Field(default=4 * 1024 * 1024, ge=64)
+    gateway_retry_jitter_seconds: float = Field(default=0.25, ge=0)
+    retrieval_candidate_overfetch_factor: int = Field(default=4, ge=1)
+    retrieval_validation_rounds: int = Field(default=2, ge=1)
+    retrieval_max_waiting_requests: int = Field(default=32, ge=0)
+    retrieval_local_context_tokens: int = Field(default=8192, ge=1024)
+    retrieval_local_quote_output_tokens: int = Field(default=2048, ge=128)
+    retrieval_local_evidence_timeout_seconds: float = Field(default=45, gt=0)
+    retrieval_local_batch_size: int = Field(default=8, ge=1)
     harness_context_window_tokens: int = Field(
-        default=DEFAULT_HARNESS_CONTEXT_WINDOW_TOKENS, ge=4096, le=1_000_000,
+        default=DEFAULT_HARNESS_CONTEXT_WINDOW_TOKENS, ge=4096,
     )
-    worker_max_jobs: int = Field(default=10, ge=1, le=64)
+    worker_max_jobs: int = Field(default=10, ge=1)
+    worker_job_timeout_seconds: int = Field(default=1800, ge=1)
+    ingest_claim_timeout_seconds: int = Field(default=1800, ge=60)
+    ingest_recovery_batch_size: int = Field(default=100, ge=1)
     plan_generation_mode: Literal["guided", "single", "team"] = "guided"
     agent_collaboration_enabled: bool = True
-    agent_collaboration_max_agents: int = Field(default=8, ge=3, le=24)
-    agent_collaboration_max_parallel: int = Field(default=3, ge=1, le=8)
-    agent_collaboration_max_calls: int = Field(default=96, ge=12, le=600)
-    agent_collaboration_max_cost_cny: float = Field(default=3.0, gt=0, le=100)
-    agent_collaboration_max_revisions: int = Field(default=2, ge=0, le=5)
-    agent_collaboration_timeout_seconds: float = Field(default=360.0, gt=0, le=1200)
+    agent_collaboration_max_agents: int = Field(default=8, ge=3)
+    agent_collaboration_max_parallel: int = Field(default=3, ge=1)
+    agent_collaboration_max_calls: int = Field(default=96, ge=12)
+    agent_collaboration_max_cost_cny: float = Field(default=3.0, gt=0)
+    agent_collaboration_max_revisions: int = Field(default=2, ge=0)
+    agent_collaboration_timeout_seconds: float = Field(default=360.0, gt=0)
     memory_semantic_mode: Literal["auto", "local", "disabled"] = "auto"
     memory_model_cache_dir: str = "~/.cache/eduagents/models"
     # Immutable prompt resources: select a new version for new tasks; existing
@@ -478,7 +519,7 @@ class Settings(BaseSettings):
     retrieval_parallel: bool = True
     retrieval_allow_degraded: bool = True
     retrieval_timeout_seconds: float = Field(default=20, gt=0)
-    retrieval_max_concurrency: int = Field(default=8, ge=2, le=64)
+    retrieval_max_concurrency: int = Field(default=8, ge=1)
     retrieval_enable_rerank: bool = True
     retrieval_local_evidence: bool = False
     retrieval_confidence_threshold: float = 0.35

@@ -46,6 +46,7 @@ log = get_logger("chat")
 
 # kb 路径的 RAG 防注入/引用/拒答文案由 原生 QA 工具内联维护 (education/qa.py)
 _HISTORY_LIMIT = 20  # 对话历史按轮次限定长度
+_preparing_runs: set[str] = set()
 
 
 
@@ -56,6 +57,23 @@ async def chat(
     request: Request,
     ctx: AuthContext = Depends(api_rate_limited),
 ):
+    settings = request.app.state.settings
+    run_id = getattr(request.state, "request_id", "") or uuid.uuid4().hex
+    request.state.request_id = run_id
+    if len(_active_runs) + len(_preparing_runs) >= settings.harness_max_concurrency + settings.harness_max_waiting_tasks:
+        raise HTTPException(503, "聊天任务已满，请稍后重试", headers={"Retry-After": "1"})
+    if run_id in _active_runs or run_id in _preparing_runs:
+        raise HTTPException(409, "该请求正在执行，请读取当前会话")
+    # Reserve before any awaited authorization/database work, so overload
+    # cannot create an unbounded number of orphan user messages/sessions.
+    _preparing_runs.add(run_id)
+    try:
+        return await _prepare_chat(body, request, ctx)
+    finally:
+        _preparing_runs.discard(run_id)
+
+
+async def _prepare_chat(body: ChatRequestIn, request: Request, ctx: AuthContext):
     gateway = request.app.state.gateway
     settings = request.app.state.settings
     runtime = getattr(request.app.state, "harness", None)
@@ -299,8 +317,14 @@ async def chat(
     # 生产任务与客户端 SSE 订阅分离。EventSourceResponse 在浏览器切换页面时只会
     # 取消下面的 subscriber；producer 由模块级强引用持有，继续生成并把最终答案落 PG。
     run_id = request_id or uuid.uuid4().hex
-    event_queue: asyncio.Queue[dict | None] = asyncio.Queue()
-    event_queue.put_nowait(
+    from ..chat_buffer import ChatEventBuffer
+
+    if len(_active_runs) >= settings.harness_max_concurrency + settings.harness_max_waiting_tasks:
+        raise HTTPException(503, "聊天任务已满，请稍后重试", headers={"Retry-After": "1"})
+    if run_id in _active_runs:
+        raise HTTPException(409, "该请求正在执行，请读取当前会话")
+    event_buffer = ChatEventBuffer(settings.chat_event_buffer_size, settings.chat_event_buffer_chars)
+    event_buffer.publish(
         {
             "event": "session",
             "data": _sse({"session_id": str(session_id), "run_id": run_id}),
@@ -310,14 +334,14 @@ async def chat(
     async def producer() -> None:
         try:
             async for event in _event_stream(stream_ctx):
-                event_queue.put_nowait(event)
+                event_buffer.publish(event)
         except asyncio.CancelledError:
             raise
         except GatewayError as exc:
-            event_queue.put_nowait({"event": "error", "data": _sse(_safe_gateway_error(exc))})
+            event_buffer.publish({"event": "error", "data": _sse(_safe_gateway_error(exc))})
         except Exception:  # noqa: BLE001 — 后台异常须落日志并通知仍在线的订阅者
             log.exception("chat_background_run_failed", run_id=run_id)
-            event_queue.put_nowait(
+            event_buffer.publish(
                 {
                     "event": "error",
                     "data": _sse({"code": "GENERATION_FAILED", "message": "回答生成失败，请重试"}),
@@ -329,18 +353,18 @@ async def chat(
                 _active_runs.pop(run_id, None)
             if _session_runs.get(session_id) == run_id:
                 _session_runs.pop(session_id, None)
-            event_queue.put_nowait(None)
+            event_buffer.finish()
 
     task = _track_task(asyncio.create_task(producer()))
     _active_runs[run_id] = _ActiveChatRun(task=task, user_id=ctx.user_id, session_id=session_id)
     _session_runs[session_id] = run_id
 
     async def subscriber():
-        while True:
-            event = await event_queue.get()
-            if event is None:
-                return
-            yield event
+        try:
+            async for event in event_buffer.subscribe():
+                yield event
+        finally:
+            event_buffer.detach()
 
     return EventSourceResponse(
         subscriber(),

@@ -362,6 +362,7 @@ class DocumentOut(BaseModel):
     error_msg: str | None
     recognition_meta_json: dict = Field(default_factory=dict)
     version: int
+    published_version: int = 0
     uploaded_by: uuid.UUID | None = None  # 最小审计 (机构库"谁传的"); 存量行 None
     created_at: datetime
     updated_at: datetime

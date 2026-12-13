@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from eduagents_core.config import get_settings
@@ -30,6 +31,52 @@ _STUCK_STATUSES = ("parsing", "recognizing", "chunking", "embedding")
 
 class _StaleIngestion(RuntimeError):
     """Raised when a reindex superseded this ingestion attempt."""
+
+
+async def _publish_document(tenant_id, doc_id, version, job_id, child_ids, *, status, warning=None, settings=None):
+    """Publish a complete generation in the same transaction as cache invalidation."""
+    from eduagents_api.db import tenant_session
+    from eduagents_api.models import Chunk, Document, KnowledgeBase, PendingCleanup
+
+    settings = settings or get_settings()
+    collection = settings.milvus_collection if settings.vector_store_backend == "milvus" else settings.qdrant_collection
+
+    async with tenant_session(tenant_id) as session:
+        doc = await session.get(Document, uuid.UUID(doc_id), with_for_update=True)
+        if doc is None or not _owns_ingest_attempt(doc, expected_version=version, expected_job_id=job_id):
+            raise _StaleIngestion("document changed before publication")
+        completed = set(await session.scalars(select(Chunk.id).where(
+            Chunk.doc_id == doc.id, Chunk.document_version == version, Chunk.parent_id.isnot(None),
+            Chunk.embedding_status == "done")))
+        if completed != set(child_ids):
+            raise RuntimeError("document vector generation is incomplete")
+        old = doc.published_version
+        obsolete = set(await session.scalars(select(Chunk.document_version).where(
+            Chunk.doc_id == doc.id, Chunk.document_version != version).distinct()))
+        doc.published_version, doc.status, doc.error_msg = version, status, warning
+        meta = dict(doc.recognition_meta_json or {})
+        for key in tuple(meta):
+            if key.startswith("ingest_"):
+                meta.pop(key)
+        meta["source_state"] = "ready"
+        meta["published_status"] = status
+        doc.recognition_meta_json = meta
+        await session.execute(update(KnowledgeBase).where(KnowledgeBase.id == doc.kb_id)
+            .values(kb_version=KnowledgeBase.kb_version + 1))
+        # The conditional discard intent is no longer needed once all of its
+        # points become the publication. Never take over a consumer's claim.
+        await session.execute(update(PendingCleanup).where(PendingCleanup.kind == "vector_build",
+            PendingCleanup.done.is_(False), PendingCleanup.locked_by.is_(None),
+            PendingCleanup.payload["doc_id"].astext == doc_id,
+            PendingCleanup.payload["job_id"].astext == job_id)
+            .values(done=True, completed_at=datetime.now(UTC), next_attempt_at=None,
+                    progress_json={"phase": "completed", "outcome": "published"}))
+        if old and old != version:
+            obsolete.add(old)
+        for generation in obsolete:
+            session.add(PendingCleanup(kind="doc_generation", payload={"tenant_id": tenant_id,
+                "kb_id": str(doc.kb_id), "doc_id": doc_id, "version": generation,
+                "backend": settings.vector_store_backend, "collection": collection}))
 
 
 _COMPARE_DELETE_WATCH_LUA = """
@@ -118,7 +165,7 @@ async def _set_status(
     next_ingest_job_id: str | None = None,
 ) -> bool:
     from eduagents_api.db import tenant_session
-    from eduagents_api.models import Document
+    from eduagents_api.models import Document, PendingCleanup
 
     async with tenant_session(tenant_id) as session:
         doc = await session.get(Document, uuid.UUID(doc_id), with_for_update=True)
@@ -153,6 +200,12 @@ async def _set_status(
             doc.recognition_meta_json = merged_meta
         doc.status = status
         doc.error_msg = error
+        if status == "failed" and expected_job_id:
+            await session.execute(update(PendingCleanup).where(PendingCleanup.kind == "vector_build",
+                PendingCleanup.done.is_(False), PendingCleanup.locked_by.is_(None),
+                PendingCleanup.payload["doc_id"].astext == doc_id,
+                PendingCleanup.payload["job_id"].astext == expected_job_id)
+                .values(next_attempt_at=datetime.now(UTC)))
         if parse_backend is not None:
             doc.parse_backend = parse_backend
         return True
@@ -234,6 +287,26 @@ async def _clear_ingest_claim(
         ):
             meta.pop(key, None)
         doc.recognition_meta_json = meta
+
+
+async def _heartbeat_ingestion(tenant_id, doc_id, version, job_id):
+    from eduagents_api.db import tenant_session
+    from eduagents_api.models import Document
+
+    while True:
+        await asyncio.sleep(60)
+        try:
+            async with tenant_session(tenant_id) as session:
+                doc = await session.get(Document, uuid.UUID(doc_id), with_for_update=True)
+                if doc is None or not _owns_ingest_attempt(doc, expected_version=version, expected_job_id=job_id):
+                    return
+                meta = dict(doc.recognition_meta_json or {})
+                meta["ingest_heartbeat_at"] = time.time()
+                doc.recognition_meta_json = meta
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("ingestion_heartbeat_failed", doc_id=doc_id)
 
 
 def _pdf_parse_error(exc: ValueError):
@@ -338,7 +411,7 @@ async def ingest_document(
 ) -> str:
     """Stage 1 全流程。任何一步失败 -> status=failed + 可读 error_msg (失败有尊严)。"""
     from eduagents_api.db import tenant_session
-    from eduagents_api.models import Chunk, Document
+    from eduagents_api.models import Chunk, Document, PendingCleanup
     from eduagents_core.chunking.base import chunk_document
     from eduagents_core.embedding.providers import create_embedder
     from eduagents_core.parsing.base import ParseError
@@ -356,6 +429,7 @@ async def ingest_document(
     active_job_id = claimed_job_id or str(ctx.get("job_id") or "") or None
     document_version: int | None = None
     watch_value: str | None = None
+    heartbeat = None
     try:
         async with tenant_session(tenant_id) as session:
             doc = await session.get(Document, uuid.UUID(doc_id), with_for_update=True)
@@ -393,12 +467,14 @@ async def ingest_document(
                 meta["ingest_started_at"] = time.time()
             document_version = int(doc.version)
             meta["ingest_job_state"] = "running"
+            meta["ingest_started_at"] = time.time()
             doc.recognition_meta_json = meta
             kb_id, filename = str(doc.kb_id), doc.filename
             user_id = str(doc.uploaded_by or doc.tenant_id)
 
         if active_job_id is None:
             raise _StaleIngestion(f"document {doc_id} has no ingestion claim")
+        heartbeat = asyncio.create_task(_heartbeat_ingestion(tenant_id, doc_id, document_version, active_job_id))
 
         watch_value = json.dumps(
             {
@@ -549,7 +625,7 @@ async def ingest_document(
                 doc.recognition_meta_json = merged_meta
             if parse_backend:
                 doc.parse_backend = parse_backend
-            await session.execute(delete(Chunk).where(Chunk.doc_id == uuid.UUID(doc_id)))
+            await session.execute(delete(Chunk).where(Chunk.doc_id == uuid.UUID(doc_id), Chunk.document_version == document_version))
             for parent in parents:
                 parent_id = uuid.uuid4()
                 session.add(
@@ -557,6 +633,7 @@ async def ingest_document(
                         id=parent_id,
                         tenant_id=uuid.UUID(tenant_id),
                         doc_id=uuid.UUID(doc_id),
+                        document_version=document_version,
                         parent_id=None,
                         text=parent.text,
                         heading_path=parent.heading_path,
@@ -575,6 +652,7 @@ async def ingest_document(
                             id=child_id,
                             tenant_id=uuid.UUID(tenant_id),
                             doc_id=uuid.UUID(doc_id),
+                            document_version=document_version,
                             parent_id=parent_id,
                             text=child.text,
                             heading_path=child.heading_path,
@@ -597,6 +675,15 @@ async def ingest_document(
                             },
                         )
                     )
+            # Record point identities before the first external vector write.
+            # A killed worker cannot leave an untracked partial build behind.
+            for offset in range(0, len(child_rows), 128):
+                session.add(PendingCleanup(kind="vector_build", payload={"tenant_id": tenant_id,
+                    "doc_id": doc_id, "version": document_version, "job_id": active_job_id,
+                    "backend": settings.vector_store_backend,
+                    "collection": settings.milvus_collection if settings.vector_store_backend == "milvus" else settings.qdrant_collection,
+                    "ids": [str(cid) for cid, _, _ in child_rows[offset:offset + 128]]},
+                    next_attempt_at=datetime.now(UTC) + timedelta(seconds=REAP_STALE_SECONDS)))
 
         # 4) 向量化 (子块): heading_path 面包屑拼进嵌入文本增强定位
         await _set_status_checked(
@@ -648,9 +735,8 @@ async def ingest_document(
             ):
                 raise _StaleIngestion(f"document {doc_id} generation changed")
             await vector_store.ensure_ready()
-            # Delete and upsert are one serialized replacement boundary.  An
-            # older job must pass the version fence while holding this lock.
-            await vector_store.delete_by_doc(tenant_id, doc_id)
+            # Unique IDs isolate this build. The old publication remains
+            # retrievable until the complete new generation commits in PG.
             try:
                 await vector_store.upsert(points)
             except Exception:
@@ -662,20 +748,21 @@ async def ingest_document(
             async with tenant_session(tenant_id) as session:
                 doc = await session.get(Document, uuid.UUID(doc_id), with_for_update=True)
                 meta = dict(doc.recognition_meta_json or {}) if doc is not None else {}
-                if (
+                stale = (
                     doc is None
                     or doc.version != document_version
                     or meta.get("ingest_job_id") != active_job_id
-                ):
-                    await vector_store.delete_points(
-                        [str(child_id) for child_id, _, _ in child_rows]
-                    )
-                    raise _StaleIngestion(f"document {doc_id} generation changed")
-                await session.execute(
-                    update(Chunk)
-                    .where(Chunk.doc_id == uuid.UUID(doc_id), Chunk.parent_id.isnot(None))
-                    .values(embedding_status="done")
                 )
+                if not stale:
+                    await session.execute(
+                        update(Chunk)
+                        .where(Chunk.doc_id == uuid.UUID(doc_id), Chunk.document_version == document_version,
+                               Chunk.parent_id.isnot(None))
+                        .values(embedding_status="done")
+                    )
+            if stale:
+                await vector_store.delete_points([str(child_id) for child_id, _, _ in child_rows])
+                raise _StaleIngestion(f"document {doc_id} generation changed")
         # Structural imports have no semantic enrichment call to wait for and must not
         # expose a ready document with empty child KC bindings.  Bootstrap is
         # intentionally before the terminal status write: a missing/invalid
@@ -695,34 +782,8 @@ async def ingest_document(
                 raise _StaleIngestion(str(exc)) from exc
 
         terminal_status = "partial_ready" if partial_warning else "ready"
-        await _set_status_checked(
-            doc_id,
-            tenant_id,
-            terminal_status,
-            partial_warning,
-            expected_version=document_version,
-            expected_job_id=active_job_id,
-            recognition_meta=recognition_meta or None,
-            parse_backend=parse_backend,
-        )
-        async with tenant_session(tenant_id) as session:
-            doc = await session.get(Document, uuid.UUID(doc_id), with_for_update=True)
-            if doc is None:
-                raise _StaleIngestion(f"document {doc_id} disappeared")
-            meta = dict(doc.recognition_meta_json or {})
-            if (
-                doc.version != document_version
-                or meta.get("ingest_job_id") != active_job_id
-            ):
-                raise _StaleIngestion(f"document {doc_id} generation changed")
-            for key in (
-                "ingest_job_id",
-                "ingest_document_version",
-                "ingest_started_at",
-                "ingest_job_state",
-            ):
-                meta.pop(key, None)
-            doc.recognition_meta_json = meta
+        await _publish_document(tenant_id, doc_id, document_version, active_job_id,
+            [child_id for child_id, _, _ in child_rows], status=terminal_status, warning=partial_warning, settings=settings)
         log.info(
             "ingest_done", doc_id=doc_id, parents=len(parents), children=len(child_rows)
         )
@@ -805,6 +866,9 @@ async def ingest_document(
             raise
         return "failed"
     finally:
+        if heartbeat is not None:
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
         if redis is not None:
             try:
                 await _delete_watch_if_current(redis, watch_field, watch_value)
@@ -866,6 +930,8 @@ async def reap_stale_ingestion(ctx: dict) -> dict:
                 doc = await session.get(Document, uuid.UUID(doc_id))
                 status = doc.status if doc is not None else None
                 meta = dict(doc.recognition_meta_json or {}) if doc is not None else {}
+                if now - float(meta.get("ingest_heartbeat_at") or 0) < REAP_STALE_SECONDS:
+                    continue
                 if legacy_watch:
                     # Legacy records cannot prove which attempt wrote them.
                     # Infer the current generation only when it is still in a
@@ -966,6 +1032,61 @@ async def reap_stale_ingestion(ctx: dict) -> dict:
     if reaped:
         log.info("reap_stale_ingestion_done", reaped=reaped, requeued=requeued)
     return {"reaped": reaped, "requeued": requeued}
+
+
+async def cleanup_vector_build(ctx, tenant_id, doc_id, version, job_id, point_ids, *, progress=None):
+    """Discard only this attempt's unreferenced points, never a publication."""
+    from eduagents_api.db import tenant_session
+    from eduagents_api.models import Chunk, Document
+    from eduagents_core.vectorstore import create_vector_store
+
+    from .cleanup_progress import run_cleanup_step
+
+    ids = [uuid.UUID(value) for value in point_ids]
+    async with tenant_session(tenant_id) as session:
+        doc = await session.get(Document, uuid.UUID(doc_id))
+        meta = dict(doc.recognition_meta_json or {}) if doc else {}
+        if doc and doc.version == version and meta.get("ingest_job_id") == job_id:
+            raise RuntimeError("document build is still pending or running")
+        active = set(await session.scalars(select(Chunk.id).where(
+            Chunk.id.in_(ids), Chunk.tenant_id == uuid.UUID(tenant_id),
+            Chunk.doc_id == uuid.UUID(doc_id), Chunk.document_version == doc.published_version))) if doc else set()
+    obsolete = [value for value in ids if value not in active]
+    settings = ctx.get("settings") or get_settings()
+    store = create_vector_store(settings)
+    await run_cleanup_step(progress, settings.vector_store_backend,
+        lambda: store.delete_points([str(value) for value in obsolete]))
+    async with tenant_session(tenant_id) as session:
+        doc = await session.get(Document, uuid.UUID(doc_id), with_for_update=True)
+        if doc:
+            await session.execute(delete(Chunk).where(Chunk.id.in_(obsolete), Chunk.doc_id == doc.id,
+                Chunk.document_version != doc.published_version))
+    return "ok"
+
+
+async def cleanup_document_generation(ctx, tenant_id, kb_id, doc_id, version, *, progress=None):
+    """Remove retired vectors/rows after publication; original file is shared."""
+    from eduagents_api.db import tenant_session
+    from eduagents_api.models import Chunk, Document
+    from eduagents_core.vectorstore import create_vector_store
+
+    from .cleanup_progress import run_cleanup_step
+
+    async with tenant_session(tenant_id) as session:
+        doc = await session.get(Document, uuid.UUID(doc_id))
+        if doc is None or str(doc.kb_id) != kb_id or version >= doc.published_version:
+            return "not_retired"
+        identities = list(await session.scalars(select(Chunk.id).where(Chunk.doc_id == doc.id,
+            Chunk.document_version == version, Chunk.parent_id.isnot(None))))
+    settings = ctx.get("settings") or get_settings()
+    store = create_vector_store(settings)
+    await run_cleanup_step(progress, settings.vector_store_backend,
+        lambda: store.delete_points([str(value) for value in identities]))
+    async with tenant_session(tenant_id) as session:
+        doc = await session.get(Document, uuid.UUID(doc_id), with_for_update=True)
+        if doc and version < doc.published_version:
+            await session.execute(delete(Chunk).where(Chunk.doc_id == doc.id, Chunk.document_version == version))
+    return "ok"
 
 
 async def cleanup_document(

@@ -9,12 +9,16 @@ import xxhash
 from eduagents_core.logging import get_logger
 from eduagents_core.mastery.thresholds import VALID_MASTERY_EVIDENCE_TYPES
 from eduagents_core.parsing.web import WebFetchError, fetch_and_extract
+from eduagents_core.retrieval.service import RetrievalService
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited, get_app_settings, status_poll_rate_limited
+from ..document_ingest import dispatch_ingestion, queued_ingestion, store_document_source
+from ..document_visibility import current_document_grant
 from ..kb_kc_graph import build_kb_kc_graph, course_graph_chapters
 from ..models import (
     Chunk,
@@ -171,16 +175,17 @@ async def list_kbs(ctx: AuthContext = Depends(api_rate_limited)):
         question_counts: dict[uuid.UUID, dict[str, int]] = {}
         latest_plans: dict[uuid.UUID, Plan] = {}
         if kb_ids:
-            for kb_id, status, count, latest_at in (
+            for kb_id, status, published, count, latest_at in (
                 await session.execute(
                     select(
                         Document.kb_id,
                         Document.status,
+                        (Document.published_version > 0).label("published"),
                         func.count(Document.id),
                         func.max(Document.updated_at),
                     )
                     .where(Document.kb_id.in_(kb_ids))
-                    .group_by(Document.kb_id, Document.status)
+                    .group_by(Document.kb_id, Document.status, "published")
                 )
             ).all():
                 bucket = document_counts.setdefault(
@@ -188,7 +193,7 @@ async def list_kbs(ctx: AuthContext = Depends(api_rate_limited)):
                     {"total": 0, "ready": 0, "processing": 0, "failed": 0, "latest_at": None},
                 )
                 bucket["total"] = int(bucket["total"] or 0) + int(count)
-                if status in _READY_DOCUMENT_STATUSES:
+                if published:
                     bucket["ready"] = int(bucket["ready"] or 0) + int(count)
                 elif status == "failed":
                     bucket["failed"] = int(bucket["failed"] or 0) + int(count)
@@ -339,16 +344,17 @@ async def upload_document(
     # 写事务以 owner 开启: RLS 写策略 owner 匹配; 配额统计天然按 owner 聚合
     async with tenant_session(owner_id) as session:
         # 配额 (真实运营约束, §3.0)
-        await _check_document_quota(session, settings.max_docs_per_user, quota_mb, len(data))
         # 文件级去重 (§5.1): 同库同哈希 -> 幂等返回已有文档
         existing = await session.scalar(
             select(Document).where(
                 Document.kb_id == kb_id, Document.content_hash == content_hash
             )
         )
-        if existing is not None:
+        if existing is not None and (existing.recognition_meta_json or {}).get("source_state") not in {"awaiting", "missing"}:
             return DocumentOut.model_validate(existing, from_attributes=True)
-        doc = Document(
+        if existing is None:
+            await _check_document_quota(session, settings.max_docs_per_user, quota_mb, len(data))
+        doc = existing or Document(
             tenant_id=owner_id,
             kb_id=kb_id,
             filename=filename,
@@ -357,37 +363,26 @@ async def upload_document(
             status="pending",
             uploaded_by=ctx.user_id,  # 最小审计: 机构库演示"谁传的"
         )
+        if existing is not None:
+            doc.status, doc.error_msg = "pending", None
+            doc.version += 1
+            filename = doc.filename
         session.add(doc)
         await session.flush()
         ingest_job_id = f"ingest:{doc.id}:v{doc.version}"
         doc.recognition_meta_json = {
             "enrichment_policy": enrichment,
-            "ingest_job_id": ingest_job_id,
-            "ingest_document_version": doc.version,
-            "ingest_job_state": "queued",
+            **queued_ingestion(doc),
         }
+        await session.flush()
+        await session.refresh(doc)
         doc_out = DocumentOut.model_validate(doc, from_attributes=True)
 
-    storage = request.app.state.storage
-    await storage.save(f"{owner_id}/{kb_id}/{doc_out.id}/{filename}", data)
     try:
-        job = await request.app.state.arq.enqueue_job(
-            "ingest_document",
-            str(owner_id),
-            str(doc_out.id),
-            ingest_job_id,
-            _job_id=ingest_job_id,
-        )
-        if job is None:
-            raise RuntimeError("ingestion job was not enqueued")
+        await store_document_source(request.app.state.storage, request.app.state.arq,
+            str(owner_id), str(kb_id), str(doc_out.id), filename, data, ingest_job_id)
     except Exception as exc:
-        async with tenant_session(owner_id) as session:
-            failed_doc = await session.get(Document, doc_out.id, with_for_update=True)
-            if failed_doc is not None:
-                failed_doc.status = "failed"
-                failed_doc.error_msg = "文档处理任务提交失败，请重新上传"
-                failed_doc.recognition_meta_json = {"enrichment_policy": enrichment}
-        raise HTTPException(status_code=503, detail="BACKGROUND_JOB_UNAVAILABLE") from exc
+        raise HTTPException(status_code=503, detail="DOCUMENT_STORAGE_UNAVAILABLE") from exc
     log.info("document_uploaded", doc_id=str(doc_out.id), size=len(data))
     return doc_out
 
@@ -444,16 +439,17 @@ async def import_document_from_url(
                 quota_mb = org.storage_quota_mb
 
     async with tenant_session(owner_id) as session:
-        await _check_document_quota(session, settings.max_docs_per_user, quota_mb, len(data))
         # 同库同哈希幂等 (重复粘同一网址且正文未变 -> 返回已有文档)
         existing = await session.scalar(
             select(Document).where(
                 Document.kb_id == kb_id, Document.content_hash == content_hash
             )
         )
-        if existing is not None:
+        if existing is not None and (existing.recognition_meta_json or {}).get("source_state") not in {"awaiting", "missing"}:
             return DocumentOut.model_validate(existing, from_attributes=True)
-        doc = Document(
+        if existing is None:
+            await _check_document_quota(session, settings.max_docs_per_user, quota_mb, len(data))
+        doc = existing or Document(
             tenant_id=owner_id,
             kb_id=kb_id,
             filename=filename,
@@ -463,36 +459,25 @@ async def import_document_from_url(
             parse_backend="web",  # 来源标记: 与文件上传路径区分
             uploaded_by=ctx.user_id,
         )
+        if existing is not None:
+            doc.status, doc.error_msg = "pending", None
+            doc.version += 1
+            filename = doc.filename
         session.add(doc)
         await session.flush()
         ingest_job_id = f"ingest:{doc.id}:v{doc.version}"
         doc.recognition_meta_json = {
-            "ingest_job_id": ingest_job_id,
-            "ingest_document_version": doc.version,
-            "ingest_job_state": "queued",
+            **queued_ingestion(doc),
         }
+        await session.flush()
+        await session.refresh(doc)
         doc_out = DocumentOut.model_validate(doc, from_attributes=True)
 
-    storage = request.app.state.storage
-    await storage.save(f"{owner_id}/{kb_id}/{doc_out.id}/{filename}", data)
     try:
-        job = await request.app.state.arq.enqueue_job(
-            "ingest_document",
-            str(owner_id),
-            str(doc_out.id),
-            ingest_job_id,
-            _job_id=ingest_job_id,
-        )
-        if job is None:
-            raise RuntimeError("ingestion job was not enqueued")
+        await store_document_source(request.app.state.storage, request.app.state.arq,
+            str(owner_id), str(kb_id), str(doc_out.id), filename, data, ingest_job_id)
     except Exception as exc:
-        async with tenant_session(owner_id) as session:
-            failed_doc = await session.get(Document, doc_out.id, with_for_update=True)
-            if failed_doc is not None:
-                failed_doc.status = "failed"
-                failed_doc.error_msg = "文档处理任务提交失败，请重新导入"
-                failed_doc.recognition_meta_json = {}
-        raise HTTPException(status_code=503, detail="BACKGROUND_JOB_UNAVAILABLE") from exc
+        raise HTTPException(status_code=503, detail="DOCUMENT_STORAGE_UNAVAILABLE") from exc
     log.info("document_imported_from_url", doc_id=str(doc_out.id), size=len(data))
     return doc_out
 
@@ -563,7 +548,6 @@ async def reindex_document(
     kb = await _resolve_kb(ctx, kb_id)
     _require_kb_write(ctx, kb)
     owner_id = kb.tenant_id
-    reindex_version: int | None = None
     ingest_job_id: str | None = None
     async with tenant_session(owner_id) as session:
         doc = await session.get(Document, doc_id, with_for_update=True)
@@ -580,50 +564,23 @@ async def reindex_document(
             "enrich_document_version",
         ):
             meta.pop(key, None)
+        if doc.published_version and doc.status in {"ready", "partial_ready", "enriched", "enriching"}:
+            meta["published_status"] = doc.status
         doc.status = "pending"
         doc.error_msg = None
         doc.version += 1
         ingest_job_id = f"ingest:{doc.id}:v{doc.version}"
-        reindex_version = int(doc.version)
-        meta["ingest_job_id"] = ingest_job_id
-        meta["ingest_document_version"] = doc.version
-        meta["ingest_job_state"] = "queued"
+        meta.update(queued_ingestion(doc, source_ready=meta.get("source_state", "ready") == "ready"))
         doc.recognition_meta_json = meta
         if doc.parse_backend.startswith("pdf-"):
             doc.parse_backend = ""
-        await session.execute(delete(Chunk).where(Chunk.doc_id == doc_id))
         # P0-3: 重建索引会改变分块/向量, 旧答案缓存必须随之失效
         await session.execute(
             update(KnowledgeBase)
             .where(KnowledgeBase.id == kb_id)
             .values(kb_version=KnowledgeBase.kb_version + 1)
         )
-    try:
-        job = await request.app.state.arq.enqueue_job(
-            "ingest_document",
-            str(owner_id),
-            str(doc_id),
-            ingest_job_id,
-            _job_id=ingest_job_id,
-        )
-        if job is None:
-            raise RuntimeError("ingestion job was not enqueued")
-    except Exception as exc:
-        async with tenant_session(owner_id) as session:
-            failed_doc = await session.get(Document, doc_id, with_for_update=True)
-            failed_meta = dict(failed_doc.recognition_meta_json or {}) if failed_doc else {}
-            if (
-                failed_doc is not None
-                and reindex_version is not None
-                and failed_doc.version == reindex_version
-                and failed_meta.get("ingest_job_id") == ingest_job_id
-            ):
-                failed_doc.status = "failed"
-                failed_doc.error_msg = "文档处理任务提交失败，请稍后重试"
-                failed_doc.recognition_meta_json = {
-                    key: value for key, value in failed_meta.items() if not key.startswith("ingest_")
-                }
-        raise HTTPException(status_code=503, detail="BACKGROUND_JOB_UNAVAILABLE") from exc
+    await dispatch_ingestion(request.app.state.arq, str(owner_id), str(doc_id), ingest_job_id)
     return {"status": "queued"}
 
 
@@ -744,8 +701,9 @@ async def debug_retrieve(
         raise HTTPException(status_code=503, detail="RETRIEVAL_UNAVAILABLE")
     kb = await _resolve_kb(ctx, kb_id)
     _require_kb_write(ctx, kb)  # 调试面板与写操作同权限 (机构库仅 admin)
-    # tenant 过滤按 owner_id: 机构库的 Qdrant 点位 tenant_id=org_id (D14)
-    result = await retrieval.retrieve(str(kb.tenant_id), str(kb_id), body.query, debug=True)
+    # tenant 过滤按 owner_id: 机构库向量点位 tenant_id=org_id (D14)
+    result = await retrieval.retrieve(str(kb.tenant_id), str(kb_id), body.query, debug=True,
+        **({"user_id": str(ctx.user_id)} if isinstance(retrieval, RetrievalService) else {}))
     stages = result.stages or {}
     return {
         "query": body.query,
@@ -794,13 +752,19 @@ async def preview_chunks(
 ):
     """分块预览器 (F2): 每个 chunk 的文本/页码/heading_path/向量化状态。"""
     async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
-        doc = await session.get(Document, doc_id)
-        if doc is None or doc.kb_id != kb_id:
+        doc = await session.scalar(select(Document).join(KnowledgeBase, KnowledgeBase.id == Document.kb_id).where(
+            Document.id == doc_id, Document.kb_id == kb_id, Document.tenant_id == KnowledgeBase.tenant_id,
+            current_document_grant(ctx.user_id)))
+        if doc is None:
             raise HTTPException(status_code=404, detail="NOT_FOUND")
         rows = (
             await session.scalars(
-                select(Chunk)
-                .where(Chunk.doc_id == doc_id)
+                select(Chunk).join(Document, Document.id == Chunk.doc_id).join(
+                    KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+                .where(Document.id == doc_id, Document.kb_id == kb_id,
+                       Document.tenant_id == KnowledgeBase.tenant_id, Chunk.tenant_id == Document.tenant_id,
+                       Document.published_version > 0, Chunk.document_version == Document.published_version,
+                       current_document_grant(ctx.user_id))
                 .order_by(Chunk.created_at, Chunk.id)
                 .offset(offset)
                 .limit(min(limit, 200))
@@ -842,6 +806,7 @@ async def get_kb_kc_graph(
                 Document.recognition_meta_json["enrichment_policy"].astext,
             ).join(Document, Chunk.doc_id == Document.id).where(
                 Document.kb_id == kb_id, func.jsonb_array_length(Chunk.kc_ids) > 0,
+                Document.published_version > 0, Chunk.document_version == Document.published_version,
             )
         )).all() if kc_ids else []
         edge_rows: list[tuple[object, object]] = []
@@ -995,25 +960,30 @@ async def chunk_context(
     """
     window = max(0, min(window, 5))
     async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
-        row = await session.get(Chunk, chunk_id)
-        if row is None:
+        anchor, parent_row, sibling = aliased(Chunk), aliased(Chunk), aliased(Chunk)
+        # Read the citation and all related rows in one authorized snapshot.
+        # A cached org scope opens RLS reads but does not establish membership;
+        # parent_id alone does not establish document/version ownership either.
+        rows = (await session.execute(select(anchor, Document, parent_row, sibling)
+            .join(Document, Document.id == anchor.doc_id)
+            .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+            .outerjoin(parent_row, and_(parent_row.id == anchor.parent_id,
+                parent_row.doc_id == anchor.doc_id, parent_row.tenant_id == anchor.tenant_id,
+                parent_row.document_version == anchor.document_version))
+            .outerjoin(sibling, and_(sibling.parent_id == parent_row.id,
+                sibling.doc_id == anchor.doc_id, sibling.tenant_id == anchor.tenant_id,
+                sibling.document_version == Document.published_version))
+            .where(anchor.id == chunk_id, Document.kb_id == kb_id,
+                Document.tenant_id == KnowledgeBase.tenant_id, anchor.tenant_id == Document.tenant_id,
+                Document.published_version > 0, anchor.document_version == Document.published_version,
+                current_document_grant(ctx.user_id)))).all()
+        if not rows:
             raise HTTPException(status_code=404, detail="NOT_FOUND")
-        doc = await session.get(Document, row.doc_id)
-        if doc is None or doc.kb_id != kb_id:
-            raise HTTPException(status_code=404, detail="NOT_FOUND")
-        parent = (
-            await session.get(Chunk, row.parent_id)
-            if row.parent_id is not None
-            else None
-        )
+        row, doc, parent, _ = rows[0]
         prev_rows: list[Chunk] = []
         next_rows: list[Chunk] = []
         if parent is not None:
-            siblings = (
-                await session.scalars(
-                    select(Chunk).where(Chunk.parent_id == parent.id)
-                )
-            ).all()
+            siblings = [related for _, _, _, related in rows if related is not None]
             parent_text = parent.text
 
             # 子块无独立序号列, 且同事务入库的 created_at 全部相同; 子块按父块

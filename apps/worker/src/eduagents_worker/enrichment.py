@@ -248,6 +248,7 @@ async def enrich_document(
                     select(Chunk).where(
                         Chunk.tenant_id == uuid.UUID(tenant_id),
                         Chunk.doc_id == uuid.UUID(doc_id),
+                        Chunk.document_version == enrich_document_version,
                         Chunk.parent_id.isnot(None),
                     )
                 )
@@ -258,7 +259,8 @@ async def enrich_document(
                     await session.scalars(
                         select(Chunk).where(
                             Chunk.tenant_id == uuid.UUID(tenant_id),
-                            Chunk.doc_id == uuid.UUID(doc_id), Chunk.parent_id.is_(None)
+                            Chunk.doc_id == uuid.UUID(doc_id), Chunk.parent_id.is_(None),
+                            Chunk.document_version == enrich_document_version,
                         )
                     )
                 ).all()
@@ -548,6 +550,7 @@ async def enrich_document(
                         Chunk.id == uuid.UUID(child["id"]),
                         Chunk.tenant_id == uuid.UUID(tenant_id),
                         Chunk.doc_id == uuid.UUID(doc_id),
+                        Chunk.document_version == enrich_document_version,
                         Chunk.parent_id.isnot(None),
                     )
                     .values(kc_ids=child["kc_ids"], context_prefix=child["prefix"])
@@ -634,6 +637,7 @@ async def enrich_document(
             meta.pop("enrich_started_at", None)
             meta.pop("enrich_job_state", None)
             meta.pop("enrich_document_version", None)
+            meta["published_status"] = "enriched"
             doc.recognition_meta_json = meta
             doc.status = "enriched"
             doc.error_msg = None

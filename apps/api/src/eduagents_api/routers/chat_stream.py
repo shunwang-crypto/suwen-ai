@@ -28,13 +28,15 @@ from eduagents_core.gateway import (
 from eduagents_core.logging import get_logger
 from eduagents_core.observability import observe_stages
 from eduagents_core.retrieval.sanitize import sanitize_retrieved_text
+from eduagents_core.retrieval.service import RetrievalService
 from eduagents_core.tools.web_search import WebSearchInvalidQuery, WebSearchUnavailable
 from fastapi import Request
 from sqlalchemy import select
 
 from ..db import tenant_session
 from ..deps import AuthContext
-from ..models import ChatMessage, Document
+from ..document_visibility import cache_sources_current, current_document_grant
+from ..models import ChatMessage, Document, KnowledgeBase
 from ..profile_summary import ProfileContext
 from ..schemas import ChatRequestIn
 from ..usage import persist_usage
@@ -140,7 +142,9 @@ async def _event_stream(c: _ChatStreamContext):
     profile, minor = c.profile, c.minor
     citations: list[dict] = []
     citation_candidates: dict[str, dict] = {}
-    answer_parts: list[str] = []  # 已下发给客户端的 token 累积 (断流落库依据)
+    from ..chat_buffer import TextAccumulator
+
+    answer_parts = TextAccumulator()  # 已下发内容仍用于断流落库
     final: ChatResult | None = None
     persisted = False  # P0-6: 本轮助手消息是否已落库
     fill = AsyncExitStack()
@@ -182,6 +186,9 @@ async def _event_stream(c: _ChatStreamContext):
                         cache_embedder,
                         semantic_timeout_seconds=_FAST_CACHE_SEMANTIC_TIMEOUT_SECONDS,
                     )
+                    if hit is not None and not await cache_sources_current(str(ctx.user_id), str(kb_ids[0]),
+                            kb_versions[str(kb_ids[0])], hit.citations, owner_ids=owner_ids):
+                        hit = None
                 except Exception:  # noqa: BLE001 — 缓存故障不阻塞主链路
                     log.exception("answer_cache_get_failed")
                     hit = None
@@ -306,7 +313,7 @@ async def _event_stream(c: _ChatStreamContext):
                         ev_attempt = int(ev.get("attempt", 0))
                         if ev_attempt != attempt:
                             attempt = ev_attempt
-                            answer_parts = []
+                            answer_parts = TextAccumulator()
                             mod_buf = _new_mod_buffer(strict=minor)  # 新 attempt 重新计审
                         piece = ev["text"]
                         if mod_buf is None:
@@ -512,7 +519,7 @@ async def _event_stream(c: _ChatStreamContext):
             answer = state.get("answer", "")
             if state.get("_context_thread_id"):
                 c.memory_context.update({key: state[key] for key in (
-                    "_context_thread_id", "_context_generation", "user_id", "tenant_id"
+                    "_context_thread_id", "_context_generation", "_thread_lock_owner", "user_id", "tenant_id"
                 ) if key in state})
             if "source_ids" in state:
                 if state["source_ids"] and not citation_candidates:
@@ -545,7 +552,7 @@ async def _event_stream(c: _ChatStreamContext):
                 if not answer.startswith(streamed):
                     attempt += 1  # 流内容与终态不一致 (罕见): 换 attempt 整段重发
                     streamed = ""
-                    answer_parts = []
+                    answer_parts = TextAccumulator()
                 tail = answer[len(streamed) :]
                 for i in range(0, len(tail), 24):
                     chunk = tail[i : i + 24]
@@ -651,7 +658,8 @@ async def _event_stream(c: _ChatStreamContext):
                 return
             try:
                 result = await retrieval.retrieve(
-                    owner_ids, [str(item) for item in kb_ids], body.message
+                    owner_ids, [str(item) for item in kb_ids], body.message,
+                    **({"user_id": str(ctx.user_id)} if isinstance(retrieval, RetrievalService) else {}),
                 )
             except Exception:
                 log.exception("attachment_kb_retrieval_failed")
@@ -668,12 +676,15 @@ async def _event_stream(c: _ChatStreamContext):
                 async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
                     docs = (
                         await session.scalars(
-                            select(Document).where(
-                                Document.id.in_([uuid.UUID(item) for item in doc_ids])
+                            select(Document).join(KnowledgeBase, KnowledgeBase.id == Document.kb_id).where(
+                                Document.id.in_([uuid.UUID(item) for item in doc_ids]),
+                                current_document_grant(str(ctx.user_id)),
+                                Document.tenant_id == KnowledgeBase.tenant_id,
                             )
                         )
                     ).all()
                 doc_names = {str(row.id): row.filename for row in docs}
+                chunks = [chunk for chunk in chunks if chunk.doc_id in doc_names]
                 for idx, chunk in enumerate(chunks, 1):
                     safe_chunk_text, injection_hits = sanitize_retrieved_text(chunk.text)
                     kb_id = str((chunk.payload or {}).get("kb_id", ""))
@@ -755,6 +766,8 @@ async def _event_stream(c: _ChatStreamContext):
                 kb_ids=[str(k) for k in kb_ids],
                 context_state=c.memory_context,
                 current_context=current_context,
+                profile_context_used=bool(profile.summary or profile.weak_points),
+                unpersonalized_context=_direct_context_messages(ProfileContext(), material_sources),
             ):
                 if isinstance(item, StreamDelta):
                     if mod_buf is None:

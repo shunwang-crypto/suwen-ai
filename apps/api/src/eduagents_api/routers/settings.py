@@ -96,12 +96,14 @@ async def _controlled_test(api_key: str, model: str, settings: Settings) -> None
         max_retries=0,
     )
     try:
-        await client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": "ping"}],
-            max_tokens=1,
-            temperature=0,
-        )
+        from eduagents_core.gateway.openai_gateway import OpenAIGateway
+        from eduagents_core.gateway.provider_quota import get_model_admission
+
+        # This one-token credential probe shares account quota and process
+        # admission, while preserving its existing non-learning billing policy.
+        async with get_model_admission(settings).slot():
+            await OpenAIGateway(settings)._provider_completion(client, model=model,
+                messages=[{"role": "user", "content": "ping"}], max_tokens=1, temperature=0)
     except AuthenticationError:
         raise _error("BYOK_KEY_INVALID") from None
     except RateLimitError:
@@ -112,6 +114,12 @@ async def _controlled_test(api_key: str, model: str, settings: Settings) -> None
         raise _error("BYOK_PROVIDER_UNAVAILABLE", 503) from None
     except (APIConnectionError, APITimeoutError):
         raise _error("BYOK_PROVIDER_UNAVAILABLE", 503) from None
+    except Exception as exc:
+        from eduagents_core.gateway.base import GatewayError
+
+        if isinstance(exc, GatewayError):
+            raise _error("BYOK_RATE_LIMITED", 429) if exc.code == "PROVIDER_RATE_LIMITED" else _error("BYOK_PROVIDER_UNAVAILABLE", 503) from None
+        raise
     finally:
         await client.close()
 

@@ -189,7 +189,9 @@ class MilvusStore:
     def _upsert(self, points: list[VectorPoint]) -> None:
         for offset in range(0, len(points), _BATCH_SIZE):
             rows = [self._row(point) for point in points[offset : offset + _BATCH_SIZE]]
-            self._client.upsert(self._collection, data=rows, timeout=_TIMEOUT)
+            result = self._client.upsert(self._collection, data=rows, timeout=_TIMEOUT)
+            if result.get("upsert_count") != len(rows):
+                raise RuntimeError("Milvus did not acknowledge the complete vector batch")
 
     async def delete_by_doc(self, tenant_id: str, doc_id: str) -> None:
         await asyncio.to_thread(
@@ -220,6 +222,8 @@ class MilvusStore:
             await asyncio.to_thread(self._delete_points, point_ids)
 
     def _delete_points(self, point_ids: list[str]) -> None:
+        if not self._has_collection(self._collection):
+            return
         for offset in range(0, len(point_ids), _BATCH_SIZE):
             self._client.delete(
                 self._collection, ids=point_ids[offset : offset + _BATCH_SIZE], timeout=_TIMEOUT

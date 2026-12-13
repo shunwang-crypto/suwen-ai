@@ -108,7 +108,8 @@ class AgentTask:
                 raise GatewayError("HARNESS_PROMPT_OVERRIDE_DENIED", "请求不能修改教学提示词版本")
             if any(key in incoming for key in ("_evidence_registry", "_evidence_rankings", "_evidence_scope",
                                                "_retrieval_queries", "_retrieval_budget", "_context_thread_id",
-                                               "_context_generation", "_memory_dependencies", "_memory_context_rebuild")):
+                                               "_context_generation", "_memory_dependencies", "_memory_context_rebuild",
+                                               "_thread_lock_owner", "_profile_context_used")):
                 raise GatewayError("HARNESS_STATE_OVERRIDE_DENIED", "请求不能覆盖授权证据和检索预算")
             old_owner = record.state.get("user_id")
             if old_owner and incoming.get("user_id", old_owner) != old_owner:
@@ -139,8 +140,11 @@ class AgentTask:
             if await refresh_memory_context(self.deps, record, context=self.store,
                                             optional_snapshot=self.kind in {"plan", "planner", "researcher", "reviewer"}):
                 duplicate = False
+            register_profile = getattr(self.store, "register_profile_context", None)
+            if register_profile is not None:
+                await register_profile(record.state)
             emit({"kind": "context", "state": {key: record.state[key] for key in
-                  ("_context_thread_id", "_context_generation", "user_id", "tenant_id")
+                  ("_context_thread_id", "_context_generation", "_thread_lock_owner", "user_id", "tenant_id")
                   if key in record.state}})
             register = getattr(self.deps.memory, "register_dependencies", None)
             if register is not None and self.inherited_memory_dependencies:
@@ -216,6 +220,7 @@ class AgentTask:
             )
             runtime = HarnessGateway(
                 run_deps.gateway,
+                settings=self.deps.settings,
                 timeout=(self.deps.settings.agent_collaboration_timeout_seconds if collaboration is not None
                          else self.deps.settings.harness_timeout_seconds),
                 max_calls=self.deps.settings.harness_max_model_calls,
@@ -294,9 +299,12 @@ class AgentTask:
             return record
 
     async def stream(self, thread_id, payload=None, *, resume=None, retry=False):
-        queue = asyncio.Queue()
+        from .stream_buffer import TaskEventBuffer
+
+        queue = TaskEventBuffer(getattr(self.deps.settings, "task_stream_max_events", 128),
+                                getattr(self.deps.settings, "task_stream_max_bytes", 4 * 1024 * 1024))
         task = asyncio.create_task(
-            self.run(thread_id, payload, resume=resume, emit=queue.put_nowait, retry=retry)
+            self.run(thread_id, payload, resume=resume, emit=queue.publish, retry=retry)
         )
         take = None
         try:
@@ -305,11 +313,19 @@ class AgentTask:
                 done, _ = await asyncio.wait([task, take], return_when=asyncio.FIRST_COMPLETED)
                 if take in done:
                     yield take.result()
+                    if queue.overflowed:
+                        # Progress overflow must not cancel an accepted draft or
+                        # release the enclosing execution admission prematurely.
+                        await task
+                        return
                 else:
                     take.cancel()
                     await asyncio.gather(take, return_exceptions=True)
             while not queue.empty():
                 yield queue.get_nowait()
+            if queue.overflowed:
+                await task
+                return
             record = await task
             if record.pending is not None:
                 yield {"kind": "interrupt", "payload": record.pending}

@@ -118,6 +118,58 @@ BKT。Explain-back 只写 observation-only 反馈记录；对话反思和辅导�
 | 对象存储 | 知识库原件、题目资料、错题来源、聊天附件、导出包 | 下载统一经过授权 API |
 | ModelGateway | live/record/replay/stub、重试、熔断、降级与计量 | stub 结果不得当作真实质量证据 |
 
+### 任务准入、供应商配额与流传输
+
+[TaskAdmission](../packages/core/src/eduagents_core/runtime_resources.py) 限制每进程的活动任务和等待者，
+队列满或等待超时会明确拒绝；[HarnessRuntime](../apps/api/src/eduagents_api/harness_runtime.py)、
+[模型网关](../packages/core/src/eduagents_core/gateway/openai_gateway.py)和检索服务分别使用自己的准入边界。
+同一任务另由 PostgreSQL advisory lock 串行化。这些进程上限不会自动汇总成整个部署的容量；
+增加 API/Worker 进程会增加本地并发，连接池和下游资源仍需按部署配置。
+
+实际供应商尝试统一经过 [provider_calls](../packages/core/src/eduagents_core/gateway/provider_calls.py)。
+[Redis 配额](../packages/core/src/eduagents_core/gateway/provider_quota.py)按供应商组与凭据哈希划分账户，
+跨 API/Worker 协调一分钟 RPM/TPM、并发租约和 Retry-After 冷却；同组模型可共享额度，BYOK 凭据各自隔离。
+TPM 先预留估算输入与输出预算，再用实际 usage 校正；usage 缺失时保留估算。配置强制额度而 Redis
+不可用时停止调用；只协调冷却时可降级。SDK HTTP 自动重试关闭，由网关有限重试并加入抖动，
+每个 HTTP 尝试重新准入，流建立后失败不透明重放。逻辑调用、HTTP 尝试与实际费用不是同一计数。
+Ollama Embedding 同样经过共享配额；JSON解析与冷却通知异常也执行有限结算。流式增量可以在
+不同Task内读取，但共享同一请求截止时间；lease heartbeat同时续期active键TTL。
+
+聊天订阅使用 [ChatEventBuffer](../apps/api/src/eduagents_api/chat_buffer.py)，合并相邻 token，
+超过事件或字符预算时返回 `CHAT_SUBSCRIBER_TOO_SLOW` 并停止该订阅；后台生成继续按既有规则落库。
+教育任务进度使用 [TaskEventBuffer](../packages/core/src/eduagents_core/harness/stream_buffer.py)，默认
+128 事件/4 MiB，仅合并同次尝试同身份的进度；溢出发送 `HARNESS_STREAM_OVERFLOW`，任务仍运行至
+检查点/终态并持有准入。教育任务的物理订阅取消继续传播取消。进度缓存不是结果存储，聊天仍保存
+最终回答；进程退出后的恢复依赖 PG 检查点而非 SSE 重放。
+
+`GET /api/admin/runtime-metrics` 返回当前 API 进程的有界计数、活动/等待数、最多 1024 个耗时
+样本的 P50/P95/P99、连接池状态和供应商尝试比例。它不是跨进程监控聚合，也不代表生产吞吐能力。
+
+### 文档构建与检索发布
+
+`0047` 将 `Document.version`（当前构建代际）、`published_version`（可检索代际）和
+`Chunk.document_version` 分开。重建期间保留已发布内容；新子块全部完成索引后，
+[摄取服务](../apps/worker/src/eduagents_worker/ingestion.py)在文档行锁事务内切换发布代际、
+递增 KB 缓存版本，并写入旧代际清理 outbox。失败或过期任务不能覆盖现有发布，首次构建失败则无可检索内容。
+向量写入与 PG 发布不是分布式事务；预先记录的 `vector_build` 精确点 ID 与 `doc_generation`
+清理任务处理孤点和旧代际，不能用整文档删除误伤新版本。
+
+[上传意图](../apps/api/src/eduagents_api/document_ingest.py)先与文档一起提交，再保存原件和投递
+稳定 ARQ job ID。[分钟级恢复扫描](../apps/worker/src/eduagents_worker/document_recovery.py)从 PG
+恢复投递失败、核验原件大小/哈希和回收超时 claim；Redis watch 不再是唯一恢复事实。
+恢复扫描在行锁内复核当前认领、heartbeat和原件就绪状态，避免快照之后的合法认领、续约或文件
+保存被旧扫描覆盖。
+队列故障时已保存文件保持待恢复，缺失原件或执行重试耗尽明确标为失败，不伪装已入库。
+
+[来源核验](../apps/api/src/eduagents_api/document_visibility.py)在同一读快照检查当前成员权限、
+tenant/KB/doc、子块原文、embedding 状态和发布代际。Dense/BM25 候选先核验再融合，失效候选
+可触发有限扩召，默认最多两次补查、至多四倍候选；Query Embedding 每次检索仍只计算一次。
+答案缓存命中、资料阅读、引用提交、讲解与计划资料也检查发布来源。旧 payload 缺少
+`document_version` 时按当前 PG 子块核验兼容；显式不一致版本被拒绝。核验快照不涵盖
+完成后发生的删除，后续读取/提交仍需核验；有限补查可能无法填满候选。
+原文引用接口在单条授权JOIN中读取引用、父块与同源相邻块，限制相同文档、租户和发布版本；
+预览接口也重新核对当前机构成员权限，缓存中的机构范围不能授予已撤销的权限。
+
 ### 原生 BM25 与混合检索
 
 ~~~mermaid
@@ -159,6 +211,16 @@ Python SDK 和运行时，固定版本 `0.2.2rc2`。DSH 拥有模型与工具循
 自动历史压缩；应用没有 `Workflow(phases, transitions)` 执行器，也不依赖 LangGraph
 运行教育任务。Harness 和图编排是不同层次的概念，使用 Harness 本身不代表必须弃用图。
 
+模型窗口默认为 1000000 tokens，输出硬上限为 393216 tokens；实际路由、BYOK 和回退模型
+均按 [声明容量](../packages/core/src/eduagents_core/gateway/capacity.py)检查输入加输出预算，
+未知部署需要配置实际容量。估算包含工具 schema、推理字段和图片占位，不是精确 tokenizer。
+摘要输出预算默认随窗口/历史自适应：初始为窗口的 1/16，实际压缩取此值与
+`max(512, 历史估算 tokens / 4)` 的较小值，再受模型输出上限约束；没有固定从 2048 tokens 开始的策略。
+原生归档默认独立限制为 100 MiB 解码文件字节，base64 入 PG 会额外膨胀；它与 token 窗口
+互不替代。运行时使用 SDK `0.2.2rc2` 的公开 Session、resume、close 和初始化/关闭超时接口，
+工具按公开 `name/description/parameters` schema 和 `exec.callId` 身份核验；宿主不解析或编辑
+不透明原生日志，也没有接入可注入的外部/增量 Session store。
+
 `harness/task.py` 只管理任务准入、确认、取消、检查点和结果状态，一次调用提交一个原生
 Agent turn。`education/` 定义学情读取、知识库/网页检索、资料阅读、目标分析和结果提交
 工具。Agent 根据工具反馈选择搜索、阅读、提交或修正；服务端决定结果是否合格：
@@ -198,6 +260,14 @@ PG 核验检查租户、课程、子块、原文和文档版本；机构成员�
 
 新计划默认用一个原生 Harness 会话。模型依据目标、作答证据和已检索教材设计知识点活动，
 工具将这些活动编排到指定天数，建立步骤依赖并约束每日分钟数。学生确认或编辑后，工具再次检查并经计划服务保存。
+
+`0046` 的 [发布意图](../apps/api/src/eduagents_api/plan_publication.py)与已接受确认的 TaskRecord
+在同一事务提交，独立于模型尾声和 Redis。用户生命周期锁分配单调确认代际，后来确认的计划
+使较早待发布意图失效，按用户确认顺序决定唯一 active 计划。[finalize_plan](../apps/api/src/eduagents_api/services.py)
+在同一事务保存 Plan、资源、归档旧 active 和发布终态；重复确认返回既有结果，删除正式 Plan
+仍保留发布墓碑，旧重放不能复活它。[恢复 Worker](../apps/worker/src/eduagents_worker/plan_publication.py)
+按 lease/token 有限补偿，重新检查账号和当前机构/课程权限，不重启模型；保留期结束删除 Harness
+会话不撤销已提交确认。业务拒绝停止自动恢复，瞬时故障退避重试，达到预算后仍需人工排查/用户重试。
 
 显式选择 `PLAN_GENERATION_MODE=team` 时，`edu-v2` 启用资料研究、规划草案和独立审查角色。
 协调者通过 `delegate_agents/collect_agent_results` 委派任务和获取经过检查的交付物，
@@ -279,7 +349,9 @@ System 只保留静态规则，恢复和重建通过公开 SDK 接口传入本�
 提取策略 revision、单条记忆 revision 和原生会话 context_generation 分离。工具结果进入
 模型前，在与撤销相同的用户事务锁下登记实际 Memory ID/版本；依赖保存在宿主 PG，
 Compaction 不会丢失。单条控制只使依赖它的上下文失效；全局关闭/清空扩大到 Memory
-上下文，遗留未知归档保守重建。全局提取 revision 变化不清空无关会话。
+和已使用画像的上下文，遗留未知归档保守重建。画像先在同一用户锁下登记
+`_profile_context_used`，关闭个性化后即使没有 Memory ID 也不能继续注入旧画像。
+这只记录使用事实，不是每次掌握度变化的画像版本依赖。全局提取 revision 变化不清空无关会话。
 
 模型请求、工具回注、Checkpoint、回答落库与正式 Plan/Quiz 提交校验固定代际；等待中的
 异步调用另以 100 毫秒轮询发现撤销。旧代际返回 `HARNESS_CONTEXT_INVALIDATED`，不能
@@ -396,8 +468,8 @@ Next 不转发 incoming query，深链参数会丢失；需要查库才能确定
 - 不可见的个人资源通常返回 404，避免泄露资源是否存在。
 - 文件上传校验扩展名、大小和签名；文件名规范化；响应带 `nosniff`。
 - 删除数据库事实与删除外部对象通过 pending cleanup/outbox 协调，失败可重试。
-- 文档摄取/知识增强的 PostgreSQL 写入受文档版本栅栏保护。重建索引会在行锁内递增
-  `Document.version` 并清除增强 claim；删除直接删除事实并通过 cleanup 清理向量。增强刷新
+- 文档摄取/知识增强的 PostgreSQL 写入受构建/发布代际栅栏保护。重建索引会在行锁内递增
+  `Document.version` 并清除增强 claim，`published_version` 在完成新索引前保持原值；删除直接删除事实并通过 cleanup 清理向量。增强刷新
   保留旧的 `enriched` 内容直到新一轮向量写入成功，失败只释放本轮 claim，不把旧内容标成不可用。
 - 用户导出包含可读取原件，缺失对象记录在 manifest 中而不伪造成功。
 

@@ -556,6 +556,9 @@ async def _load_plan(
         Plan.user_id == ctx.user_id,
     )
     if for_update:
+        from ..plan_publication import lock_plan_lifecycle
+
+        await lock_plan_lifecycle(session, ctx.tenant_id, ctx.user_id)
         query = query.with_for_update()
     plan = await session.scalar(query)
     if plan is None:

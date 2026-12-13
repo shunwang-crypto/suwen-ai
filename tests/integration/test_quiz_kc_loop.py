@@ -72,7 +72,7 @@ async def _seed_kb(
         kb = KnowledgeBase(tenant_id=tenant_id, name="Wave 1B KB", subject="math")
         session.add(kb)
         await session.flush()
-        document = Document(
+        document = Document(published_version=1 if document_status in {"ready","partial_ready","enriched","enriching"} else 0,
             tenant_id=tenant_id,
             kb_id=kb.id,
             filename="chapters.md",

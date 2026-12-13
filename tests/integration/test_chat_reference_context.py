@@ -27,7 +27,7 @@ async def test_attachment_kb_and_self_reported_profile_use_user_context(client, 
         kb = KnowledgeBase(tenant_id=uid, name="导数课程")
         session.add(kb)
         await session.flush()
-        doc = Document(tenant_id=uid, kb_id=kb.id, filename="TITLE_SENTINEL 教材.txt",
+        doc = Document(published_version=1, tenant_id=uid, kb_id=kb.id, filename="TITLE_SENTINEL 教材.txt",
                        content_hash="chat-reference", status="ready")
         session.add(doc)
         await session.flush()
@@ -65,7 +65,9 @@ async def test_attachment_kb_and_self_reported_profile_use_user_context(client, 
     assert context["material_sources"][0] == {
         "idx": 1, "doc_name": "TITLE_SENTINEL 教材.txt", "heading_path": "导数", "text": MATERIAL,
     }
-    assert temporary_text in request.messages[-1].content
+    user_messages = [message for message in request.messages if message.role == "user"
+                     and isinstance(message.content, str) and temporary_text in message.content]
+    assert len(user_messages) == 1 and "解释导数的含义" in user_messages[0].content
     citation = next(data for name, data in parsed if name == "citation")
     done = next(data for name, data in parsed if name == "done")
     assert citation["chunk_id"] == chunk.chunk_id and citation["idx"] == 1

@@ -1,0 +1,347 @@
+{
+  "baseline_commit": "8ebacebec519b12177ddbe07b312af2c9f6e1021",
+  "sdk": "0.2.2rc2",
+  "actual_native_sdk": true,
+  "controlled_model": true,
+  "live_model_called": false,
+  "concurrency": 1,
+  "samples_per_implementation": 5,
+  "warmups_per_implementation": 1,
+  "hardware": {
+    "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+    "processor": "x86_64"
+  },
+  "results": {
+    "before": {
+      "samples": [
+        {
+          "startup_ms": 398.53589799895417,
+          "elapsed_ms": 1020.7436669988965,
+          "archive_bytes": 5720,
+          "archive_files": 1,
+          "checkpoint_count": 3,
+          "checkpoint_bytes": 11734,
+          "model_calls": 2,
+          "executions": [
+            "read_step"
+          ],
+          "error": null,
+          "sdk_schema_keys": [
+            "description",
+            "name",
+            "parameters"
+          ]
+        },
+        {
+          "startup_ms": 394.3383489968255,
+          "elapsed_ms": 941.1852109988104,
+          "archive_bytes": 5720,
+          "archive_files": 1,
+          "checkpoint_count": 3,
+          "checkpoint_bytes": 11734,
+          "model_calls": 2,
+          "executions": [
+            "read_step"
+          ],
+          "error": null,
+          "sdk_schema_keys": [
+            "description",
+            "name",
+            "parameters"
+          ]
+        },
+        {
+          "startup_ms": 378.59146100163343,
+          "elapsed_ms": 936.1410350029473,
+          "archive_bytes": 5720,
+          "archive_files": 1,
+          "checkpoint_count": 3,
+          "checkpoint_bytes": 11734,
+          "model_calls": 2,
+          "executions": [
+            "read_step"
+          ],
+          "error": null,
+          "sdk_schema_keys": [
+            "description",
+            "name",
+            "parameters"
+          ]
+        },
+        {
+          "startup_ms": 382.72920600138605,
+          "elapsed_ms": 911.6256560009788,
+          "archive_bytes": 5720,
+          "archive_files": 1,
+          "checkpoint_count": 3,
+          "checkpoint_bytes": 11734,
+          "model_calls": 2,
+          "executions": [
+            "read_step"
+          ],
+          "error": null,
+          "sdk_schema_keys": [
+            "description",
+            "name",
+            "parameters"
+          ]
+        },
+        {
+          "startup_ms": 384.0932769999199,
+          "elapsed_ms": 922.9732229978254,
+          "archive_bytes": 5720,
+          "archive_files": 1,
+          "checkpoint_count": 3,
+          "checkpoint_bytes": 11734,
+          "model_calls": 2,
+          "executions": [
+            "read_step"
+          ],
+          "error": null,
+          "sdk_schema_keys": [
+            "description",
+            "name",
+            "parameters"
+          ]
+        }
+      ],
+      "startup_p50_ms": 384.0932769999199,
+      "startup_p95_ms": 398.53589799895417,
+      "elapsed_p50_ms": 936.1410350029473,
+      "elapsed_p95_ms": 1020.7436669988965,
+      "restricted_tools": {
+        "startup_ms": 395.1425429986557,
+        "elapsed_ms": 920.1770469990151,
+        "archive_bytes": 5720,
+        "archive_files": 1,
+        "checkpoint_count": 3,
+        "checkpoint_bytes": 11734,
+        "model_calls": 2,
+        "executions": [
+          "read_step"
+        ],
+        "error": null,
+        "sdk_schema_keys": [
+          "description",
+          "name",
+          "parameters"
+        ]
+      },
+      "provider_and_archive_failure": {
+        "startup_ms": 417.0929950014397,
+        "elapsed_ms": 883.1266790002701,
+        "archive_bytes": 0,
+        "archive_files": 0,
+        "checkpoint_count": 0,
+        "checkpoint_bytes": 0,
+        "model_calls": 1,
+        "executions": [],
+        "error": "HARNESS_SESSION_LIMIT",
+        "sdk_schema_keys": [
+          "description",
+          "name",
+          "parameters"
+        ]
+      }
+    },
+    "after": {
+      "samples": [
+        {
+          "startup_ms": 370.32017599995015,
+          "elapsed_ms": 882.488735998777,
+          "archive_bytes": 5736,
+          "archive_files": 1,
+          "checkpoint_count": 3,
+          "checkpoint_bytes": 11782,
+          "model_calls": 2,
+          "executions": [
+            "read_step"
+          ],
+          "error": null,
+          "sdk_schema_keys": [
+            "description",
+            "name",
+            "parameters"
+          ]
+        },
+        {
+          "startup_ms": 416.14308600037475,
+          "elapsed_ms": 980.2976630016929,
+          "archive_bytes": 5736,
+          "archive_files": 1,
+          "checkpoint_count": 3,
+          "checkpoint_bytes": 11782,
+          "model_calls": 2,
+          "executions": [
+            "read_step"
+          ],
+          "error": null,
+          "sdk_schema_keys": [
+            "description",
+            "name",
+            "parameters"
+          ]
+        },
+        {
+          "startup_ms": 372.22906600072747,
+          "elapsed_ms": 926.703336997889,
+          "archive_bytes": 5736,
+          "archive_files": 1,
+          "checkpoint_count": 3,
+          "checkpoint_bytes": 11782,
+          "model_calls": 2,
+          "executions": [
+            "read_step"
+          ],
+          "error": null,
+          "sdk_schema_keys": [
+            "description",
+            "name",
+            "parameters"
+          ]
+        },
+        {
+          "startup_ms": 386.4357350030332,
+          "elapsed_ms": 982.1230369998375,
+          "archive_bytes": 5736,
+          "archive_files": 1,
+          "checkpoint_count": 3,
+          "checkpoint_bytes": 11782,
+          "model_calls": 2,
+          "executions": [
+            "read_step"
+          ],
+          "error": null,
+          "sdk_schema_keys": [
+            "description",
+            "name",
+            "parameters"
+          ]
+        },
+        {
+          "startup_ms": 385.71065200085286,
+          "elapsed_ms": 907.5193239987129,
+          "archive_bytes": 5736,
+          "archive_files": 1,
+          "checkpoint_count": 3,
+          "checkpoint_bytes": 11782,
+          "model_calls": 2,
+          "executions": [
+            "read_step"
+          ],
+          "error": null,
+          "sdk_schema_keys": [
+            "description",
+            "name",
+            "parameters"
+          ]
+        }
+      ],
+      "startup_p50_ms": 385.71065200085286,
+      "startup_p95_ms": 416.14308600037475,
+      "elapsed_p50_ms": 926.703336997889,
+      "elapsed_p95_ms": 982.1230369998375,
+      "restricted_tools": {
+        "startup_ms": 381.8879989994457,
+        "elapsed_ms": 892.8615509976225,
+        "archive_bytes": 3479,
+        "archive_files": 1,
+        "checkpoint_count": 1,
+        "checkpoint_bytes": 2863,
+        "model_calls": 1,
+        "executions": [],
+        "error": "HARNESS_TOOL_DENIED",
+        "sdk_schema_keys": [
+          "description",
+          "name",
+          "parameters"
+        ]
+      },
+      "provider_and_archive_failure": {
+        "startup_ms": 396.18450100169866,
+        "elapsed_ms": 937.3420029987756,
+        "archive_bytes": 0,
+        "archive_files": 0,
+        "checkpoint_count": 0,
+        "checkpoint_bytes": 0,
+        "model_calls": 1,
+        "executions": [],
+        "error": "PROVIDER_OFFLINE",
+        "sdk_schema_keys": [
+          "description",
+          "name",
+          "parameters"
+        ]
+      }
+    }
+  },
+  "limits": {
+    "context_window_tokens": 1000000,
+    "archive_bytes_default": 104857600
+  },
+  "limitations": "Small single-process fixture; model calls and fees are synthetic. No throughput or production-latency claim.",
+  "verification": {
+    "native_chat_and_task_regression": {
+      "passed": 35,
+      "seconds": 41.45,
+      "command": "python -m pytest tests/unit/test_harness_boundaries.py tests/unit/test_native_agent_tasks.py tests/unit/test_chat_message_boundaries.py -q"
+    },
+    "expanded_fault_injection": {
+      "passed": 13,
+      "seconds": 9.38,
+      "command": "python -m pytest tests/unit/test_harness_boundaries.py -q"
+    },
+    "ruff": "passed",
+    "diff_check": "passed",
+    "task_progress_buffer": {
+      "passed": 3,
+      "seconds": 0.51,
+      "command": "python -m pytest tests/unit/test_task_stream_buffer.py -q"
+    },
+    "local_evidence_budget": {
+      "passed": 27,
+      "seconds": 0.69,
+      "command": "python -m pytest tests/unit/test_local_evidence_budget.py tests/unit/test_retrieval_service.py -q",
+      "model_gateway": "httpx controlled responses, not live GPU"
+    }
+  },
+  "sdk_source": {
+    "tag": "dsh-v0.2.2-rc.2",
+    "commit": "ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c",
+    "tool_schema": "packages/llm/llm/src/types.ts:517",
+    "execution_identity": "packages/core/tools/src/contracts.ts:175",
+    "compaction_policy": "packages/compaction/compaction-basic/src/config.ts:75",
+    "session_store": "Native TS SessionStore exists; Python public SDK exposes session/resume/close, no injected external or incremental store adapter."
+  },
+  "measurement_conditions": {
+    "concurrency": 1,
+    "warmup_runs": 1,
+    "sample_count": 5,
+    "model_gateway": "fixed controlled fixture",
+    "checkpoint_sink": "memory callback; sizes measured, no actual PG writes",
+    "other_workspace_tasks": "may run; sample is not a production latency estimate"
+  },
+  "remaining_boundaries": [
+    "An OS-level blocked Python worker thread cannot be force-cancelled; SDK initialize/shutdown bounds and retained ownership protect normal cancellation.",
+    "Images and current references stay transient; native archive retains permitted historical generated answers.",
+    "No opaque Session file parsing or editing; native persistence layout remains SDK-owned.",
+    "No measured checkpoint-write reduction: normal callbacks stay 3; raw checkpoint bytes increase from 11734 to 11782 in the controlled sample."
+  ],
+  "task_progress_policy": {
+    "max_events_default": 128,
+    "max_bytes_default": 4194304,
+    "same_attempt_state_coalescing": true,
+    "overflow": "explicit error; owned Task.run continues to checkpoint/terminal while admission remains held; no more progress frames",
+    "physical_subscriber_cancel": "existing Task.cancel and safe checkpoint policy retained",
+    "minimum_control_bytes": 64
+  },
+  "local_evidence_policy": {
+    "context_tokens_default": 8192,
+    "quote_output_tokens_default": 2048,
+    "batch_size_default": 8,
+    "max_candidates": 32,
+    "whole_passages": true,
+    "oversized_candidate": "skip local selector; main hybrid recall is retained",
+    "model_capacity": "separate operator-configured local window; unknown GPU capability is not assumed to be remote 1M"
+  }
+}

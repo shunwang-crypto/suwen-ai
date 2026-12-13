@@ -23,7 +23,6 @@ from tenacity import (
     AsyncRetrying,
     retry_if_exception_type,
     stop_after_attempt,
-    wait_exponential,
 )
 
 from ..config import TierConfig
@@ -41,6 +40,7 @@ from .base import (
     UsageEvent,
     message_text,
 )
+from .retry_wait import retry_wait
 from .routing import BusinessRoute, route_candidates
 from .stream_metadata import StreamMetadata
 from .stub import estimate_tokens
@@ -93,6 +93,9 @@ _ROUTING_RETRYABLE_CODES = {
     "UPSTREAM_UNAVAILABLE",
     "UPSTREAM_TIMEOUT",
     "UPSTREAM_RATE_LIMITED",
+    "PROVIDER_RATE_LIMITED",
+    "PROVIDER_QUOTA_UNAVAILABLE",
+    "MODEL_CONTEXT_LIMIT",
 }
 
 
@@ -149,6 +152,14 @@ class GatewayLiveCallsMixin:
             return False
         if streaming and not candidate.supports_stream:
             return False
+        from .capacity import validate_completion
+
+        try:
+            validate_completion(self._s, self._completion_kwargs(req, TierConfig(model=candidate.model), candidate))
+        except GatewayError as exc:
+            if exc.code == "MODEL_CONTEXT_LIMIT":
+                return False
+            raise
         return True
 
     async def _call_candidate(self, req: ChatRequest, candidate: ProviderCandidate) -> ChatResult:
@@ -160,13 +171,13 @@ class GatewayLiveCallsMixin:
         started = perf_counter()
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(self._s.gateway_max_retries),
-            wait=wait_exponential(multiplier=0.5, max=8),
+            wait=retry_wait(self._s),
             retry=retry_if_exception_type(_RETRYABLE),
             reraise=True,
         ):
             with attempt:
                 await self._faults.apply(candidate.id, candidate.base_url)
-                resp = await self._candidate_client(candidate).chat.completions.create(
+                resp = await self._provider_completion(self._candidate_client(candidate),
                     **self._completion_kwargs(req, TierConfig(model=candidate.model), candidate)
                 )
         usage = resp.usage
@@ -203,18 +214,40 @@ class GatewayLiveCallsMixin:
         stream = None
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(self._s.gateway_max_retries),
-            wait=wait_exponential(multiplier=0.5, max=8),
+            wait=retry_wait(self._s),
             retry=retry_if_exception_type(_RETRYABLE),
             reraise=True,
         ):
             with attempt:
                 await self._faults.apply(candidate.id, candidate.base_url)
-                stream = await self._candidate_client(candidate).chat.completions.create(
+                stream = await self._provider_completion(self._candidate_client(candidate),
                     stream=True,
                     stream_options={"include_usage": True},
                     **self._completion_kwargs(req, TierConfig(model=candidate.model), candidate),
                 )
         return stream
+
+    async def _create_tier_stream(self, req: ChatRequest, tier: Tier):
+        cfg = self._s.tier(tier.value)
+        async for attempt in AsyncRetrying(
+            stop=stop_after_attempt(self._s.gateway_max_retries), wait=retry_wait(self._s),
+            retry=retry_if_exception_type(_RETRYABLE), reraise=True,
+        ):
+            with attempt:
+                await self._faults.apply(tier.value, cfg.base_url)
+                return await self._provider_completion(self._client(tier), stream=True,
+                    stream_options={"include_usage": True}, **self._completion_kwargs(req, cfg))
+
+    @staticmethod
+    async def _close_provider_stream(stream):
+        if stream is not None:
+            close = getattr(stream, "close", None) or getattr(stream, "aclose", None)
+            if close is not None:
+                try:
+                    async with asyncio.timeout(5):
+                        await close()
+                except Exception:
+                    log.exception("provider_stream_close_failed")
 
     async def _routed_chat(self, req: ChatRequest, *, allow_cassette: bool = False) -> ChatResult:
         del allow_cassette  # routed platform responses never enter shared cassettes
@@ -380,6 +413,7 @@ class GatewayLiveCallsMixin:
             parts: list[str] = []
             started = perf_counter()
             metadata = StreamMetadata()
+            stream = None
             try:
                 candidate_req = req
                 if not candidate.free:
@@ -455,6 +489,8 @@ class GatewayLiveCallsMixin:
                 self._candidate_failures[candidate.id] = last_failure_code
                 if not self._is_routing_retryable(exc):
                     raise self._route_request_error(route, last_failure_code) from exc
+            finally:
+                await self._close_provider_stream(stream)
         raise self._route_unavailable(route, last_failure_code)
 
     async def _settle_partial_candidate(
@@ -554,7 +590,7 @@ class GatewayLiveCallsMixin:
         started = perf_counter()
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(self._s.gateway_max_retries),
-            wait=wait_exponential(multiplier=0.5, max=8),
+            wait=retry_wait(self._s),
             retry=retry_if_exception_type(_RETRYABLE),
             reraise=True,
         ):
@@ -562,7 +598,7 @@ class GatewayLiveCallsMixin:
                 # 故障注入 (M5-D2): 只在真正要发网络请求的这一刻生效。抛的是
                 # _RETRYABLE 里的 APIConnectionError -> 重试→熔断→降级链完整可演示。
                 await self._faults.apply(tier.value, cfg.base_url)
-                resp = await self._client(tier).chat.completions.create(
+                resp = await self._provider_completion(self._client(tier),
                     **self._completion_kwargs(req, cfg)
                 )
         usage = resp.usage
@@ -607,13 +643,13 @@ class GatewayLiveCallsMixin:
         try:
             async for attempt in AsyncRetrying(
                 stop=stop_after_attempt(self._s.gateway_max_retries),
-                wait=wait_exponential(multiplier=0.5, max=8),
+                wait=retry_wait(self._s),
                 retry=retry_if_exception_type(_RETRYABLE),
                 reraise=True,
             ):
                 with attempt:
                     await self._faults.apply(tier.value, credential.base_url)
-                    resp = await client.chat.completions.create(
+                    resp = await self._provider_completion(client,
                         **self._completion_kwargs(req, cfg)
                     )
             usage = resp.usage
@@ -754,16 +790,17 @@ class GatewayLiveCallsMixin:
             parts: list[str] = []
             metadata = StreamMetadata()
             usage_done = False
+            stream = None
             try:
                 async for attempt in AsyncRetrying(
                     stop=stop_after_attempt(self._s.gateway_max_retries),
-                    wait=wait_exponential(multiplier=0.5, max=8),
+                    wait=retry_wait(self._s),
                     retry=retry_if_exception_type(_RETRYABLE),
                     reraise=True,
                 ):
                     with attempt:
                         await self._faults.apply(req.tier.value, credential.base_url)
-                        stream = await client.chat.completions.create(
+                        stream = await self._provider_completion(client,
                             stream=True,
                             stream_options={"include_usage": True},
                             **self._completion_kwargs(req, cfg),
@@ -823,6 +860,7 @@ class GatewayLiveCallsMixin:
                     yield item
                 return
             finally:
+                await self._close_provider_stream(stream)
                 if not usage_done and (parts or metadata.received):
                     settlement = asyncio.ensure_future(self._emit_user_partial(
                         req, credential, model, [*parts, metadata.cost_text], started
@@ -894,6 +932,7 @@ class GatewayLiveCallsMixin:
         streaming_tier: Tier | None = None
         parts: list[str] = []
         metadata = StreamMetadata()
+        stream = None
         try:
             tiers = _DEGRADE[req.tier] if req.allow_tier_fallback else (req.tier,)
             for tier in tiers:
@@ -905,11 +944,7 @@ class GatewayLiveCallsMixin:
                     breaker.record(False)
                     continue
                 try:
-                    await self._faults.apply(tier.value, cfg.base_url)  # M5-D2
-                    kwargs = self._completion_kwargs(req, cfg)
-                    stream = await self._client(tier).chat.completions.create(
-                        stream=True, stream_options={"include_usage": True}, **kwargs
-                    )
+                    stream = await self._create_tier_stream(req, tier)
                     parts = []
                     metadata = StreamMetadata()
                     streaming_tier = tier
@@ -1003,6 +1038,7 @@ class GatewayLiveCallsMixin:
             settled = True
             yield fallback
         finally:
+            await self._close_provider_stream(stream)
             if not settled:
                 if streaming_tier is not None:
                     # 半途中断 (断网/切后台/切会话): 按已收内容估算结算, 不再漏计费。

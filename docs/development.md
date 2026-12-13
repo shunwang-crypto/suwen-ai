@@ -488,11 +488,23 @@ Milvus 问答/机构库/网页引用回归，10 passed（32.75 s）；Ruff、编
 教育任务由原生 DSH 运行，领域工具定义教学规则；单次评分/评审服务仍可直接使用网关。
 `HARNESS_TIMEOUT_SECONDS` 默认 180 秒，`HARNESS_MAX_CONCURRENCY` 默认 8，
 `HARNESS_MAX_MODEL_CALLS` 默认 24，`HARNESS_CONTEXT_WINDOW_TOKENS` 随默认的 DeepSeek Flash 设为 1000000。
-切换到上下文更小的模型时，将窗口设为该模型的实际容量。
-Harness 原生会话档案上限为 32 MiB。
+切换模型时同时配置 `GATEWAY_MODEL_CAPABILITIES` 的真实窗口与输出能力，包括 BYOK 和回退路由；
+默认输出硬上限 `GATEWAY_DEFAULT_MAX_OUTPUT_TOKENS=393216`，常规缺省输出预算为 65536，
+DeepSeek 非思考请求缺省为 8192。网关估算输入、工具 schema、推理和图片占位，再校验输入加输出；
+这不是精确 tokenizer 或未知模型能力探测。
+摘要预算默认由窗口/16 起步，实际压缩取此值与 `max(512, 历史估算tokens/4)` 的较小值，
+再受模型上限约束。
+`HARNESS_COMPACTION_MAX_TOKENS` 可显式覆盖摘要预算；headroom 默认至多65536并加上宿主上下文
+估算，近期历史保留比默认0.2。摘要没有固定从2048 tokens起步的策略。
+Harness 原生会话档案上限为 `HARNESS_ARCHIVE_MAX_BYTES=104857600`（100 MiB 解码文件字节），
+独立于 token 窗口；base64 与 JSON 额外占用数据库空间。
 示例配置将根会话并发设为 2、全局子 Agent 并发设为 1、Worker 并发作业数设为 2。
 自动压缩请求也计入模型调用上限。超时和取消回收子进程并保存可用原生检查点。
 SDK 处于预览阶段，升级时同时验证 profile patch、原生日志、压缩及工具协议。
+
+原生桥只使用 SDK `0.2.2rc2` 公开工具 schema、`exec.callId` 和 Session/resume/close 接口。
+初始化/关闭分别有30/10秒默认期限，宿主保留线程所有权并完成回收；OS级永久阻塞线程不能强制
+终止。Python SDK 没有接入可注入的外部或增量 Session store，检查点仍整份保存原生归档。
 
 新计划默认使用 `PLAN_GENERATION_MODE=guided`。Harness 根据授权资料和学习证据提交教学活动，
 服务端分配时长、安排依赖并等待学生确认。选择 `PLAN_GENERATION_MODE=team` 可运行独立的研究、规划和审查会话，
@@ -521,6 +533,135 @@ make migrate-legacy
 新库无需旧依赖。导入器不执行旧图、不删除旧表、不覆盖新会话。`test_dsh_runtime.py`
 和 `test_native_agent_tasks.py` 使用真实配套二进制，验证工具执行、确认权限、原生恢复、
 压缩、取消、BYOK 与计量。测试替身生成的内容明确标记为开发桩，不能用于模型质量结论。
+
+### 进程资源与供应商账户配额
+
+[runtime_resources](../packages/core/src/eduagents_core/runtime_resources.py)提供有界准入和最多1024条
+耗时样本。默认 Harness 活动/等待为8/32、排队30秒；模型为16/64、请求总期限180秒；
+检索等待上限32，检索准入等待使用检索期限。`.env.example` 将本地 Harness/Worker 活动数压到2。
+多个进程各自拥有这些上限；同任务PG锁、连接池、检索RPC和子Agent并发仍是独立限制。
+
+`PROVIDER_RATE_LIMITS` 是按模型名或 base URL host 配置的 JSON，如
+`{"deepseek-flash":{"group":"deepseek-account","rpm":60,"tpm":1000000,"concurrency":2,"token_mode":"input_output"}}`；
+数字只是格式示例，部署必须填写真实供应商账户额度。模型规则优先于host，`group`显式让多个
+模型/端点共享同一桶；桶标识由group和凭据哈希组成，不持久化文本或Key。TPM可选择仅input，
+否则包含输出预留；请求本身超过TPM预留会拒绝。Redis使用自身时间原子领取一分钟配额和并发lease，
+实际usage校正估算，取消/异常结束释放lease，缺usage保留估算。API/Worker启动均初始化此协调器。
+Ollama Embedding 与远端 Embedding/Rerank 都经过同一尝试边界，模型规则须使用实际模型名
+（默认本地为 `bge-m3:latest`）。响应JSON解析失败或冷却通知失败也执行结算；冷却失败记录错误，
+保留供应商原错误。结算独立任务最多5秒，首个取消等待有限清理后传播，二次取消可立即返回，
+清理任务仍在自身期限内结束；进程崩溃或Redis不可用时最终依赖lease过期。
+流式请求使用一个绝对截止时间，每次读取增量在当前Task中绑定期限，避免代际检查切换Task后
+丢失总超时；heartbeat同时续期active桶的键TTL。
+
+`PROVIDER_RETRY_AFTER_COORDINATION=true` 默认共享供应商冷却，即使未配置RPM/TPM。
+强制配额存储不可用时拒绝调用，只协调冷却时可降级；这不等于共享限额已生效。
+聊天网关负责最多 `GATEWAY_MAX_RETRIES=3` 次尝试，Embedding/Rerank helper最多重试3次（含首次共4次）；
+HTTP SDK和DSH额外重试关闭，重试等待取
+Retry-After与指数退避较大者并加抖动；超过请求期限的Retry-After直接返回可重试错误。
+每次HTTP尝试均重新经过配额，成功流建立后的失败不自动重放。Harness逻辑调用预算不替代
+真实HTTP尝试/费用记录。管理员可通过 `/api/admin/runtime-metrics` 观察当前API进程，部署监控需另行汇总。
+
+聊天SSE缓存默认128事件/1048576字符，慢订阅溢出结束订阅并继续后台保存。
+教育任务缓存默认128事件/4194304字节，溢出停止进度但等待任务检查点/终态；物理取消仍取消任务。
+恢复读取PG状态或聊天历史，不能从内存事件缓存重放。最终聊天答案仍保存在独立累积器和业务历史中。
+
+### 0046/0047 升级、恢复与回滚
+
+当前迁移链为 `0045 → 0046 → 0047`，须暂停所有新旧API、ARQ与维护写入，保留符合现有
+数据保留政策的数据库备份，核对当前chunk集合配置，再用高权限迁移DSN执行：
+
+~~~bash
+make migration-check
+python -m alembic upgrade head
+~~~
+
+[0046](../alembic/versions/0046_plan_publication_intents.py)建Plan确认Head/Intent及RLS，历史正式
+Plan回填published墓碑，旧completed检查点回填needs_confirmation而不猜确认顺序。
+上线后核对正式Plan仍可读、旧未发布检查点要求显式approved确认、pending补偿任务有界。
+`PLAN_PUBLICATION_BATCH_SIZE/PLAN_PUBLICATION_MAX_ATTEMPTS` 默认20/5；分钟级扫描仅恢复已确认载荷，5分钟claim
+lease和随机token防止旧Worker写回，业务错误停止自动补偿，瞬时错误退避。PG保存确认事实，
+Redis只调度，不要求模型再生成；新确认使较早pending失效，删除正式计划保留墓碑。
+
+[0047](../alembic/versions/0047_document_publication.py)回填发布/分块代际、历史发布状态和中间态
+摄取意图，将历史未发布子块ID按最多128个写清理outbox；不调用模型或Embedding。
+历史ready/partial_ready/enriched/enriching按既有语义保留发布，迁移本身不能证明索引完整，
+须核对vector-reconcile、发布分块预览和检索。新构建保留旧发布，完整索引后才事务切换。
+`INGEST_RECOVERY_BATCH_SIZE/INGEST_CLAIM_TIMEOUT_SECONDS` 默认100/1800，分钟级PG扫描恢复
+投递和claim，原件大小/哈希失败及三次执行恢复耗尽明确失败。Redis丢队列不会丢PG意图，
+对象存储与PG仍不是分布式事务。[具体恢复链](../apps/worker/src/eduagents_worker/document_recovery.py)。
+
+回滚0047时保持全部写入冻结，使用当前代码和指向当前Milvus chunk集合的配置执行：
+
+~~~bash
+python scripts/rollback_document_publication.py --writers-frozen
+python -m alembic downgrade 0046
+~~~
+
+清理器完整扫描点元数据后才删除未发布/无PG发布来源的点，保留发布点，递增KB缓存版本并完成
+适用集合的vector_build/doc_generation任务；不调用模型/Embedding，不改独立答案缓存集合。
+它仅支持当前配置Milvus chunk集合，扫描页上限或不完整会失败；完整元数据驻内存，资源随集合
+规模增长。其他后端/集合的未完成清理必须先按对应配置处理，不能伪造done。
+0047 downgrade有未完成vector_build/doc_generation就拒绝；成功后只保留已发布分块，恢复
+Document.version/status并删除发布字段。再恢复0046对应代码/配置，核对索引与读取后启写。
+无已发布版本的文档不会变成成功资料，需要重新摄取。
+
+若继续回滚0046，仍先停新API/Worker，再执行 `python -m alembic downgrade 0045` 并恢复
+0045对应代码；正式Plan保留，待发布意图/确认Head被删除，旧代码失去延迟发布顺序栅栏和自动
+恢复能力。有未完成确认应先处理或在恢复后要求用户重新确认。更早Memory迁移的回滚见下文
+历史记录，必须先按逆序处理0047/0046，不能直接绕过文档清理降级。
+
+### 本批受控基线与限制（2026-12-14）
+
+以下是已保存的专项/采样JSON记录，不代表本批当前代码的全量检查结果；全量结论以实际运行日志为准。
+
+| 记录 | 条件与结果 | 可得结论 |
+|---|---|---|
+| [文档一致性](../eval/results/document-consistency-20261214.json) | 隔离真实PG/Redis/Milvus，固定查询向量、并发1、各一条正确性样本；旧删除结果2条，当前0条且保留2条合法结果；12.01→86.48 ms | PG核验与4/8/16有限扩召正确，耗时上升；样本不足以估计P50/P95或生产性能 |
+| [Harness边界](../eval/results/harness-boundaries-and-resources-20261213.json) | 真实SDK0.2.2rc2、控制模型、无真实LLM，并发1、预热1次/测量5次；启动P95 398.54→416.14 ms；正常checkpoint仍3次，原始字节11734→11782 | 工具权限与错误保持得到验证，启动P95未改善，未测得正常checkpoint写入减少；sink是内存回调，无真实PG写入 |
+| [资源准入](../eval/results/resource-admission-20261214.json) | 活动4/等待4、控制5ms任务、无PG/SDK；32请求突发从全接收/等待峰28变为接收8/拒绝24/等待峰4；未消费6000事件由6000保留变1条控制错误 | 验证控制组件的有界拒绝与缓冲；成功请求延迟排除了拒绝请求，不能声称真实模型或生产容量提升 |
+
+复现入口为 [文档一致性测试](../tests/integration/test_document_consistency.py)、
+[0047迁移测试](../tests/integration/test_migration_document_publication.py)、
+[SDK采样器](../eval/capture_harness_resource_baseline.py)和[准入采样器](../eval/capture_resource_baseline.py)。
+这些基线共用WSL主机且其他任务可能并行；文档旧样本未在最终记录中重跑，生产并发、真实模型
+费用、长期稳定性和跨进程总容量仍需独立测量。当前归档仍整份持久化，满窗口和大集合内存边界
+不能由这些小样本推出。有限来源补查可能不足以填满候选，PG快照后发生的删除仍需后续读/提交再核验。
+
+本批最终源码验收及真实调用链、源码位置、故障复现、架构差异、迁移状态和剩余边界见
+[批量交付记录](../eval/results/suwen-batch-reliability-20261214.json)。全部实现收口后运行：
+
+| 检查 | 结果 |
+|---|---|
+| 完整后端单元测试 | 1128 passed，214.24秒 |
+| 完整后端集成测试 | 340 passed、25 skipped，316.76秒；真实隔离PG/Redis、原生Milvus与Harness SDK |
+| 模型/配额/Embedding专项 | 36 passed，8.62秒；受控HTTP响应与真实Redis |
+| 新0047迁移与回滚专项 | 1 passed，14.80秒；真实PG/Milvus，保留发布点及语义答案缓存 |
+| Plan前端 | 9 passed，1.15秒；定向ESLint与完整TypeScript检查通过 |
+| 静态检查 | Ruff、compileall、5份维护文档链接、diff检查通过，Alembic唯一head为0047 |
+
+25项跳过包括24项需显式启用的迁移检查和1项Memory性能检查，不计为通过。
+0046迁移回归包含在完整集成套件；0047迁移另行显式运行。测试仍有既有依赖弃用/兼容性warning。
+原始日志路径和前几轮失败原因保留在交付JSON中；模型内容和成本为受控数据，不能作为真实LLM质量或费用结果。
+
+本机实际验收命令（激活项目环境，必要时设置该环境的 `LD_LIBRARY_PATH`）：
+
+~~~bash
+EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 python -m pytest tests/unit -q
+INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 python -m pytest tests/integration -q -rs
+INTEGRATION=1 MIGRATION_TESTS=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 python -m pytest -q tests/integration/test_migration_document_publication.py
+~~~
+
+Web命令在 `apps/web` 执行：
+
+~~~bash
+npm run test:unit -- app/plans/page.test.tsx
+npx eslint app/plans/page.tsx components/plans/plan-parts.tsx app/plans/page.test.tsx
+npx tsc --noEmit
+~~~
+
+本次没有生产迁移或部署；若要上线，先按上节冻结写入、迁移、核验，再切换代码。
+原文引用与重建版本、source保存和claim续约的最后审查修复通过最终全套回归，性能样本未因此重采样。
 
 ## 验证命令
 
@@ -882,7 +1023,7 @@ Plan/Quiz 写入和确认恢复；原 Quiz/练习推荐/评分/BKT 的 37 项定
 `python -m alembic upgrade head`，核对唯一事件、Head、RLS 和既有草案，再启用新代码。
 本次只对隔离数据库迁移，没有对服务器业务库部署。旧缺失来源无法凭空补建；历史归档
 依赖未知，恢复时保守重建。回滚需先停新 API/ARQ，再 `alembic downgrade 0043` 并恢复
-旧代码；降级保留历史失效状态和合法 State/Pending，设置全局提取水位防止旧代码从历史
+旧代码（这是当时0045 head的历史步骤；当前须先按上文处理0047/0046）；降级保留历史失效状态和合法 State/Pending，设置全局提取水位防止旧代码从历史
 聊天回灌已删除内容，清空无法受代际保护的原生 Archive，
 不默认长期备份含已删除记忆的旧归档。
 

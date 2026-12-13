@@ -56,6 +56,19 @@ _ATTACHMENT_CHUNK_CHARS = 1_600
 _ATTACHMENT_CHUNK_STEP = 1_400
 
 _SAFE_GATEWAY_ERROR_MESSAGES = {
+    "HARNESS_OVERLOADED": "任务队列已满，请稍后重试",
+    "HARNESS_QUEUE_TIMEOUT": "任务等待超时，请稍后重试",
+    "HARNESS_THREAD_LOCK_LOST": "任务执行连接已中断，请恢复任务",
+    "MODEL_OVERLOADED": "模型请求队列已满，请稍后重试",
+    "MODEL_QUEUE_TIMEOUT": "模型请求等待超时，请稍后重试",
+    "RETRIEVAL_OVERLOADED": "检索请求已满，请稍后重试",
+    "RETRIEVAL_QUEUE_TIMEOUT": "检索请求等待超时，请稍后重试",
+    "HARNESS_THREAD_LOCK_TIMEOUT": "任务锁等待超时，请稍后恢复",
+    "PROVIDER_RATE_LIMITED": "供应商共享配额暂时不足，请稍后重试",
+    "PROVIDER_QUOTA_UNAVAILABLE": "模型配额服务暂时不可用，请稍后重试",
+    "UPSTREAM_RATE_LIMITED": "供应商要求稍后重试",
+    "UPSTREAM_TIMEOUT": "模型请求超时，请稍后重试",
+    "MODEL_CONTEXT_LIMIT": "资料与输出预算超过目标模型容量，请调整资料或模型",
     "HARNESS_CONTEXT_INVALIDATED": "本次上下文使用的记忆已变更，请恢复任务后重试",
     "HARNESS_TIMEOUT": "AI 任务运行超时，当前进度已保留，请重试",
     "HARNESS_STEP_LIMIT": "资料检索已到上限，请缩小问题范围后重试",
@@ -77,9 +90,12 @@ _SAFE_GATEWAY_ERROR_MESSAGES = {
 }
 
 
-def _safe_gateway_error(exc: GatewayError) -> dict[str, str]:
+def _safe_gateway_error(exc: GatewayError) -> dict[str, str | int]:
     code = exc.code if exc.code in _SAFE_GATEWAY_ERROR_MESSAGES else "GENERATION_FAILED"
-    return {"code": code, "message": _SAFE_GATEWAY_ERROR_MESSAGES.get(code, "回答生成失败，请重试")}
+    value = {"code": code, "message": _SAFE_GATEWAY_ERROR_MESSAGES.get(code, "回答生成失败，请重试")}
+    if getattr(exc, "retry_after_seconds", None):
+        value["retry_after_seconds"] = exc.retry_after_seconds
+    return value
 
 
 def _attachment_summary(row: ChatAttachment) -> dict:

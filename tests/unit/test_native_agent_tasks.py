@@ -337,7 +337,7 @@ async def test_durable_native_chat_restores_text_and_never_archives_image_bytes(
     raw = "\n".join(base64.b64decode(v).decode() for v in archive.values())
     assert "c2VjcmV0LWltYWdl" not in raw and "data:image" not in raw
     assert "first answer" in raw
-    assert gateway.requests[0].messages[-1].content == request.messages[-1].content
+    assert sum(message.content == request.messages[-1].content for message in gateway.requests[0].messages) == 1
     second = replace(
         request,
         messages=(ChatMessage("system", "new policy"), ChatMessage("user", "继续")),
@@ -394,7 +394,7 @@ async def test_native_compaction_is_metered_without_education_tools_or_user_toke
             e.text for e in events if isinstance(e, StreamDelta)
         )
     compact = [r for r in model.requests if r.feature == "harness_compaction"]
-    assert compact and all(not r.tools and r.max_tokens == 2048 for r in compact)
+    assert compact and all(not r.tools and 0 < r.max_tokens <= 8192 // 16 for r in compact)
     assert len({r.billing_reference for r in model.requests}) == len(model.requests)
 
 

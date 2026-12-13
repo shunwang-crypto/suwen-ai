@@ -53,14 +53,19 @@ export function readPendingPlan(userId: string): PendingPlanDraft | null {
     const validStatus = ["generating", "await_confirm", "resuming", "interrupted"].includes(
       value.status ?? "",
     );
-    const retention = value.thread_id ? 7 * 24 * 60 * 60 * 1000 : 30 * 60 * 1000;
-    const stale = !value.startedAt || Date.now() - value.startedAt > retention;
+    const thread = value.thread_id ?? value.interrupt?.thread_id;
+    const identity = thread?.split(":");
+    const invalidThread = Boolean(thread) && (identity?.length !== 3 || identity[0] !== "plan" || identity[1] !== userId || !identity[2]);
+    // A server task's lifecycle is authoritative; a local seven-day timer
+    // must not discard a valid confirmation kept by the backend for longer.
+    const stale = typeof value.startedAt !== "number" || !Number.isFinite(value.startedAt) || value.startedAt <= 0 ||
+      (!thread && Date.now() - value.startedAt > 30 * 60 * 1000);
     const invalidInterrupt =
       (value.status === "await_confirm" || value.status === "resuming") &&
-      (!value.interrupt?.thread_id?.startsWith("plan:") ||
+      (!thread || value.interrupt?.thread_id !== thread ||
         !value.interrupt.resume_url ||
         !value.interrupt.plan);
-    if (!validStatus || !value.form?.goal || stale || invalidInterrupt) {
+    if (!validStatus || !value.form?.goal || stale || invalidThread || invalidInterrupt) {
       window.localStorage.removeItem(key);
       return null;
     }

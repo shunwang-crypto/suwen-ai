@@ -37,6 +37,7 @@ from .mixin_live_calls import (  # noqa: F401 — 常量转发供 test_cost_safe
     _warn_if_upcost,
 )
 from .mixin_replay import GatewayReplayMixin
+from .provider_calls import ProviderCallsMixin
 from .recorder import Cassette
 from .routing import (
     BusinessRoute,
@@ -49,6 +50,7 @@ log = get_logger("gateway")
 
 
 class OpenAIGateway(
+    ProviderCallsMixin,
     GatewayBreakersMixin,
     GatewayReplayMixin,
     GatewayLiveCallsMixin,
@@ -97,6 +99,32 @@ class OpenAIGateway(
             candidate_id: None for candidate_id in self._candidate_breakers
         }
 
+    async def model_limits(self, req):
+        from .capacity import declared_model_limits
+
+        credential = await self._resolve_credential(req)
+        models = []
+        if credential is not None and credential.source == CredentialSource.user:
+            models = [(credential.model, None)]
+            if req.allow_tier_fallback and credential.fallback_model:
+                models.append((credential.fallback_model, None))
+            if credential.fallback_to_platform:
+                cfg = self._s.tier(req.tier.value)
+                models.append((cfg.model, cfg.enable_thinking))
+        elif self._routing_for_request(req):
+            models = [(candidate.model, candidate.enable_thinking) for candidate in configured_candidates(self._s, self._route_for(req))
+                      if candidate.configured and self._candidate_capable(req, candidate, streaming=False)]
+            if not req.allow_tier_fallback:
+                models = models[:1]
+        else:
+            tiers = _DEGRADE[req.tier] if req.allow_tier_fallback else [req.tier]
+            models = [(req.model_override or self._s.tier(tier.value).model, self._s.tier(tier.value).enable_thinking) for tier in tiers
+                      if self._s.tier(tier.value).api_key or tier == req.tier]
+        limits = [declared_model_limits(self._s, model, thinking=thinking) for model, thinking in models or [("", None)]]
+        # The primary model keeps its usable context. A smaller fallback is
+        # eligible only when its own per-attempt input/output check passes.
+        return {**limits[0], "fallback_limits": limits[1:]}
+
     def _new_breaker(self) -> CircuitBreaker:
         return CircuitBreaker(
             window_seconds=self._s.breaker_window_seconds,
@@ -108,6 +136,15 @@ class OpenAIGateway(
     # ---------- public API ----------
 
     async def chat(self, req: ChatRequest) -> ChatResult:
+        from .provider_quota import get_model_admission
+
+        try:
+            async with get_model_admission(self._s).slot(), asyncio.timeout(self._s.gateway_request_timeout_seconds):
+                return await self._chat_request(req)
+        except TimeoutError as exc:
+            raise GatewayError("UPSTREAM_TIMEOUT", "模型请求超时，请稍后重试") from exc
+
+    async def _chat_request(self, req: ChatRequest) -> ChatResult:
         visual_request = self._is_visual_request(req)
         self._enforce_visual_policy(req, visual_request)
         started = perf_counter()
@@ -185,6 +222,41 @@ class OpenAIGateway(
         return result
 
     async def stream_chat(self, req: ChatRequest) -> AsyncIterator[StreamDelta | ChatResult]:
+        from .provider_quota import get_model_admission
+
+        try:
+            async with get_model_admission(self._s).slot():
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + self._s.gateway_request_timeout_seconds
+                inner = self._stream_request(req)
+                primary_error = None
+                try:
+                    while True:
+                        # Harness generation guards resume each delta in a new
+                        # Task. Bind cancellation to this anext's Task while
+                        # retaining one deadline for the whole provider stream.
+                        if loop.time() >= deadline:
+                            raise TimeoutError
+                        try:
+                            async with asyncio.timeout_at(deadline):
+                                item = await anext(inner)
+                        except StopAsyncIteration:
+                            break
+                        yield item
+                except BaseException as exc:
+                    primary_error = exc
+                    raise
+                finally:
+                    try:
+                        await inner.aclose()
+                    except BaseException as cleanup:
+                        if primary_error is None:
+                            raise
+                        log.error("gateway_stream_cleanup_failed", error_type=type(cleanup).__name__)
+        except TimeoutError as exc:
+            raise GatewayError("UPSTREAM_TIMEOUT", "模型请求超时，请稍后重试") from exc
+
+    async def _stream_request(self, req: ChatRequest) -> AsyncIterator[StreamDelta | ChatResult]:
         visual_request = self._is_visual_request(req)
         self._enforce_visual_policy(req, visual_request)
         mode = self._s.gateway_mode

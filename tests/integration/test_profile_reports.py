@@ -74,7 +74,7 @@ async def _seed_learning_data(uid: str) -> dict:
         kc_c = KnowledgeComponent(tenant_id=tid, kb_id=kb.id, canonical_name="泰勒公式")
         s.add_all([kc_a, kc_b, kc_c])
         await s.flush()
-        doc = Document(
+        doc = Document(published_version=1,
             tenant_id=tid,
             kb_id=kb.id,
             filename="calculus.md",

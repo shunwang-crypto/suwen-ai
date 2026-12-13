@@ -372,6 +372,9 @@ async def complete_plan_task(
     to ``structure_json``.  The plan row is locked to avoid losing concurrent
     task updates.
     """
+    from .plan_publication import lock_plan_lifecycle
+
+    await lock_plan_lifecycle(session, tenant_id, user_id)
     plan = await session.scalar(
         select(Plan)
         .where(
@@ -522,7 +525,7 @@ async def _weak_kcs(
     heading_binding = exists(
         select(Chunk.id).join(Document, Chunk.doc_id == Document.id).where(
             Document.kb_id == kb_id,
-            Document.status.in_(("ready", "partial_ready")),
+            Document.published_version > 0, Chunk.document_version == Document.published_version,
             Document.recognition_meta_json["enrichment_policy"].astext == "headings",
             Chunk.parent_id.isnot(None),
             Chunk.kc_ids.contains(func.jsonb_build_array(KnowledgeComponent.id)),
@@ -738,6 +741,7 @@ async def adjust_plan(
                 .join(Document, Chunk.doc_id == Document.id)
                 .where(
                     Document.kb_id == plan.kb_id,
+                    Document.published_version > 0, Chunk.document_version == Document.published_version,
                     Chunk.parent_id.is_not(None),
                     Chunk.kc_ids.contains([kc]),
                 )
@@ -920,7 +924,8 @@ async def adjustment_evidence(session, plan, diffs):
         await session.scalars(
             select(Chunk.id)
             .join(Document)
-            .where(Document.kb_id == plan.kb_id, Chunk.id.in_(referenced))
+            .where(Document.kb_id == plan.kb_id, Chunk.id.in_(referenced),
+                   Document.published_version > 0, Chunk.document_version == Document.published_version)
         )
         if referenced
         else []
@@ -973,7 +978,8 @@ async def confirm_adjustment(session, plan, adjustment_id, *, first_day=1):
                     select(Chunk)
                     .join(Document)
                     .where(
-                        Chunk.id == uuid.UUID(material["chunk_id"]), Document.kb_id == plan.kb_id
+                        Chunk.id == uuid.UUID(material["chunk_id"]), Document.kb_id == plan.kb_id,
+                        Document.published_version > 0, Chunk.document_version == Document.published_version,
                     )
                 )
                 if source is None:
@@ -1041,6 +1047,9 @@ async def adjust_on_low_score(
         return None
     try:
         async with adjustment_session() as adjust_session:
+            from .plan_publication import lock_plan_lifecycle
+
+            await lock_plan_lifecycle(adjust_session, ctx.tenant_id, ctx.user_id)
             plan = await active_plan(adjust_session, ctx.tenant_id, ctx.user_id)
             if (
                 plan is None

@@ -10,6 +10,7 @@ from eduagents_core.logging import configure_logging, get_logger
 from eduagents_core.observability import flush_langfuse
 
 from .cleanup_outbox import process_pending_cleanup
+from .document_recovery import reconcile_document_ingestion
 from .enrichment import enrich_document
 from .error_import_cleanup import reap_stale_error_imports
 from .evals import run_retrieval_eval_task
@@ -21,6 +22,7 @@ from .ingestion import (
     reap_stale_ingestion,
 )
 from .memory_work import embed_learner_memory, reconcile_memory_work
+from .plan_publication import reconcile_plan_publications
 from .purge import purge_tenant
 from .reflection import reflect_session
 from .reports import refresh_learning_report
@@ -42,6 +44,9 @@ async def startup(ctx: dict) -> None:
     if gpu_models := await verify_ollama_gpu(settings):
         log.info("ollama_gpu_verified", models=gpu_models)
     ctx["settings"] = settings
+    from eduagents_core.gateway.provider_quota import configure_provider_limiter
+
+    configure_provider_limiter(ctx.get("redis"), settings)
     log.info(
         "worker_started",
         registration_mode_source=settings.registration_mode_source,
@@ -50,6 +55,9 @@ async def startup(ctx: dict) -> None:
 
 async def shutdown(ctx: dict) -> None:
     await stop_tutor_runtime(ctx)
+    from eduagents_core.gateway.provider_quota import configure_provider_limiter
+
+    configure_provider_limiter()
     # M3-D1: Langfuse OTel 后台队列冲干净 (未启用时零操作, 内部 try/except)
     flush_langfuse()
     log.info("worker_stopped")
@@ -68,6 +76,7 @@ class WorkerSettings:
     functions = [
         ping,
         ingest_document,
+        reconcile_document_ingestion,
         enrich_document,
         cleanup_document,
         cleanup_kb,
@@ -76,6 +85,7 @@ class WorkerSettings:
         reflect_session,
         embed_learner_memory,
         reconcile_memory_work,
+        reconcile_plan_publications,
         refresh_learning_report,
         extract_learning_resource,
         recognize_tutor_problem,
@@ -91,6 +101,8 @@ class WorkerSettings:
         reap_stale_tutor_drafts,
     ]
     cron_jobs = [
+        cron(reconcile_document_ingestion, minute=set(range(60)), name="document_recovery_minutely"),
+        cron(reconcile_plan_publications, minute=set(range(60)), name="plan_publication_minutely"),
         cron(reconcile_memory_work, minute=set(range(60)), name="memory_work_minutely"),
         # 语义缓存 L2 无原生 TTL: 每日凌晨清 7 天前点位 (L1 Redis 自带 24h TTL)
         cron(cleanup_answer_cache, hour=4, minute=30, name="cleanup_answer_cache_daily"),
@@ -110,7 +122,7 @@ class WorkerSettings:
     on_shutdown = shutdown
     redis_settings = _redis_settings()
     max_jobs = get_settings().worker_max_jobs
-    job_timeout = 600
+    job_timeout = get_settings().worker_job_timeout_seconds
     # P1-7: 成本敏感任务不自动重试 (LLM 调用后崩溃的重投会重复扣费);
     # 摄取的受控重试由 reap_stale_ingestion cron 显式管理 (≤3 次)
     max_tries = 1

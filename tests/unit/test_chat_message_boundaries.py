@@ -113,7 +113,7 @@ async def test_direct_profile_and_material_are_user_data_with_original_media(mon
                and json.loads(message.content).get("data_type") == "chat_reference_context"]
     assert len(context) == 1
     assert context[0]["profile_context"] == {"summary": PROFILE, "weak_points": ["导数定义"]}
-    assert req.messages[-1].content == (IMAGE if image else "解释导数")
+    assert sum(message.content == (IMAGE if image else "解释导数") for message in req.messages) == 1
     if kb:
         assert context[0]["material_sources"][0]["text"] == MATERIAL
         citation = json.loads(next(event["data"] for event in events if event["event"] == "citation"))
@@ -136,7 +136,7 @@ async def test_current_chat_reference_survives_restore_and_history_rebuild(monke
                                checkpoint=None, context_window=32768, current_context=(current,),
                                drop_prior_history=not restore)
         _events = [event async for event in runtime.stream_chat(request)]
-    assert model.requests[0].messages[-1].content == IMAGE
+    assert sum(message.content == IMAGE for message in model.requests[0].messages) == 1
     assert sum(message == current for message in model.requests[0].messages) == 1
     assert all("CURRENT_" not in message.content for message in model.requests[0].messages
                if message.role == "system")

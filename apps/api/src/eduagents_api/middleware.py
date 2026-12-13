@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import orjson
 import structlog
-from eduagents_core.gateway import BudgetExceeded
+from eduagents_core.gateway import BudgetExceeded, GatewayError
 from eduagents_core.logging import get_logger
 from eduagents_core.moderation import SAFE_MESSAGE_CRISIS, get_moderator
 from fastapi import FastAPI, Request
@@ -323,3 +323,16 @@ def install_error_handlers(app: FastAPI) -> None:
                 "request_id": getattr(request.state, "request_id", ""),
             },
         )
+
+    @app.exception_handler(GatewayError)
+    async def gateway_error(request: Request, exc: GatewayError):
+        from .routers.chat_support import _safe_gateway_error
+
+        status = 429 if exc.code in {"PROVIDER_RATE_LIMITED", "UPSTREAM_RATE_LIMITED"} else 503 if exc.code in {
+            "HARNESS_OVERLOADED", "HARNESS_QUEUE_TIMEOUT", "MODEL_OVERLOADED", "MODEL_QUEUE_TIMEOUT",
+            "RETRIEVAL_OVERLOADED", "RETRIEVAL_QUEUE_TIMEOUT", "HARNESS_THREAD_LOCK_TIMEOUT",
+            "PROVIDER_QUOTA_UNAVAILABLE", "UPSTREAM_TIMEOUT",
+        } else 409 if exc.code in {"HARNESS_CONTEXT_INVALIDATED", "HARNESS_THREAD_LOCK_LOST"} else 400 if exc.code == "MODEL_CONTEXT_LIMIT" else 502
+        headers = {"Retry-After": str(getattr(exc, "retry_after_seconds", None) or 1)} if status in {429, 503} else {}
+        return ORJSONResponse(status_code=status, content={**_safe_gateway_error(exc),
+            "request_id": getattr(request.state, "request_id", "")}, headers=headers)

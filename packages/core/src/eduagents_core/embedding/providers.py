@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from functools import lru_cache
 from typing import Any
 
@@ -18,6 +19,11 @@ import jieba
 import xxhash
 
 from ..config import Settings
+from ..gateway.capacity import estimate_messages_tokens
+from ..gateway.provider_quota import get_provider_limiter, settle_provider_reservation
+from ..gateway.retry_wait import retry_after_seconds, retry_delay
+from ..logging import get_logger
+from ..runtime_resources import metrics
 from .base import EmbeddingProvider
 
 # --- shared retry helper (embeddings 与 rerank 复用) ---
@@ -25,6 +31,11 @@ from .base import EmbeddingProvider
 _MAX_RETRIES = 3
 _BACKOFF_BASE_SECONDS = 0.5
 _REQUEST_TIMEOUT_SECONDS = 30.0
+log = get_logger("embedding_provider")
+
+
+async def _settle_reservation(reservation, input_tokens=None):
+    await settle_provider_reservation(reservation, input_tokens, 0)
 
 
 async def _post_json_with_retry(
@@ -36,22 +47,57 @@ async def _post_json_with_retry(
     """POST JSON; 429/5xx 与网络错误指数退避重试 _MAX_RETRIES 次, 其余 4xx 立即抛。"""
     last_exc: Exception = RuntimeError("unreachable")
     for attempt in range(_MAX_RETRIES + 1):
+        limiter = get_provider_limiter()
+        text = payload.get("input") or payload.get("documents") or []
+        text = [text] if isinstance(text, str) else text
+        estimated = estimate_messages_tokens([{"content": value} for value in text]) if isinstance(text, list) else 0
+        if payload.get("query"):
+            estimated += estimate_messages_tokens([{"content": payload["query"]}])
+        reservation = await limiter.reserve(base_url=url, api_key=headers.get("Authorization", "").removeprefix("Bearer "),
+            model=payload.get("model", ""), input_tokens=estimated, max_output_tokens=0) if limiter else None
+        metrics.increment("provider_requests")
+        started = time.perf_counter()
+        tokens = None
+        succeeded = False
         try:
-            resp = await client.post(url, headers=headers, json=payload)
-        except httpx.TransportError as exc:
-            last_exc = exc
-        else:
-            if resp.status_code < 400:
-                return resp.json()
-            if resp.status_code != 429 and resp.status_code < 500:
-                resp.raise_for_status()  # 非 429 的 4xx: 不可重试
-            last_exc = httpx.HTTPStatusError(
-                f"retryable status {resp.status_code} from {url}",
-                request=resp.request,
-                response=resp,
-            )
+            try:
+                resp = await client.post(url, headers=headers, json=payload)
+            except httpx.TransportError as exc:
+                last_exc = exc
+            else:
+                if resp.status_code < 400:
+                    data = resp.json()
+                    if not isinstance(data, dict):
+                        raise ValueError("Embedding/rerank response must be a JSON object")
+                    usage = data.get("usage")
+                    if isinstance(usage, dict):
+                        tokens = usage.get("prompt_tokens", usage.get("total_tokens"))
+                    succeeded = True
+                    metrics.increment("provider_success")
+                    metrics.increment("provider_input_tokens" if tokens is not None else "provider_estimated_input_tokens", tokens if tokens is not None else estimated)
+                    return data
+                if resp.status_code == 429:
+                    metrics.increment("provider_429")
+                if resp.status_code != 429 and resp.status_code < 500:
+                    resp.raise_for_status()  # 非 429 的 4xx: 不可重试
+                last_exc = httpx.HTTPStatusError(
+                    f"retryable status {resp.status_code} from {url}",
+                    request=resp.request,
+                    response=resp,
+                )
+                if limiter and reservation and resp.status_code == 429:
+                    try:
+                        await limiter.cooldown(reservation, retry_after_seconds(last_exc))
+                    except Exception as exc:
+                        metrics.increment("provider_cooldown_failed")
+                        log.error("provider_cooldown_failed", error_type=type(exc).__name__)
+        finally:
+            await _settle_reservation(reservation, tokens)
+            if not succeeded:
+                metrics.increment("provider_failed")
+            metrics.observe("provider_latency", (time.perf_counter() - started) * 1000)
         if attempt < _MAX_RETRIES:
-            await asyncio.sleep(_BACKOFF_BASE_SECONDS * (2**attempt))
+            await asyncio.sleep(retry_delay(attempt + 1, last_exc))
     raise last_exc
 
 
@@ -155,16 +201,17 @@ class OllamaEmbedder:
         async with httpx.AsyncClient(timeout=90.0) as client:
             for start in range(0, len(texts), 4):
                 batch = texts[start : start + 4]
-                response = await client.post(
+                data = await _post_json_with_retry(
+                    client,
                     self.url,
-                    json={
+                    {},
+                    {
                         "model": self.model,
                         "input": batch,
                         "keep_alive": "5m",
                     },
                 )
-                response.raise_for_status()
-                values = response.json()["embeddings"]
+                values = data["embeddings"]
                 if len(values) != len(batch) or any(
                     len(vector) != self.dim or not all(math.isfinite(x) for x in vector)
                     for vector in values

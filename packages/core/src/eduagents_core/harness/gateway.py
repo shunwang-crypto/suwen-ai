@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import json
 import re
 import secrets
 import tempfile
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
@@ -29,7 +31,10 @@ from ..gateway.base import (
     GatewayError,
     ModelGateway,
     StreamDelta,
+    message_text,
 )
+from ..gateway.capacity import estimate_messages_tokens, estimate_request_tokens
+from ..runtime_resources import metrics as resource_metrics
 
 
 def validate_installation():
@@ -47,8 +52,42 @@ def validate_installation():
 
 
 ToolHandler = Callable[[dict], Awaitable[Any]]
-_MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
+_MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 _MAX_ENCODED_SESSION_FILE_LENGTH = 4 * ((_MAX_ARCHIVE_BYTES + 2) // 3)
+
+
+class _TextBuffer:
+    """Coalesce deltas with a character bound; a stalled subscriber fails explicitly."""
+
+    def __init__(self, max_chars):
+        self.max_chars = max_chars
+        self.pending = ""
+        self.ready = asyncio.Event()
+        self.peak_chars = 0
+
+    async def put(self, delta):
+        for offset in range(0, len(delta.text), self.max_chars):
+            part = delta.text[offset:offset + self.max_chars]
+            if len(self.pending) + len(part) > self.max_chars:
+                raise GatewayError("HARNESS_SLOW_CONSUMER", "回答缓冲已满，请重新连接")
+            self.pending += part
+            self.peak_chars = max(self.peak_chars, len(self.pending))
+            self.ready.set()
+            await asyncio.sleep(0)
+
+    async def get(self):
+        await self.ready.wait()
+        return self.get_nowait()
+
+    def get_nowait(self):
+        if not self.pending:
+            raise asyncio.QueueEmpty()
+        result, self.pending = StreamDelta(self.pending), ""
+        self.ready.clear()
+        return result
+
+    def empty(self):
+        return not self.pending
 
 
 def _history(messages: list[dict], *, native: bool = False) -> tuple[ChatMessage, ...]:
@@ -89,10 +128,24 @@ def _history(messages: list[dict], *, native: bool = False) -> tuple[ChatMessage
 
 
 class HarnessGateway:
-    def __init__(self, gateway: ModelGateway, *, timeout: float = 180, max_calls: int = 8):
+    def __init__(self, gateway: ModelGateway, *, timeout: float = 180, max_calls: int | None = None, settings=None):
         self.gateway = gateway
         self.timeout = timeout
-        self.max_calls = max_calls
+        self.max_calls = max_calls if max_calls is not None else getattr(settings, "harness_max_model_calls", 24)
+        self.settings = settings
+        self.archive_max_bytes = getattr(settings, "harness_archive_max_bytes", _MAX_ARCHIVE_BYTES)
+        self._close_task = None
+        self._start_task = None
+        self._prompt_workers = set()
+        self._tool_grants = {}
+        self._tool_results = {}
+        self._tool_locks = {}
+        self._chat_input_id = uuid.uuid4().hex
+        self.compaction_max_tokens = 0
+        self._model_limits = {}
+        self.cleanup_errors = []
+        self.metrics = {"startup_ms": 0, "archive_bytes": 0, "checkpoint_count": 0,
+                        "checkpoint_ms": 0, "checkpoint_bytes": 0, "notification_count": 0}
         self._harness = None
         self._home = None
         self._runner = None
@@ -104,7 +157,7 @@ class HarnessGateway:
         self._streaming = False
         self._error: BaseException | None = None
         self._results: list[ChatResult] = []
-        self._tokens: asyncio.Queue = asyncio.Queue()
+        self._tokens = _TextBuffer(getattr(settings, "harness_stream_buffer_chars", 65_536))
         self._failed = asyncio.Event()
         self._token = secrets.token_urlsafe(32)
         self._activity_id = ""
@@ -165,24 +218,43 @@ class HarnessGateway:
                 continue
             data = path.read_bytes()
             size += len(data)
-            if size > _MAX_ARCHIVE_BYTES:
+            if size > self.archive_max_bytes:
                 raise GatewayError("HARNESS_SESSION_LIMIT", "任务会话存储已到上限")
             archive[str(path.relative_to(root))] = base64.b64encode(data).decode("ascii")
+        self.metrics["archive_bytes"] = size
+        resource_metrics.gauge("harness_archive_bytes_latest", size)
         return archive
 
     async def checkpoint(self):
         if self.native_session_id and self._checkpoint:
             await self._check_context()
             self.native_archive = self.archive()
+            started = time.monotonic()
             await self._checkpoint(self.native_archive)
+            self.metrics["checkpoint_count"] += 1
+            self.metrics["checkpoint_ms"] += (time.monotonic() - started) * 1000
+            self.metrics["checkpoint_bytes"] += self.metrics["archive_bytes"]
+            resource_metrics.increment("harness_checkpoints")
+            resource_metrics.increment("harness_checkpoint_bytes", self.metrics["archive_bytes"])
+            resource_metrics.observe("harness_checkpoint", (time.monotonic() - started) * 1000)
 
     async def __aenter__(self):
         return self
 
-    async def __aexit__(self, *_exc):
-        await self.close()
+    async def __aexit__(self, _exc_type, exc, _tb):
+        try:
+            await self.close()
+        except Exception as cleanup:
+            if exc is None:
+                raise
+            self.cleanup_errors.append(type(cleanup).__name__)
 
     async def close(self):
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(self._close())
+        await asyncio.shield(self._close_task)
+
+    async def _close(self):
         for task in list(self._tasks):
             task.cancel()
         if self._tasks:
@@ -190,6 +262,13 @@ class HarnessGateway:
         try:
             if self._harness is not None:
                 await asyncio.to_thread(self._harness.close)
+                # A cancelled to_thread waiter does not stop its Python thread.
+                # Reap a late initialization before releasing its owned files.
+                if self._start_task is not None:
+                    await asyncio.gather(self._start_task, return_exceptions=True)
+                    await asyncio.to_thread(self._harness.close)
+                if self._prompt_workers:
+                    await asyncio.gather(*self._prompt_workers, return_exceptions=True)
                 self._harness = None
                 self.native_archive = self.archive()
         finally:
@@ -202,11 +281,60 @@ class HarnessGateway:
             if self._workspace is not None:
                 self._workspace.rmdir()
                 self._workspace = None
+            self._tool_grants.clear()
+            self._tool_results.clear()
+            self._tool_locks.clear()
+            self._chat_seed = ()
+            self._chat_overlay = self._req = self._policy = None
+            self._tools = {}
+            self._native_prompt = ""
+
+    async def _resolve_limits(self, req):
+        if req is None:
+            return {}
+        resolver = getattr(self.gateway, "model_limits", None)
+        limits = resolver(req) if resolver is not None else {}
+        if inspect.isawaitable(limits):
+            limits = await limits
+        return limits or {}
+
+    def _compaction_budget(self, messages=()):
+        configured = getattr(self.settings, "harness_compaction_max_tokens", None)
+        budget = configured or max(1, self.context_window // 16)
+        if messages and configured is None:
+            history_tokens = estimate_messages_tokens(messages)
+            budget = min(budget, max(512, history_tokens // 4))
+        return min(budget, self._model_limits.get("max_output_tokens", budget))
+
+    def _project_chat(self, messages, native_messages):
+        matches = [index for index, message in enumerate(messages)
+                   if message.role == "user" and self._chat_input_id in message_text(message.content)]
+        if len(matches) != 1:
+            raise GatewayError("HARNESS_CHAT_INPUT_MISSING", "原生会话缺少本轮消息，请重试")
+        # Locate by the host-owned input identity, not another user-role message.
+        index = matches[0]
+        projected = list(messages)
+        projected[index] = self._chat_overlay
+        projected[index:index] = self._chat_seed
+        return tuple(projected)
+
+    def _authorized_schemas(self, native_tools, *, compaction):
+        if compaction or (self._task_complete is not None and self._task_complete()):
+            return ()
+        if not isinstance(native_tools, list) or any(not isinstance(tool, dict) or not isinstance(tool.get("name"), str)
+                                                     for tool in native_tools):
+            raise GatewayError("HARNESS_PROTOCOL_ERROR", "原生工具声明无效")
+        allowed = {tool["name"] for tool in native_tools}
+        return tuple({"type": "function", "function": schema} for schema in self._schemas
+                     if schema["name"] in allowed and schema["name"] in self._tools)
 
     async def _start(self):
         if self._harness is not None:
             return
         from deepseek_harness import DeepSeekHarness
+        self._model_limits = await self._resolve_limits(self._req)
+        self.context_window = min(self.context_window, self._model_limits.get("context_window", self.context_window))
+        self.compaction_max_tokens = self._compaction_budget()
 
         @web.middleware
         async def authenticate(request, handler):
@@ -254,23 +382,36 @@ class HarnessGateway:
             ):
                 raise GatewayError("HARNESS_SESSION_INVALID", "任务会话归属无效")
             try:
-                if len(value) > _MAX_ENCODED_SESSION_FILE_LENGTH:
+                if len(value) > 4 * ((self.archive_max_bytes + 2) // 3):
                     raise ValueError("oversized archive")
                 data = base64.b64decode(value, validate=True)
             except (ValueError, TypeError) as exc:
                 raise GatewayError("HARNESS_SESSION_INVALID", "任务会话存储无效") from exc
             restored_size += len(data)
-            if restored_size > _MAX_ARCHIVE_BYTES:
+            if restored_size > self.archive_max_bytes:
                 raise GatewayError("HARNESS_SESSION_LIMIT", "任务会话存储已到上限")
             target = Path(self._home.name) / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         assets = Path(__file__).parent
         patch = Path(self._home.name) / "education.patch.yml"
+        host_context = (self._policy() if self._policy is not None else "") + "\n".join(
+            message_text(message.content) for message in self._chat_seed)
+        headroom = getattr(self.settings, "harness_compaction_headroom_tokens", None)
+        if headroom is None:
+            headroom = min(65_536, max(1, self.context_window // 16))
+        headroom += estimate_messages_tokens((ChatMessage("user", host_context),))
+        if self._chat_overlay is not None and isinstance(self._chat_overlay.content, list):
+            images = [part for part in self._chat_overlay.content if part.get("type") == "image_url"]
+            if images:
+                headroom += estimate_messages_tokens((ChatMessage("user", images),))
         patch.write_text(
             (assets / "education.patch.yml")
             .read_text()
             .replace("EDU_DSH_PLUGIN_PATH", json.dumps(str(assets / "bridge.mjs")))
+            .replace("EDU_DSH_COMPACTION_HEADROOM", str(headroom))
+            .replace("EDU_DSH_COMPACTION_MAX_TOKENS", str(self.compaction_max_tokens))
+            .replace("EDU_DSH_COMPACTION_RETAIN_RATIO", str(getattr(self.settings, "harness_compaction_retain_ratio", 0.2)))
         )
         cwd = self._home.name
         if self.native_session_id:
@@ -292,6 +433,9 @@ class HarnessGateway:
             runtime_cwd=self._home.name,
             dsh_home=self._home.name,
             patches=(str(patch),),
+            max_tokens=self._req.max_tokens if self._req is not None else None,
+            initialize_timeout_seconds=getattr(self.settings, "harness_startup_timeout_seconds", 30),
+            shutdown_timeout_seconds=getattr(self.settings, "harness_shutdown_timeout_seconds", 10),
             env={
                 "EDU_DSH_PLUGIN": str(assets / "bridge.mjs"),
                 "EDU_DSH_ENDPOINT": f"http://127.0.0.1:{port}",
@@ -301,21 +445,36 @@ class HarnessGateway:
                 "DEEPSEEK_BASE_URL": "",
                 "DSH_SYSTEM_PROMPT": "Educational assistant",
                 "EDU_DSH_CONTEXT_WINDOW": str(self.context_window),
+                "EDU_DSH_DEFAULT_OUTPUT_TOKENS": str(self._model_limits.get("default_output_tokens", 0)),
             },
         )
-        await asyncio.to_thread(self._harness.start)
+        started = time.monotonic()
+        self._start_task = asyncio.create_task(asyncio.to_thread(self._harness.start))
+        await asyncio.shield(self._start_task)
+        self.metrics["startup_ms"] = (time.monotonic() - started) * 1000
+        resource_metrics.observe("harness_runtime_startup", self.metrics["startup_ms"])
 
     async def _tool(self, request):
         body = await request.json()
         name, args = body.get("name"), body.get("args")
-        if name not in self._tools or not isinstance(args, dict):
+        call_id = body.get("call_id")
+        if not isinstance(name, str) or not isinstance(call_id, str) or not isinstance(args, dict):
+            raise web.HTTPForbidden()
+        grant = self._tool_grants.get(call_id)
+        if name not in self._tools or grant != (name, args):
             raise web.HTTPForbidden()
         try:
-            await self._check_context()
-            result = await self._guarded_wait(self._tools[name](args))
-            await self._check_context()
-            await self.checkpoint()
-            return web.json_response(result)
+            async with self._tool_locks.setdefault(call_id, asyncio.Lock()):
+                await self._check_context()
+                if call_id in self._tool_results:
+                    return web.json_response(self._tool_results[call_id])
+                if self._task_complete is not None and self._task_complete():
+                    raise GatewayError("HARNESS_TOOL_DENIED", "任务已停止接受工具调用")
+                result = await self._guarded_wait(self._tools[name](args))
+                await self._check_context()
+                self._tool_results[call_id] = result
+                await self.checkpoint()
+                return web.json_response(result)
         except BaseException as exc:
             self._error = exc
             self._failed.set()
@@ -333,6 +492,7 @@ class HarnessGateway:
         try:
             await self._check_context()
             self._calls += 1
+            resource_metrics.increment("harness_model_requests")
             if self._calls > self.max_calls:
                 raise GatewayError("HARNESS_STEP_LIMIT", "AI 工具调用已到上限")
             body = await request.json()
@@ -340,7 +500,8 @@ class HarnessGateway:
             await self.checkpoint()
             native = self.native_session_id is not None
             compaction = body.get("purpose") == "compaction"
-            messages = _history(body.get("messages") or [], native=native)
+            native_messages = body.get("messages") or []
+            messages = _history(native_messages, native=native)
             if native:
                 # The host contributes current authorization/pedagogical policy;
                 # all user, assistant and tool history comes from the native log.
@@ -349,18 +510,10 @@ class HarnessGateway:
                 if self._chat_overlay and not compaction:
                     # Images are a request-scoped overlay. Only text enters the
                     # native transcript, so base64 data never enters checkpoints.
-                    projected = list(messages)
-                    for index in range(len(projected) - 1, -1, -1):
-                        if projected[index].role == "user":
-                            projected[index] = self._chat_overlay
-                            projected[index:index] = self._chat_seed
-                            break
-                    messages = tuple(projected)
+                    messages = self._project_chat(messages, native_messages)
             else:
                 messages = self._req.messages + messages
-            tools = () if compaction or (
-                self._task_complete is not None and self._task_complete()
-            ) else tuple({"type": "function", "function": s} for s in self._schemas)
+            tools = self._authorized_schemas(body.get("tools"), compaction=compaction)
             req = replace(
                 self._req,
                 messages=messages,
@@ -369,8 +522,16 @@ class HarnessGateway:
                 billing_reference=f"{self._req.request_id}:dsh:{self._activity_id}:{self._calls}",
                 feature="harness_compaction" if compaction else self._req.feature,
                 json_mode=False if compaction else self._req.json_mode,
-                max_tokens=2048 if compaction else self._req.max_tokens,
+                max_tokens=min(body.get("max_tokens") or self.compaction_max_tokens,
+                               self._compaction_budget(messages)) if compaction else self._req.max_tokens,
             )
+            limits = await self._resolve_limits(req)
+            if limits.get("max_output_tokens") and req.max_tokens:
+                req = replace(req, max_tokens=min(req.max_tokens, limits["max_output_tokens"]))
+            if limits.get("context_window"):
+                estimated = estimate_request_tokens(req)
+                if estimated + (req.max_tokens or limits.get("default_output_tokens", 0)) > limits["context_window"]:
+                    raise GatewayError("HARNESS_CONTEXT_LIMIT", "当前模型无法容纳本次上下文与输出预算")
             repairing = self._repairing or (
                 self._should_repair_tool_call is not None and self._should_repair_tool_call()
             )
@@ -414,19 +575,49 @@ class HarnessGateway:
             else:
                 result = None
                 iterator = self.gateway.stream_chat(req).__aiter__()
-                while True:
-                    try:
-                        item = await self._guarded_wait(anext(iterator))
-                    except StopAsyncIteration:
-                        break
-                    if isinstance(item, StreamDelta):
-                        text += item.text
-                        await self._tokens.put(item)
-                        await emit({"type": "text-delta", "index": 0, "text": item.text})
-                    else:
-                        result = item
+                stream_error = None
+                try:
+                    while True:
+                        try:
+                            item = await self._guarded_wait(anext(iterator))
+                        except StopAsyncIteration:
+                            break
+                        if isinstance(item, StreamDelta):
+                            text += item.text
+                            await self._tokens.put(item)
+                            await emit({"type": "text-delta", "index": 0, "text": item.text})
+                        else:
+                            result = item
+                except BaseException as exc:
+                    stream_error = exc
+                    raise
+                finally:
+                    close_stream = getattr(iterator, "aclose", None)
+                    if close_stream is not None:
+                        try:
+                            await close_stream()
+                        except Exception as cleanup:
+                            if stream_error is None:
+                                raise
+                            self.cleanup_errors.append(type(cleanup).__name__)
                 if result is None:
                     raise GatewayError("HARNESS_PROTOCOL_ERROR", "模型缺少最终响应")
+            allowed_names = {tool["function"]["name"] for tool in tools}
+            new_grants = {}
+            for call in result.tool_calls:
+                fn, call_id = call["function"], call["id"]
+                if fn["name"] not in allowed_names:
+                    raise GatewayError("HARNESS_TOOL_DENIED", "模型请求了本轮未授权的工具")
+                if not isinstance(call_id, str) or not call_id or call_id in self._tool_grants or call_id in new_grants:
+                    raise GatewayError("HARNESS_PROTOCOL_ERROR", "工具调用标识重复或无效")
+                try:
+                    arguments = json.loads(fn["arguments"])
+                except (ValueError, TypeError):
+                    raise GatewayError("HARNESS_PROTOCOL_ERROR", "工具参数不是有效 JSON") from None
+                if not isinstance(arguments, dict):
+                    raise GatewayError("HARNESS_PROTOCOL_ERROR", "工具参数必须是对象")
+                new_grants[call_id] = (fn["name"], arguments)
+            self._tool_grants.update(new_grants)
             self._results.append(result)
             await self._check_context()
             await emit({"type": "block-end", "index": 0, "block": {"type": "text", "text": text}})
@@ -444,9 +635,6 @@ class HarnessGateway:
                 )
             for index, call in enumerate(result.tool_calls, 2 if result.reasoning_content else 1):
                 fn = call["function"]
-                if fn["name"] not in self._tools:
-                    name = fn["name"] if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,63}", fn["name"]) else "unknown"
-                    raise GatewayError("HARNESS_TOOL_DENIED", "模型请求了未授权的工具：" + name)
                 await emit({"type": "block-start", "index": index, "blockType": "tool-call"})
                 await emit(
                     {
@@ -523,24 +711,34 @@ class HarnessGateway:
                 session_id,
                 [{"type": "text", "text": prompt}],
             )
-            events = []
+            last_assistant_event = None
             while True:
                 notification = subscription.next()
                 if notification.method == "session.event":
-                    events.append(notification.payload["event"])
+                    self.metrics["notification_count"] += 1
+                    # This is the public SessionEvent discriminant. Durable logs
+                    # stay opaque; the official SDK projects the final response.
+                    event = notification.payload["event"]
+                    if event.get("type") == "assistant/message":
+                        last_assistant_event = event
                 if (
                     notification.method == "session.status"
                     and notification.payload.get("status") == "idle"
                 ):
                     break
-            return final_response(events)
+            return final_response([last_assistant_event] if last_assistant_event is not None else [])
 
     async def _run(self, req: ChatRequest, *, streaming=False):
+        if self._close_task is not None:
+            raise GatewayError("HARNESS_RUNTIME_CLOSED", "原生运行时已关闭，请创建新的运行时")
         self._req = req
         self._activity_id = uuid.uuid4().hex
         self._streaming = streaming
         self._calls = 0
         self._results = []
+        self._tool_grants.clear()
+        self._tool_results.clear()
+        self._tool_locks.clear()
         self._error = None
         self._failed.clear()
         prompt = failed = None
@@ -552,13 +750,15 @@ class HarnessGateway:
                 failed = asyncio.create_task(self._failed.wait())
                 # Some providers end the turn with prose despite required tool choice.
                 # Continue once in the same native transcript, under the same limits.
-                for repair in (False, True):
+                for turn in range(1 + getattr(self.settings, "harness_max_repair_turns", 1)):
+                    repair = turn > 0
                     self._repairing = repair
                     prompt = asyncio.create_task(asyncio.to_thread(self._prompt, session_id, repair=repair))
+                    self._prompt_workers.add(prompt)
                     await self._guarded_wait(asyncio.wait([prompt, failed], return_when=asyncio.FIRST_COMPLETED))
                     if self._error:
                         raise self._error
-                    text = await prompt
+                    text = await asyncio.shield(prompt)
                     if self._task_complete is None or self._task_complete() or self._calls >= self.max_calls:
                         break
             if self._error:
@@ -569,18 +769,25 @@ class HarnessGateway:
             await self._check_context()
             return result
         except TimeoutError as exc:
-            await self.close()
-            raise GatewayError("HARNESS_TIMEOUT", "AI 运行超时，请重试") from exc
-        except BaseException:
-            await self.close()
+            error = GatewayError("HARNESS_TIMEOUT", "AI 运行超时，请重试")
+            await self._close_preserving(error)
+            raise error from exc
+        except BaseException as exc:
+            await self._close_preserving(exc)
             raise
         finally:
             for task in (prompt, failed):
-                if task is not None and not task.done():
+                if task is not None and task is not prompt and not task.done():
                     task.cancel()
             await asyncio.gather(
                 *(task for task in (prompt, failed) if task is not None), return_exceptions=True
             )
+
+    async def _close_preserving(self, original):
+        try:
+            await self.close()
+        except Exception as cleanup:
+            self.cleanup_errors.append(type(cleanup).__name__)
 
     async def chat(self, req: ChatRequest) -> ChatResult:
         return await self._run(req)
@@ -634,6 +841,7 @@ class HarnessGateway:
         self._tools = handlers or {}
         self._policy = lambda: "\n".join(m.content for m in req.messages if m.role == "system") + extra_policy
         self._chat_overlay = req.messages[-1]
+        self._chat_input_id = uuid.uuid4().hex
         prior_messages = tuple(m for m in req.messages[:-1]
                                if m.role != "system" and m not in current_context)
         self._chat_seed = (prior_messages if not archive and not drop_prior_history else ()) + current_context
@@ -653,6 +861,7 @@ class HarnessGateway:
         )
         self._native_prompt = json.dumps(
             {"prior_conversation": prior,
+             "host_input_id": self._chat_input_id,
              "message": text_content(req.messages[-1])},
             ensure_ascii=False,
         )
@@ -687,7 +896,7 @@ class HarnessGateway:
     ) -> ChatResult:
         # Separate registry lifetime prevents tool permissions crossing activities.
         async with HarnessGateway(
-            self.gateway, timeout=self.timeout, max_calls=self.max_calls
+            self.gateway, timeout=self.timeout, max_calls=self.max_calls, settings=self.settings,
         ) as activity:
             activity._schemas = schemas
             activity._tools = handlers

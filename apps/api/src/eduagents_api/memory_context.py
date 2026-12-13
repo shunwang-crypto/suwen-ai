@@ -41,6 +41,11 @@ async def guard_context_transaction(session, state):
     row = await session.get(HarnessSession, thread)
     if row is None or row.user_id != uid or row.context_generation != state.get("_context_generation"):
         raise invalidated()
+    if (row.state or {}).get("_thread_lock_owner") != state.get("_thread_lock_owner"):
+        from eduagents_core.runtime_resources import metrics
+
+        metrics.increment("thread_lock_stale_context")
+        raise GatewayError("HARNESS_THREAD_LOCK_LOST", "任务执行锁已失效，请恢复任务")
 
 
 async def check_context(state):
@@ -62,6 +67,7 @@ def _clean_derived_state(state, *, kind=""):
     if kind in {"qa", "chat", "tutor"}:
         result.pop("result", None)
     result.pop("_memory_dependencies", None)
+    result["_profile_context_used"] = False
     result["_memory_context_rebuild"] = True
     # Submitted Plan/Quiz artifacts and pending user confirmation remain legal
     # business records. Unaccepted multi-agent handoffs are model context.
@@ -104,7 +110,10 @@ async def invalidate_contexts(session, ctx, *, memory_ids=None, all_memory=False
         known = bool(row.dependency_tracking)
         dependencies = row.memory_dependencies or {}
         unknown = not known and bool(row.native_archive or row.native_session_id)
-        if unknown or (bool(dependencies) if all_memory else bool(ids.intersection(dependencies))):
+        profile_used = (row.state or {}).get("_profile_context_used")
+        profile_unknown = profile_used is None and bool(row.native_archive or row.native_session_id)
+        if unknown or ((bool(dependencies) or profile_used or profile_unknown) if all_memory
+                       else bool(ids.intersection(dependencies))):
             await _invalidate_row(session, row, reason="memory_disabled" if all_memory else "memory_changed",
                                   memory_ids=sorted(ids.intersection(dependencies)))
             affected += 1
@@ -162,6 +171,12 @@ async def ensure_context(state):
             await _invalidate_row(session, row, reason="legacy_unknown", memory_ids=[])
         if invalid := await _invalid_dependencies(session, row, state):
             await _invalidate_row(session, row, reason="memory_dependency_unavailable", memory_ids=invalid)
+        if (row.state or {}).get("_profile_context_used") is not False and (
+            row.native_archive or row.native_session_id or (row.state or {}).get("_profile_context_used")
+        ):
+            pref = await session.get(UserPreference, uid)
+            if pref is not None and not pref.personalization_enabled:
+                await _invalidate_row(session, row, reason="memory_disabled", memory_ids=[])
         rebuilt = bool(row.context_invalidated)
         if rebuilt:
             clean = _clean_derived_state(state, kind=row.kind)
@@ -170,6 +185,36 @@ async def ensure_context(state):
         state["_context_generation"] = row.context_generation
         state["_memory_dependencies"] = dict(row.memory_dependencies or {})
         return {"generation": row.context_generation, "rebuilt": rebuilt}
+
+
+async def register_profile_context(state, *, used=None):
+    """Fence host profile data before it can enter any model request."""
+    used = bool(state.get("profile_summary") or state.get("profile_weak_points")) if used is None else bool(used)
+    identity = _identity(state)
+    if identity is None:
+        return used
+    from .learner_memory import lock_memory
+
+    thread, uid, tid = identity
+    async with tenant_session(tid) as session:
+        await lock_memory(session, uid)
+        await guard_context_transaction(session, state)
+        row = await session.get(HarnessSession, thread)
+        pref = await session.get(UserPreference, uid)
+        if pref is not None and not pref.personalization_enabled:
+            state["profile_summary"], state["profile_weak_points"] = "", []
+            used = False
+        persisted = dict(row.state or {})
+        if used:
+            persisted["_profile_context_used"] = True
+        elif "_profile_context_used" in persisted or not (row.native_archive or row.native_session_id):
+            persisted.setdefault("_profile_context_used", False)
+        # Missing metadata on an old archive remains unknown until a global
+        # personalization withdrawal; never infer its contents from native logs.
+        row.state = persisted
+        if "_profile_context_used" in persisted:
+            state["_profile_context_used"] = persisted["_profile_context_used"]
+    return used
 
 
 async def register_dependencies(state, result):

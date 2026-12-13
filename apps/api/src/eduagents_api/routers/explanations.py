@@ -106,7 +106,8 @@ async def _load_context(ctx: AuthContext, kb_id: uuid.UUID, kc_id: uuid.UUID):
                 Chunk.page_start, Document.filename,
             )
             .join(Document, Document.id == Chunk.doc_id)
-            .where(Chunk.kc_ids.contains([str(kc_id)]), Document.kb_id == kb_id)
+            .where(Chunk.kc_ids.contains([str(kc_id)]), Document.kb_id == kb_id,
+                   Document.published_version > 0, Chunk.document_version == Document.published_version)
             .order_by(Chunk.page_start.asc().nulls_last(), Chunk.id.asc())
             .execution_options(yield_per=16)
         )

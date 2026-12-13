@@ -10,7 +10,7 @@ from typing import Literal
 from eduagents_core.logging import get_logger
 from eduagents_core.mastery.bkt import BktParams, bkt_update
 from fastapi import HTTPException
-from sqlalchemy import select, text, update
+from sqlalchemy import case, func, select, text, update
 
 from .budget import CN_TZ
 from .db import tenant_session
@@ -210,7 +210,9 @@ async def quiz_kc_readiness(
 
     documents = (
         await session.execute(select(
-            Document.id, Document.status, Document.recognition_meta_json["enrichment_policy"].astext
+            Document.id, case(((Document.published_version > 0) & Document.status.notin_(("ready", "partial_ready", "enriched", "enriching")),
+                              func.coalesce(Document.recognition_meta_json["published_status"].astext, "ready")), else_=Document.status),
+            Document.recognition_meta_json["enrichment_policy"].astext
         ).where(Document.kb_id == kb_uuid))
     ).all()
     kc_rows_orm = (
@@ -223,10 +225,9 @@ async def quiz_kc_readiness(
     ).all()
     children = (
         await session.execute(
-            select(Chunk.doc_id, Chunk.kc_ids).where(
-                Chunk.doc_id.in_(
-                    select(Document.id).where(Document.kb_id == kb_uuid)
-                ),
+            select(Chunk.doc_id, Chunk.kc_ids).join(Document).where(
+                Document.kb_id == kb_uuid, Document.published_version > 0,
+                Chunk.document_version == Document.published_version,
                 Chunk.parent_id.isnot(None),
             )
         )
@@ -713,6 +714,20 @@ async def finalize_quiz(ctx: AuthContext, local_id: str, state: dict) -> dict:
 
 
 async def finalize_plan(ctx: AuthContext, local_id: str, state: dict) -> dict:
+    from .plan_publication import prepare_publication, publication_failed
+
+    try:
+        await prepare_publication(ctx, local_id, state)
+        return await _publish_plan(ctx, local_id, state)
+    except Exception as exc:
+        try:
+            await publication_failed(ctx, local_id, state, exc)
+        except Exception:
+            log.exception("plan_publication_failure_record_failed", plan_id=local_id)
+        raise
+
+
+async def _publish_plan(ctx: AuthContext, local_id: str, state: dict) -> dict:
     """Atomically save a confirmed plan and its stable resource snapshots.
 
     ``resource_ref`` is only a graph/UI draft convenience.  Every referenced
@@ -742,16 +757,20 @@ async def finalize_plan(ctx: AuthContext, local_id: str, state: dict) -> dict:
         raise HTTPException(status_code=400, detail="GOAL_ONLY_KB_FORBIDDEN")
 
     async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
-        from .memory_context import guard_context_transaction
+        from .plan_publication import guard_publication_context
 
-        await guard_context_transaction(session, state)
+        await guard_publication_context(session, ctx.tenant_id, ctx.user_id, plan_id, state)
         # Two confirmation requests may arrive from separate tabs. Serialize
         # this learner's lifecycle before replacing the active plan so both
         # transactions cannot race the partial unique index.
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"plan-lifecycle:{ctx.tenant_id}:{ctx.user_id}"},
-        )
+        from .plan_publication import check_publication, lock_plan_lifecycle, publication_succeeded
+
+        await lock_plan_lifecycle(session, ctx.tenant_id, ctx.user_id)
+        from .models import OrgMember, User
+
+        user = await session.get(User, ctx.user_id)
+        if user is None or user.status != "active":
+            raise HTTPException(status_code=403, detail="ACCOUNT_DISABLED")
         existing = await session.scalar(
             select(Plan).where(Plan.id == plan_id, Plan.user_id == ctx.user_id)
         )
@@ -767,6 +786,7 @@ async def finalize_plan(ctx: AuthContext, local_id: str, state: dict) -> dict:
                 "grounding_status": existing.grounding_status,
                 "resources": [_plan_resource_public(row) for row in resources],
             }
+        intent = await check_publication(session, ctx, plan_id, state)
         # Lifecycle is owned by plans: replace the current plan atomically in
         # this transaction so the partial unique index never sees two active
         # rows for the same learner.
@@ -787,6 +807,10 @@ async def finalize_plan(ctx: AuthContext, local_id: str, state: dict) -> dict:
                 or (kb.owner_type == "user" and kb.tenant_id != ctx.user_id)
                 or (kb.owner_type == "org" and str(kb.tenant_id) not in set(ctx.org_ids))
             ):
+                raise HTTPException(status_code=404, detail="KB_NOT_FOUND")
+            if kb.owner_type == "org" and await session.scalar(select(OrgMember.org_id).where(
+                OrgMember.org_id == kb.tenant_id, OrgMember.user_id == ctx.user_id,
+            )) is None:
                 raise HTTPException(status_code=404, detail="KB_NOT_FOUND")
 
         source_rows = state.get("resources") or []
@@ -813,7 +837,10 @@ async def finalize_plan(ctx: AuthContext, local_id: str, state: dict) -> dict:
                     .where(
                         Chunk.id == chunk_id,
                         Chunk.doc_id == doc_id,
+                        Chunk.tenant_id == Document.tenant_id,
                         Document.kb_id == source_kb_id,
+                        Document.published_version > 0,
+                        Chunk.document_version == Document.published_version,
                     )
                 )
                 if valid is None:
@@ -949,6 +976,7 @@ async def finalize_plan(ctx: AuthContext, local_id: str, state: dict) -> dict:
                 for index, item in enumerate(provisional)
             )
             await session.flush()
+        publication_succeeded(intent, state)
         return {
             "plan_id": local_id,
             "plan": structure,

@@ -1,0 +1,83 @@
+{
+  "date": "2026-12-14",
+  "scope": "Isolated real PostgreSQL, disposable Redis, and native Milvus test collections; no production changes",
+  "baseline": {
+    "commit": "8ebaceb",
+    "deleted_results": 2,
+    "latency_ms": 12.01427500200225,
+    "sample_count": 1,
+    "measurement": {
+      "concurrency": 1,
+      "warmup": "one raw dense query",
+      "embedding": "fixed query vector",
+      "cpu": "Intel(R) Core(TM) i7-14650HX",
+      "logical_cpus": 12,
+      "other_team_tests_may_share_host": true
+    },
+    "capture_path": "/tmp/suwen-document-consistency.json",
+    "repeated_in_final_run": false
+  },
+  "final": {
+    "actual_postgresql": true,
+    "actual_milvus": true,
+    "final_deleted_results": 0,
+    "valid_results": 2,
+    "dense_search_limits": [
+      4,
+      8,
+      16
+    ],
+    "query_embedding_calls": 1,
+    "live_model_calls": 0,
+    "measurement": {
+      "concurrency": 1,
+      "warmup": "one raw dense query",
+      "embedding": "fixed query vector",
+      "cpu": "Intel(R) Core(TM) i7-14650HX",
+      "logical_cpus": 12,
+      "other_team_tests_may_share_host": true
+    },
+    "performance_claim": "single correctness sample; cannot establish P50/P95 or production performance",
+    "latency_ms": 86.47610499610892,
+    "sample_count": 1,
+    "capture_path": "/tmp/suwen-document-consistency-final-sample.json"
+  },
+  "validation": [
+    {
+      "command": "LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 DOCUMENT_CONSISTENCY_CAPTURE=/tmp/suwen-document-consistency-final-sample.json /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest -q tests/integration/test_document_consistency.py",
+      "result": "8 passed in 36.50s",
+      "exit_code": 0,
+      "log_path": "/tmp/suwen-document-consistency-final-document.log"
+    },
+    {
+      "command": "LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib INTEGRATION=1 MIGRATION_TESTS=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest -q tests/integration/test_migration_document_publication.py",
+      "result": "1 passed in 14.80s",
+      "exit_code": 0,
+      "log_path": "/tmp/suwen-document-publication-migration-final.log"
+    }
+  ],
+  "migration_and_rollback": {
+    "revisions_verified": [
+      "0046 -> 0047",
+      "0047 -> 0046",
+      "0046 -> head"
+    ],
+    "legacy_unpublished_ids": 1001,
+    "legacy_cleanup_intents": 8,
+    "max_ids_per_intent": 128,
+    "published_version_retained": 3,
+    "migration_case_removed_unpublished_vectors": 1,
+    "migration_case_kept_published_vectors": 1,
+    "consistency_case_removed_unpublished_vectors": 2,
+    "consistency_case_kept_published_vectors": 2,
+    "semantic_answer_cache_untouched_verified": true,
+    "embedding_calls": 0,
+    "model_calls": 0,
+    "operational_limits": [
+      "Stop API and ARQ writers before running rollback_document_publication.py --writers-frozen and downgrading to 0046.",
+      "The rollback helper only cleans the configured Milvus chunk collection. Downgrade stops if unfinished vector_build or doc_generation intents remain.",
+      "Rollback completes the point metadata scan before deletion; an incomplete or page-limited scan fails. Full scan metadata remains in memory, so resource use grows with collection size."
+    ]
+  },
+  "performance_claim": "Separate single correctness samples: baseline 12.0143 ms and final 86.4761 ms. The final run validates correctness with bounded refill and cannot establish P50/P95 or production performance."
+}

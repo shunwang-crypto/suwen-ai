@@ -28,7 +28,12 @@ from .cleanup_progress import (
     CleanupComponentError,
     CleanupProgressError,
 )
-from .ingestion import cleanup_document, cleanup_kb
+from .ingestion import (
+    cleanup_document,
+    cleanup_document_generation,
+    cleanup_kb,
+    cleanup_vector_build,
+)
 from .purge import purge_tenant
 
 log = get_logger("cleanup_outbox")
@@ -40,7 +45,7 @@ _BACKOFF_BASE_SECONDS = 15
 _BACKOFF_MAX_SECONDS = 60 * 60
 _STUCK_AGE_SECONDS = 2 * 60
 _ERROR_TEXT_LIMIT = 512
-_CLEANUP_KINDS = frozenset({"doc", "kb", "tenant", "object_prefix"})
+_CLEANUP_KINDS = frozenset({"doc", "kb", "tenant", "object_prefix", "doc_generation", "vector_build"})
 
 _URL_RE = re.compile(
     r"(?i)\b(?:https?|s3|gs|redis|postgres(?:ql)?(?:\+[a-z0-9_]+)?|minio)://[^\s<>'\"]+"
@@ -145,6 +150,26 @@ def validate_cleanup_payload(kind: str, payload: object) -> dict[str, Any]:
         if not isinstance(filename, str) or len(filename) > 512 or "\x00" in filename:
             raise CleanupPayloadError("INVALID_PAYLOAD", "filename must be bounded text")
         validated["filename"] = filename
+    elif kind in {"doc_generation", "vector_build"}:
+        for field in ("tenant_id", "doc_id"):
+            validated[field] = _uuid_text(payload.get(field), field)
+        version = payload.get("version")
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise CleanupPayloadError("INVALID_PAYLOAD", "version must be positive")
+        if "backend" in payload and payload["backend"] not in {"milvus", "qdrant"}:
+            raise CleanupPayloadError("INVALID_PAYLOAD", "unknown vector backend")
+        if "collection" in payload and (not isinstance(payload["collection"], str) or not 1 <= len(payload["collection"]) <= 512):
+            raise CleanupPayloadError("INVALID_PAYLOAD", "invalid vector collection")
+        if kind == "doc_generation":
+            validated["kb_id"] = _uuid_text(payload.get("kb_id"), "kb_id")
+        else:
+            ids = payload.get("ids")
+            if not isinstance(ids, list) or not 1 <= len(ids) <= 128:
+                raise CleanupPayloadError("INVALID_PAYLOAD", "ids must be one bounded vector batch")
+            validated["ids"] = [_uuid_text(value, "point_id") for value in ids]
+            job = payload.get("job_id")
+            if not isinstance(job, str) or not job or len(job) > 255:
+                raise CleanupPayloadError("INVALID_PAYLOAD", "invalid build job")
     elif kind == "kb":
         validated["tenant_id"] = _uuid_text(payload.get("tenant_id"), "tenant_id")
         validated["kb_id"] = _uuid_text(payload.get("kb_id"), "kb_id")
@@ -328,6 +353,14 @@ async def _execute_cleanup(
     progress=None,
 ) -> None:
     payload = validate_cleanup_payload(claim.kind, claim.payload)
+    execution_ctx = ctx
+    if claim.kind in {"doc_generation", "vector_build"} and payload.get("collection"):
+        from eduagents_core.config import get_settings
+
+        settings = ctx.get("settings") or get_settings()
+        backend = payload.get("backend") or settings.vector_store_backend
+        execution_ctx = {**ctx, "settings": settings.model_copy(update={"vector_store_backend": backend,
+            "milvus_collection" if backend == "milvus" else "qdrant_collection": payload["collection"]})}
 
     async def _invoke(callable_obj, *args) -> None:
         """Keep older test fakes/callers source-compatible with progress hooks."""
@@ -354,6 +387,12 @@ async def _execute_cleanup(
             payload["doc_id"],
             payload["filename"],
         )
+    elif claim.kind == "doc_generation":
+        await _invoke(cleanup_document_generation, execution_ctx, payload["tenant_id"], payload["kb_id"],
+            payload["doc_id"], payload["version"])
+    elif claim.kind == "vector_build":
+        await _invoke(cleanup_vector_build, execution_ctx, payload["tenant_id"], payload["doc_id"],
+            payload["version"], payload["job_id"], payload["ids"])
     elif claim.kind == "kb":
         await _invoke(cleanup_kb, ctx, payload["tenant_id"], payload["kb_id"])
     elif claim.kind == "tenant":

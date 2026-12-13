@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import uuid
 from pathlib import Path
 from typing import Protocol
 
@@ -37,8 +38,14 @@ class LocalStorage:
     async def save(self, key: str, data: bytes) -> None:
         path = self._root / _safe_rel(key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        async with aiofiles.open(path, "wb") as f:
-            await f.write(data)
+        temporary = path.with_name(f".upload-{uuid.uuid4().hex}.tmp")
+        try:
+            async with aiofiles.open(temporary, "wb") as f:
+                await f.write(data)
+                await f.flush()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     async def load(self, key: str) -> bytes:
         async with aiofiles.open(self._root / _safe_rel(key), "rb") as f:

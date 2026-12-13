@@ -48,7 +48,9 @@ GUC 未设置时策略默认拒绝。应用连接使用 `edu_app`（`NOSUPERUSER
 
 `state/pending` 保存业务成果和待确认内容，`native_archive` 保存原生 DSH 会话文件的
 base64 映射。归档只接受 session 目录相对路径并限制大小；真实密钥和内联图片不进入
-归档。归档编码不等同于加密，访问仍由个人租户 FORCE RLS、账号外键和内部清理权限控制。
+归档。默认上限为 100 MiB 解码文件字节，base64 映射和数据库 JSON 的实际占用更大；该预算
+独立于默认 1000000 tokens 的模型窗口和 393216 tokens 输出上限。归档编码不等同于加密，
+访问仍由个人租户 FORCE RLS、账号外键和内部清理权限控制。
 `updated_at` 供既有留存任务清理；账号删除级联清除，聊天删除同时清除原生会话和旧状态。
 
 生命周期包含 idle、running、awaiting_confirmation、completed、failed、cancelled。
@@ -95,6 +97,13 @@ Memory ID/条目版本，审计不含原文。旧归档标为依赖未知；在�
 旧运行不能覆盖新代际归档或业务状态。迁移降级保留已失效历史状态并清空不再受代际保护
 的归档，并设置旧提取器的全局水位防止历史来源回灌，需要停 API/Worker 后执行；不默认
 保留包含已删除内容的旧 Archive 副本。
+
+画像依赖在现有 `state._profile_context_used` 记录使用事实，由
+[memory_context](../apps/api/src/eduagents_api/memory_context.py)在用户短事务锁下登记。
+个性化全局关闭/清空覆盖已使用画像而无 Memory ID 的上下文；单条 Memory 控制只撤销相关
+已登记依赖。提取策略 revision、Memory revision、context_generation 和 Plan 确认 generation
+各自解决不同并发问题，不能互相替代。旧代际的模型、工具、检查点和业务写入都须拒绝；
+重建用公开 SDK 新 Session 保留合法成果，不解析旧日志。
 
 ~~~mermaid
 erDiagram
@@ -160,21 +169,30 @@ erDiagram
 | 实体 | 语义 |
 |---|---|
 | `KnowledgeBase` | 个人/机构 owner、名称、科目、版本、学习指南配置 |
-| `Document` | 上传文件或网页来源、状态、哈希、大小、解析后端、上传者和 0019 有界逐页识别元数据 |
-| `Chunk` | 父子分块、页码、标题路径、文本、上下文前缀、知识点和嵌入状态 |
+| `Document` | 上传文件或网页来源、状态、哈希、大小、解析后端、上传者和有界逐页/摄取元数据；`version` 为构建代际，0047 的 `published_version` 为可检索代际（0 表示尚未发布） |
+| `Chunk` | 父子分块、页码、标题路径、文本、上下文前缀、知识点和嵌入状态；0047 的 `document_version` 与文档发布代际匹配才可检索 |
 | `KnowledgeComponent` | 知识库受控知识点词表和别名 |
 | `KcEdge` | 知识点先修 DAG；应用层拒绝成环 |
 
 Milvus 子块集合另存 `id/tenant_id/kb_id/doc_id`、完整 JSON `payload`、Dense Vector 和
 `search_text`（heading_path + 子块原文，最多65535 UTF-8字节）。`sparse` 是 BM25 Function 的
 输出字段，应用不写入自定义向量。BM25 语料统计属于整个 Collection，权限过滤不隔离 IDF。
-旧 IP 集合通过新版本集合迁移，PG 的 Chunk、Document.version 和 KB 版本机制保持原样。
+旧 IP 集合通过新版本集合迁移；0047 的发布代际新增在 PG 与向量 payload 中，KB 版本仍使缓存失效。
 答案语义缓存使用独立 Dense-only 集合，迁移子块时通过显式名称保持其身份。
 
 文档状态由上传进入文本提取、可选扫描页识别、分块、索引、增强或失败；`partial_ready`
 表示至少一页成功且部分页明确失败。`recognition_meta_json` 只保存逐页方法、状态、计数和
-有界错误码，不保存全文、图片/Base64 或模型原始响应。向量库只存可重建的索引投影，关系库
+有界错误码，以及 `source_state`、`ingest_job_id/ingest_document_version/ingest_job_state`、
+投递退避、执行重试、心跳和 `published_status` 等恢复元数据；不保存全文、图片/Base64 或模型原始响应。向量库只存可重建的索引投影，关系库
 是文档元数据和状态的权威来源。
+
+[0047](../alembic/versions/0047_document_publication.py)按 Document 当前版本回填历史 Chunk，
+将 ready/partial_ready/enriched/enriching 的文档视为已有发布，并记录发布状态；未完成的历史
+子块精确 ID 按每条最多 128 个写入 `vector_build` outbox，旧中间态补入摄取意图。
+这些回填兼容既有语义，不调用 Embedding 或证明历史索引完整。新构建保留旧发布分块，全部子块
+索引完成后同事务切换发布/KB 版本并写 `doc_generation` 清理；过期构建只清自身未发布 ID，
+旧代际仅在其版本低于当前发布时删除。`(doc_id,document_version)` 索引服务预览与来源核验。
+检索、缓存和引用必须核对 PG 当前发布，物理向量存在不等于业务可见。
 
 `KnowledgeComponent` 的 `source_kind` 区分真实语义增强的 `enrichment` 与 stub 摄取建立的
 `chapter_fallback`；章节 fallback 使用 KB 内稳定 key 和确定性 UUID，重跑不会生成重复身份。
@@ -313,6 +331,20 @@ review 不从当前 card 猜测回填。两张事件表启用 FORCE RLS、用户
 | `EvalRun` | 评估配置、语料/黄金集版本和指标 |
 | `WalletAccount / WalletLedger / PaymentOrder` | 钱包、不可变流水和支付订单骨架 |
 
+`0046` 增加 [PlanPublicationHead / PlanPublicationIntent](../apps/api/src/eduagents_api/models.py)：
+Head 以 user_id 为主键保存最新确认 generation；Intent 以 plan_id 为主键保存用户/租户、
+generation、thread_id、确认载荷/哈希、状态、次数、下次尝试和 claim_token/lease_until。
+状态为 `pending/published/superseded/rejected/needs_confirmation`，正代际按用户唯一。
+确认与任务检查点原子保存；新确认让旧 pending 失效，成功、取代或永久拒绝后清空载荷，
+保留身份墓碑。Intent 不以 Plan 或 HarnessSession 为级联父项，删除正式计划或会话不能
+复活旧确认；两表以 User 外键级联删除，均 FORCE RLS。内部跨租户扫描仅对 Intent 放行
+SELECT，实际处理切回租户会话核验并更新。
+
+[迁移](../alembic/versions/0046_plan_publication_intents.py)为历史正式 Plan 建立 generation=0
+的 published 墓碑；无正式行的旧 completed 确认检查点回填 needs_confirmation，旧时间戳
+不能推导用户确认顺序。发布 Worker 有限重试当前权限下的已确认载荷，不重跑模型。
+降到0045会删除两张发布表并保留正式 Plan，但失去延迟发布顺序栅栏和自动恢复，必须先停新 API/Worker。
+
 ## 文件与外部状态
 
 `user_model_credentials`（0017）按 `(user_id, provider)` 唯一。服务端环境变量提供 32 字节 AES-256-GCM 主密钥，AAD 绑定 `user_id/provider/key_version`；数据库仅保存密文、12 字节 nonce、版本、后四位和模型选择。用户删除时凭据按 FK CASCADE 删除；管理员只能通过安全聚合 API 看到 provider、启用状态和后四位。`UsageLog` 同时记录 `credential_source`、`provider` 和 `platform_billed_cost_cny`，用户 Key 成功调用的平台成本为 0，平台回退和视觉调用仍按平台规则计费。
@@ -327,6 +359,12 @@ claim 独有的随机 lease token，续租、成功和失败更新同时校验�
 保存有界脱敏的 `last_error_code/last_error_text`，`progress_json` 只保存阶段性状态。Worker
 通过 `FOR UPDATE SKIP LOCKED` 领取任务，过期租约可恢复；对象删除失败不得先删除数据库事实
 并伪装成功。
+
+0047 复用 `PendingCleanup` 增加 `vector_build`（本次构建的精确向量ID）和 `doc_generation`
+（已被替换的旧分块代际）；payload同时绑定backend/collection。消费前重新检查当前发布与job，
+不会删除当前发布点，跨库/租户/文档删除继续使用既有清理类别。回滚先在冻结写入下执行
+[Milvus清理脚本](../scripts/rollback_document_publication.py)，再降到0046；存在未完成上述任务
+时迁移拒绝降级。脚本只处理当前配置chunk集合，独立答案缓存不受影响。
 
 `TutorProblemDraft.resource_id` 复用 `LearningResource` 原件和对象存储；识别候选仅保存在
 `recognized_questions_json`，用 `selected_question_index` 选中一道，不创建 `Question`、
@@ -347,6 +385,9 @@ ResourceQuestion、Quiz、Attempt、ErrorItem 或学习证据。
 `POST /api/account/export` 创建异步 ZIP。导出包含结构化数据、文档/上传 manifest，以及当前
 可读取的题目资料和错题来源文件。外部对象缺失时记录 `available=false` 和错误原因，不阻断
 其他数据导出。
+
+当前 [导出白名单](../apps/worker/src/eduagents_worker/export.py)包含正式 Plan、HarnessSession 及
+PlanPublicationHead/Intent 元数据；两张发布表在账号注销时按 User 外键级联清理。
 
 ### 注销
 

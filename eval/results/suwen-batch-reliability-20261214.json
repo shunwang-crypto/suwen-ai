@@ -1,0 +1,296 @@
+{
+  "date": "2026-12-14",
+  "timezone": "Asia/Shanghai",
+  "branch": "course-learning",
+  "baseline_commit": "8ebacebec519b12177ddbe07b312af2c9f6e1021",
+  "scope": "用户附件中的批量可靠性、上下文容量与资源治理修复；保留原生 Harness/PostgreSQL/Redis/ARQ/Milvus。",
+  "execution_environment": {
+    "postgresql": "隔离临时数据库；真实 PostgreSQL",
+    "redis": "每次集成运行独立 Redis 容器",
+    "milvus": "真实 http://127.0.0.1:19530，UUID 测试集合；不操作生产集合",
+    "harness_sdk": "0.2.2rc2",
+    "model_gateway": "受控替身；本批没有付费真实模型质量或负载测试",
+    "production_migration": false,
+    "production_deployment": false
+  },
+  "capacity": {
+    "context_tokens": 1000000,
+    "max_output_tokens": 393216,
+    "deepseek_default_output_non_thinking": 8192,
+    "deepseek_default_output_thinking": 65536,
+    "archive_decoded_bytes": 104857600,
+    "compaction": "默认窗口/16；实际历史按 max(512, history_estimate/4)收缩，受目标模型输出上限约束；不是2048 tokens触发压缩。",
+    "fallback": "主模型保留自身容量，每次fallback独立核验其声明容量。",
+    "token_estimates": "包含工具、推理及图片占位；近似值，未知供应商需运营配置实际能力。"
+  },
+  "call_chains": {
+    "plan": "POST /api/plans 或 thread resume → HarnessRuntime/ThreadOwner → AgentTask confirmation → PostgresTaskStore._save（短用户锁事务内 capture_confirmation）→ finalize_plan/check_publication → 正式 Plan 与 intent 状态同事务发布；PG 补偿 Worker 恢复已确认 intent。",
+    "chat": "POST /api/chat → preparing 准入 → ChatEventBuffer/独立 producer → HarnessRuntime admission/ThreadOwner → 画像依赖登记 → 原生 SDK/bridge → 授权 Schema 与 callId 校验 → OpenAIGateway model admission → ProviderCallsMixin → Redis account reservation → supplier → 有限结算 → generation/owner guard → checkpoint/ChatMessage。",
+    "memory": "Memory 读取/预取及画像注入 → 同用户 Advisory Lock 下登记实际 ID/version/profile 使用 → 删除/纠正/关闭个性化精确失效上下文代际 → 模型/工具/Checkpoint/正式提交检查固定 generation/owner → 用 SDK 新 Session 重建受影响上下文，保留合法业务结果。",
+    "documents": "上传文档与 PG source/job 意图同事务提交 → 原件持久化并标 ready → ARQ stable job ID → Worker version/job/claim 校验及 heartbeat → 独立 UUID 构建代际 → 预登记精确 point IDs 清理 outbox → Milvus upsert ACK → PG 完整分块 CAS 发布并增 KB epoch → 异步清理旧代际；PG扫描恢复 source/delivery/claim。",
+    "retrieval": "受控请求准入 → Dense Embedding+Dense Search 与原始 query BM25 并发 → PG 批量当前权限/归属/发布版本核验及有限补召回 → RRF → Rerank → 再核验 → 授权证据/引用；原文接口独立单条 JOIN 核验 anchor/parent/siblings，答案缓存核对 epoch/当前来源。"
+  },
+  "source_locations": {
+    "plan_intents": "apps/api/src/eduagents_api/plan_publication.py:64 capture_confirmation; :149 check_publication",
+    "plan_worker": "apps/worker/src/eduagents_worker/plan_publication.py:21 reconcile_plan_publications",
+    "checkpoint": "apps/api/src/eduagents_api/harness_runtime.py:161 PostgresTaskStore._save",
+    "context": "apps/api/src/eduagents_api/memory_context.py:32 guard_context_transaction; :100 invalidate_contexts; :190 register_profile_context",
+    "tools": "packages/core/src/eduagents_core/harness/gateway.py:321 _authorized_schemas; :457 _tool; :485 _model",
+    "model_stream": "packages/core/src/eduagents_core/gateway/openai_gateway.py:224 stream_chat",
+    "quota": "packages/core/src/eduagents_core/gateway/provider_quota.py:65 settle_provider_reservation; :115 ProviderLimiter",
+    "admission": "packages/core/src/eduagents_core/runtime_resources.py:56 TaskAdmission.slot",
+    "sse": "apps/api/src/eduagents_api/chat_buffer.py:30 ChatEventBuffer",
+    "source_jobs": "apps/api/src/eduagents_api/document_ingest.py:16 queued_ingestion; :84 store_document_source",
+    "publish": "apps/worker/src/eduagents_worker/ingestion.py:36 _publish_document; :406 ingest_document",
+    "recovery": "apps/worker/src/eduagents_worker/document_recovery.py:19 reconcile_document_ingestion",
+    "visibility": "apps/api/src/eduagents_api/document_visibility.py:14 current_document_grant; :49 validate_vector_candidates",
+    "citation": "apps/api/src/eduagents_api/routers/kb.py:746 preview_chunks; :952 chunk_context",
+    "metrics": "apps/api/src/eduagents_api/routers/ops.py:27 runtime_metrics"
+  },
+  "architecture_changes": [
+    {
+      "area": "Plan",
+      "before": "确认 A 保存失败后，B成功发布，再重试A可以替代B；pending依赖客户端恢复。",
+      "after": "持久用户确认代际+不可变载荷哈希+PG意图+有限补偿claim；较早确认不能替代较新确认。"
+    },
+    {
+      "area": "Document",
+      "before": "重建先删旧块/向量；物理清理前删除文档向量可泄漏；投递/认领缺持久恢复边界。",
+      "after": "独立构建/发布代际、完整upsert ACK和PG CAS后切换，精确清理outbox；候选与引用按当前PG授权/版本核验。"
+    },
+    {
+      "area": "Memory/profile",
+      "before": "既有 Memory 依赖机制已在基线，但QA只用画像时关闭个性化可能保留旧原生上下文。",
+      "after": "host 三态 profile 使用标记按上下文代际单调登记；关闭个性化撤销受影响画像及派生上下文，未用画像会话可恢复。"
+    },
+    {
+      "area": "Harness",
+      "before": "host全量工具Schema可能越过SDK当前允许集合；last-user投影；固定摘要与较小归档；次生错误可掩盖主异常。",
+      "after": "SDK工具集合与host授权交集，整批验证后分发callId；host_input_id投影；模型能力与自适应摘要/100MiB分离；保留主错误和线程所有权。"
+    },
+    {
+      "area": "Resource",
+      "before": "仅活动Semaphore，等待任务/SSE事件可无限积累。",
+      "after": "活动+等待双界准入；SSE增量合并与慢/断订阅脱离；后台完成保留准入直到检查点/终态。"
+    },
+    {
+      "area": "Provider",
+      "before": "实例内调用各自消耗账户配额，流式跨Task可能丢总超时。",
+      "after": "每次实际尝试共享Redis account RPM/TPM/concurrency/Retry-After；流式统一deadline；取消有限结算及active TTL续约。"
+    }
+  ],
+  "reproduced_failures": [
+    {
+      "case": "A确认失败，B发布，A延迟重试",
+      "before": "真实PG基线1 failed，旧A实际成为active",
+      "after": "新确认代际拦截旧A；事务回滚/响应丢失/手动权限修复/零模型恢复回归"
+    },
+    {
+      "case": "文档已删除但向量待清理",
+      "before": "旧检索返回2个删除文档候选",
+      "after": "PG核验后0个删除候选、2个合法候选，4/8/16补召回且Query Embedding一次"
+    },
+    {
+      "case": "SDK受限工具仍执行host工具",
+      "before": "受控真实SDK采样executions含read_step",
+      "after": "HARNESS_TOOL_DENIED，executions空"
+    },
+    {
+      "case": "供应商异常加Archive失败",
+      "before": "次生HARNESS_SESSION_LIMIT遮盖主异常",
+      "after": "保留PROVIDER_OFFLINE"
+    },
+    {
+      "case": "每次anext不同Task",
+      "before": "请求预算0.02s却执行0.081s后成功",
+      "after": "统一deadline且当前Task内timeout，超时关闭stream并释放slot"
+    },
+    {
+      "case": "Embedding JSON解析/429冷却异常",
+      "before": "可跳过配额结算，active租约占用至到期",
+      "after": "每次finally结算；真实Redis验收后续请求可准入"
+    },
+    {
+      "case": "recovery扫描后合法claim/heartbeat",
+      "before": "Event控制真实PG两例均失败，合法job_id被改delivery/retry",
+      "after": "行锁内按当前状态复算timeout，两种交错均保留合法claim"
+    },
+    {
+      "case": "source load失败后API已标ready",
+      "before": "真实PG1 failed，ready被旧扫描改为missing",
+      "after": "锁内复核source_state及当前requested水位，ready不被覆盖"
+    },
+    {
+      "case": "原文引用过期orgscope与归属漂移",
+      "before": "5 failed；移除成员仍200，跨文档/未发布parent或sibling及tenant漂移被接受",
+      "after": "当前grant及同doc/tenant/publication JOIN过滤；发布切换验收保留旧发布直到新发布并拒绝退役Chunk"
+    },
+    {
+      "case": "旧Quiz状态在一次新恢复后提交",
+      "before": "旧fixture忽略owner旋转，触发HARNESS_THREAD_LOCK_LOST",
+      "after": "回归显式验证旧owner拒绝，最新恢复状态幂等保存；业务内容相同、额外模型调用0"
+    }
+  ],
+  "schema_and_rollback": {
+    "new_revisions": [
+      "0046_plan_publication_intents.py",
+      "0047_document_publication.py"
+    ],
+    "plan": "新增用户级PlanPublicationHead与PlanPublicationIntent；正式Plan回填published tombstone；无法确定旧确认顺序的待发布记录要求explicit approved重新确认，不生成新模型内容。",
+    "document": "Document.published_version默认0，Chunk.document_version；已有合法发布状态回填；历史未发布point ID以最多128个一批登记cleanup outbox。",
+    "migration_status": "只在隔离测试数据库及临时Milvus集合验证；生产未迁移。",
+    "upgrade": "冻结所有新旧API/ARQ/维护写入；使用迁移DSN执行 python -m alembic upgrade head；核对发布版本、索引与任务补偿后恢复写入。",
+    "rollback_0047": [
+      "冻结API/ARQ/维护写入并使用当前代码/配置",
+      "python scripts/rollback_document_publication.py --writers-frozen",
+      "python -m alembic downgrade 0046",
+      "恢复0046对应代码/配置，验证发布来源和检索后启写"
+    ],
+    "rollback_0046": "在0047按顺序回退并仍冻结写入后，python -m alembic downgrade 0045；恢复0045对应代码。正式Plan保留，待发布意图/顺序保护与自动恢复能力丢失，待确认事项须处理或重新确认。",
+    "document_verified": "1001个历史未发布ID分8个清理意图、每个≤128；保留发布向量；语义答案缓存Collection未动；无Embedding/LLM调用。",
+    "account_lifecycle": "发布Head/Intent纳入账号外键级联、导出与purge表列表；终态意图清空完整载荷，保留hash/tombstone。"
+  },
+  "performance_reports": [
+    {
+      "file": "eval/results/document-consistency-20261214.json",
+      "summary": "并发1、固定向量、各1样本；12.0143→86.4761ms，校验增加延迟；不能给P50/P95或生产性能结论。"
+    },
+    {
+      "file": "eval/results/harness-boundaries-and-resources-20261213.json",
+      "summary": "真实SDK/受控模型、并发1、预热1、5样本；startup P50/P95 384.09/398.54→385.71/416.14ms；activity P50/P95 936.14/1020.74→926.70/982.12ms；archive5720→5736B；正常checkpoint仍3、原始checkpoint字节11734→11782；非真实PG写入sink。"
+    },
+    {
+      "file": "eval/results/resource-admission-20261214.json",
+      "summary": "控制5ms组件、active4/wait4；burst32由接收32/排队峰28变为接收8/拒绝24/排队峰4；成功burst P50/P95/P99 57.60/78.03/78.03→35.67/40.85/40.85ms，排除了拒绝请求；6000未消费事件的traced峰值3022360→285425B。"
+    }
+  ],
+  "prior_artifacts_not_recomputed_in_batch": [
+    "eval/results/bm25-native-server-20261213.json",
+    "eval/results/agentic-rag-dl12-qrels.json",
+    "eval/results/memory-lifecycle-and-context-20261213.json",
+    "eval/results/memory-context-messages-20261213.json"
+  ],
+  "limitations": [
+    "没有生产迁移/部署或真实付费LLM质量及负载评测；不宣称Exactly Once、5000并发或整体性能提升。",
+    "资源指标为有界进程样本；供应商配额共享至Redis/group/凭据账户；不是全部署Agent并发上限。",
+    "默认RPM/TPM配置为空，须填真实额度；近似token与未知网络/流usage不能保证供应商永不429或模型物理停止。",
+    "首次取消等待最多5秒结算；重复取消可快速退出且有限清理继续；进程崩溃/Redis异常仍依赖租约过期。",
+    "Memory/profile撤销不会抹除原始聊天、正式计划、已发送token、WAL/备份。新上下文不重注入被撤销的有效Memory派生摘要；TTL运行中越界仍依赖治理扫描。",
+    "删除发生在内容已进入模型之后，PG后续检查可以拦新读取/正式提交，不能撤回已交付文字；有限补召回无法保证无限无效候选压力下的Recall。",
+    "共享Milvus BM25统计作用域为Collection，暂存及待删除points可能计入统计，租户过滤不等于独立IDF。",
+    "SDK原生Archive整份保存；无法强制终止OS永久阻塞Python线程；未改不透明日志文件或引入另一Runtime。",
+    "0047回滚完整元数据扫描内存随集合增长；必须冻结全部写入并使用配置chunk Collection，不能直接删Collection或误清语义答案缓存。",
+    "25个默认跳过的独立旧迁移/性能测试不计为通过；本批0046/0047迁移专项有独立真实验证。",
+    "简历未修改；没有新增MCP/Skills/Kafka/Mem0或其它数据库。"
+  ],
+  "measurement_provenance": "性能采样在最终流式/租约/recovery引用审查修复前收集；未重采样，不视为最终完整代码的生产性能。采样命令、硬件、预热和模型真实性见原报告。",
+  "verification": {
+    "provider_boundaries": {
+      "command": "LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib INTEGRATION=1 /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/unit/test_provider_attempts.py tests/integration/test_provider_quota.py tests/integration/test_provider_lease.py tests/unit/test_embedding.py -q",
+      "passed": 36,
+      "seconds": 8.62,
+      "log": "/tmp/suwen-provider-boundaries-final.log"
+    },
+    "recovered_quiz_and_plan": {
+      "command": "LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib INTEGRATION=1 /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/integration/test_harness_recovery.py -q",
+      "passed": 4,
+      "seconds": 13.53,
+      "log": "/tmp/suwen-harness-recovery-final.log"
+    },
+    "document_final_audit": {
+      "commands": [
+        "INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 python -m pytest -q tests/integration/test_document_consistency.py tests/integration/test_rag_e2e.py::test_chunk_context_endpoint tests/integration/test_org_kb.py::test_org_shared_kb_full_slice --tb=short",
+        "INTEGRATION=1 python -m pytest -q tests/integration/test_document_consistency.py -k old_generation_until --tb=short"
+      ],
+      "first_passed": 18,
+      "first_seconds": 48.56,
+      "additional_passed": 1,
+      "additional_seconds": 6.87,
+      "note": "由子智能体对真实PG/Milvus运行；最后新增发布切换单例，代码没有再改。完整最终源随后由root全套复验。"
+    },
+    "document_migration": {
+      "command": "LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib INTEGRATION=1 MIGRATION_TESTS=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest -q tests/integration/test_migration_document_publication.py",
+      "passed": 1,
+      "seconds": 14.8,
+      "log": "/tmp/suwen-document-publication-migration-final.log"
+    },
+    "web": {
+      "page_tests": {
+        "command": "npm run test:unit -- app/plans/page.test.tsx",
+        "passed": 9,
+        "seconds": 1.15,
+        "log": "/tmp/suwen-plan-ui-tests-verified.log"
+      },
+      "eslint": {
+        "command": "npx eslint app/plans/page.tsx components/plans/plan-parts.tsx app/plans/page.test.tsx",
+        "exit_code": 0,
+        "log": "/tmp/suwen-plan-ui-lint-final.log"
+      },
+      "types": {
+        "command": "npx tsc --noEmit",
+        "exit_code": 0,
+        "log": "/tmp/suwen-plan-ui-types-final.log"
+      }
+    },
+    "static": {
+      "ruff": "passed",
+      "compileall": "passed",
+      "docs": "5 active documents passed",
+      "alembic_heads": [
+        "0047"
+      ],
+      "diff_check": "passed"
+    },
+    "earlier_consolidated_runs": [
+      {
+        "log": "/tmp/suwen-batch-unit-full.log",
+        "passed": 1119,
+        "failed": 1,
+        "reason": "新Plan发布表尚未纳入purge表名单；已修复。"
+      },
+      {
+        "log": "/tmp/suwen-batch-integration-full.log",
+        "passed": 321,
+        "failed": 6,
+        "skipped": 25,
+        "reason": "旧夹具/断言不符合发布代际、SDK追加reminder、ThreadOwner旋转；保持业务语义更新，未放宽guard。"
+      },
+      {
+        "log": "/tmp/suwen-batch-unit-final.log",
+        "passed": 1121,
+        "failed": 0,
+        "seconds": 219.05,
+        "note": "此后stream/settlement/lease新增专项测试；以最终全套为准。"
+      },
+      {
+        "log": "/tmp/suwen-batch-integration-final.log",
+        "passed": 326,
+        "failed": 1,
+        "skipped": 25,
+        "seconds": 318.1,
+        "reason": "Quiz夹具仍用恢复前旧owner正式提交；改为显式断言旧owner拒绝并用最新state验证幂等保存。"
+      }
+    ],
+    "unit_full_final": {
+      "command": "LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/unit -q",
+      "passed": 1128,
+      "failed": 0,
+      "warnings": 5,
+      "seconds": 214.24,
+      "log": "/tmp/suwen-batch-unit-accepted.log",
+      "source": "所有源码修改完成后的完整运行"
+    },
+    "integration_full_final": {
+      "command": "LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/integration -q -rs",
+      "passed": 340,
+      "failed": 0,
+      "skipped": 25,
+      "warnings": 175,
+      "seconds": 316.76,
+      "log": "/tmp/suwen-batch-integration-accepted.log",
+      "source": "所有源码修改完成后的完整运行",
+      "skipped_scope": "24个需显式启用的迁移检查，1个需显式启用的Memory性能检查；本批0047迁移另有1 passed真实专项，0046迁移纳入本套正常运行。"
+    },
+    "warnings_note": "本批仍有FastAPI/Starlette/ARQ以及历史兼容测试的依赖弃用/兼容性warning；不是测试通过计数，也未在本批升级无关依赖。"
+  }
+}

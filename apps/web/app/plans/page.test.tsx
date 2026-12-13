@@ -187,3 +187,88 @@ it.each(["pending", "saved"] as const)("recovers an interrupted confirmation whe
     clearPendingPlan("learner");
   }
 });
+
+it.each([
+  ["superseded", "已有更新确认的计划，这份旧计划不会替换当前计划。"],
+  ["rejected", "计划无法发布，请检查课程范围和计划内容后重新制定。"],
+  ["expired", "这份计划草案已过期，请重新制定计划。"],
+] as const)("clears obsolete local recovery and retry actions when publication is %s", async (status, message) => {
+  const thread = "plan:learner:obsolete";
+  writePendingPlan("learner", {
+    thread_id: thread, status: "resuming", startedAt: Date.now(),
+    interrupt: { kind: "plan_confirm", thread_id: thread, resume_url: `/api/threads/${thread}/resume`, plan: { stages: [] } },
+    form: { goal: "学习工具调用", currentLevel: "", targetOutcome: "", successCriteria: "",
+      planMode: "goal_only", kbId: "", hours: 1, totalDays: 2 },
+  });
+  vi.mocked(apiJson).mockImplementation(async (path) => path.endsWith("/agents")
+    ? { status: "completed", events: [], plan_delivery: { status } } : []);
+  try {
+    render(<PlansPage />);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(readPendingPlan("learner")).toBeNull();
+    expect(screen.queryByRole("button", { name: "保存已确认的计划" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试上次生成" })).not.toBeInTheDocument();
+    expect(streamSse).not.toHaveBeenCalled();
+  } finally {
+    clearPendingPlan("learner");
+  }
+});
+
+it("requires an explicit legacy confirmation and stops recovery after a superseded SSE result", async () => {
+  const thread = "plan:learner:legacy";
+  writePendingPlan("learner", {
+    thread_id: thread, status: "resuming", startedAt: Date.now(),
+    interrupt: { kind: "plan_confirm", thread_id: thread, resume_url: `/api/threads/${thread}/resume`, plan: { stages: [] } },
+    form: { goal: "学习工具调用", currentLevel: "", targetOutcome: "", successCriteria: "",
+      planMode: "goal_only", kbId: "", hours: 1, totalDays: 2 },
+  });
+  vi.mocked(apiJson).mockImplementation(async (path) => path.endsWith("/agents")
+    ? { status: "completed", events: [], plan_delivery: { status: "pending", confirmation_required: true } } : []);
+  vi.mocked(streamSse).mockImplementationOnce(async function* () {
+    yield { event: "error", data: { code: "PLAN_CONFIRMATION_SUPERSEDED", message: "旧确认已被替代" } };
+  });
+  try {
+    render(<PlansPage />);
+    const confirm = await screen.findByRole("button", { name: "再次确认并保存此计划" });
+    expect(screen.getByText("请再次确认要使用这份计划。保存成功后，它会成为当前计划。")).toBeInTheDocument();
+    expect(streamSse).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    expect(await screen.findByText("已有更新确认的计划，这份旧计划不会替换当前计划。")).toBeInTheDocument();
+    expect(readPendingPlan("learner")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试上次生成" })).not.toBeInTheDocument();
+    expect(streamSse).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(streamSse).mock.calls[0].slice(0, 2)).toEqual([
+      `/api/threads/${encodeURIComponent(thread)}/resume`, { value: { approved: true } },
+    ]);
+  } finally {
+    clearPendingPlan("learner");
+  }
+});
+
+it("keeps an owned older server draft until the backend validates its lifecycle", async () => {
+  const thread = "plan:learner:older-valid";
+  const interrupt: GraphInterruptData = {
+    kind: "plan_confirm", thread_id: thread, resume_url: `/api/threads/${thread}/resume`,
+    plan: { stages: [] },
+  };
+  const cache = {
+    thread_id: thread, status: "resuming" as const, startedAt: Date.now() - 8 * 24 * 60 * 60 * 1000, interrupt,
+    form: { goal: "学习工具调用", currentLevel: "", targetOutcome: "", successCriteria: "",
+      planMode: "goal_only" as const, kbId: "", hours: 1, totalDays: 2 },
+  };
+  writePendingPlan("learner", cache);
+  expect(readPendingPlan("learner")?.thread_id).toBe(thread);
+  writePendingPlan("another-user", cache);
+  expect(readPendingPlan("another-user")).toBeNull();
+  vi.mocked(apiJson).mockImplementation(async (path) => path.endsWith("/agents")
+    ? { status: "completed", events: [], plan_delivery: { status: "pending" } } : []);
+  try {
+    render(<PlansPage />);
+    expect(await screen.findByRole("button", { name: "保存已确认的计划" })).toBeInTheDocument();
+    expect(vi.mocked(apiJson).mock.calls.some(([path]) => path.endsWith(`/api/threads/${encodeURIComponent(thread)}/agents`))).toBe(true);
+    expect(streamSse).not.toHaveBeenCalled();
+  } finally {
+    clearPendingPlan("learner");
+    clearPendingPlan("another-user");
+  }
+});

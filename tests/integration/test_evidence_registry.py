@@ -4,7 +4,7 @@ import uuid
 
 from eduagents_api.db import tenant_session
 from eduagents_api.harness_runtime import validate_evidence
-from eduagents_api.models import Document
+from eduagents_api.models import Chunk, Document
 from eduagents_worker.ingestion import ingest_document
 from sqlalchemy import update
 
@@ -50,6 +50,12 @@ async def test_registry_source_validation_rejects_foreign_scope_version_and_dele
         await session.execute(
             update(Document).where(Document.id == uuid.UUID(doc)).values(version=2)
         )
+    # Starting a rebuild does not withdraw the last complete publication.
+    assert await validate_evidence(state, [item])
+    assert await validate_evidence(state, [{**item, "document_version": 2}]) == []
+    async with tenant_session(tenant) as session:
+        await session.execute(update(Document).where(Document.id == uuid.UUID(doc)).values(published_version=2))
+        await session.execute(update(Chunk).where(Chunk.doc_id == uuid.UUID(doc)).values(document_version=2))
     assert await validate_evidence(state, [item]) == []
     current = {**item, "document_version": 2}
     assert await validate_evidence(state, [current])

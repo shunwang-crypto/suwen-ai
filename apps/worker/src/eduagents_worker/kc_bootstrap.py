@@ -278,6 +278,7 @@ async def bootstrap_document_kcs(
                 .where(
                     Chunk.tenant_id == tenant_uuid,
                     Chunk.doc_id == document_uuid,
+                    Chunk.document_version == int(document.version),
                     Chunk.parent_id.isnot(None),
                 )
                 .order_by(Chunk.created_at, Chunk.id)
@@ -408,6 +409,7 @@ async def bootstrap_document_kcs(
                     Chunk.id == child.id,
                     Chunk.tenant_id == tenant_uuid,
                     Chunk.doc_id == document_uuid,
+                    Chunk.document_version == int(document.version),
                     Chunk.parent_id.isnot(None),
                 )
                 .values(kc_ids=merged_ids)

@@ -156,7 +156,7 @@ async def _seed_kb(uid: str) -> dict:
         kb = KnowledgeBase(tenant_id=tid, name="高等数学", subject="math")
         s.add(kb)
         await s.flush()
-        doc = Document(
+        doc = Document(published_version=1,
             tenant_id=tid, kb_id=kb.id, filename="高数讲义.pdf",
             content_hash=uuid.uuid4().hex, size_bytes=1024, status="ready",
         )
@@ -725,15 +725,19 @@ async def test_profile_injected_without_kb(client):
         app.state.answer_cache = old_cache
         app.state.embedder = old_embedder
 
-    # 直连路径把本轮画像放在独立的 user JSON，末条仍为用户问题。
+    # 当前画像与问题按内容身份定位；SDK可追加合法的session reminder。
     [request] = [request for request in gateway.requests if request.feature == "chat"]
-    context = json.loads(request.messages[-2].content)
-    assert request.messages[-2].role == "user" and context["data_type"] == "chat_reference_context"
+    contexts = [json.loads(message.content) for message in request.messages
+                if message.role == "user" and isinstance(message.content, str)
+                and message.content.startswith('{"data_type":')]
+    assert len(contexts) == 1
+    context = contexts[0]
+    assert context["data_type"] == "chat_reference_context"
     summary = context["profile_context"]["summary"]
     assert "导数定义" in summary and "薄弱点" in summary
     system = next(message.content for message in request.messages if message.role == "system")
     assert "学生画像" in system and summary not in system
-    assert request.messages[-1].role == "user" and request.messages[-1].content == "导数的定义是什么?"
+    assert sum(message.role == "user" and message.content == "导数的定义是什么?" for message in request.messages) == 1
 
     # trace 可见 (与 kb 路径同款 profile 事件, 前端时间线"已加载学情画像")
     profile_events = [t for t in events.get("trace_event", []) if t.get("type") == "profile"]
@@ -768,9 +772,9 @@ async def test_no_kb_no_profile_keeps_bare_prompt(client):
 
     [request] = [request for request in gateway.requests if request.feature == "chat"]
     assert "学生画像" not in request.messages[0].content
-    first_user = next(message for message in request.messages if message.role == "user")
-    assert "current_context" not in json.loads(first_user.content)
-    assert request.messages[-1].role == "user" and request.messages[-1].content == "导数的定义是什么?"
+    assert not any(message.role == "user" and isinstance(message.content, str)
+                   and message.content.startswith('{"data_type":') for message in request.messages)
+    assert sum(message.role == "user" and message.content == "导数的定义是什么?" for message in request.messages) == 1
     assert [t for t in events.get("trace_event", []) if t.get("type") == "profile"] == []
     assert (spy.gets, spy.puts) == (0, 0)
     assert events["done"][0]["session_id"]

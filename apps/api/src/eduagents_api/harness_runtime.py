@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 import weakref
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 from eduagents_core.education.memory import MEMORY_TOOL_POLICY
 from eduagents_core.gateway.base import ChatResult, StreamDelta, message_text
@@ -16,22 +18,10 @@ from psycopg_pool import AsyncConnectionPool
 from sqlalchemy import or_, select, text
 
 from .db import tenant_session
-from .models import Chunk, Document, OrgMember
+from .document_visibility import current_document_grant
+from .models import Chunk, Document, KnowledgeBase
 
 _KINDS = ("qa", "quiz", "plan", "tutor", "chat", "researcher", "planner", "reviewer")
-
-
-async def _evidence_org_ids(state):
-    """Historical checkpoints cannot preserve a revoked organization grant."""
-    tenant = state["tenant_id"]
-    requested = set(state.get("owner_ids") or []) - {tenant}
-    if not requested:
-        return ()
-    user_id = state.get("user_id") or tenant
-    async with tenant_session(user_id) as session:
-        memberships = await session.scalars(select(OrgMember.org_id).where(
-            OrgMember.user_id == uuid.UUID(user_id)))
-        return tuple(str(org) for org in memberships if str(org) in requested)
 
 
 async def section_sources(state, anchor, heading):
@@ -39,13 +29,20 @@ async def section_sources(state, anchor, heading):
     if anchor["kb_id"] not in (state.get("kb_ids") or [state.get("kb_id")]):
         return []
     tenant_id = state["tenant_id"]
-    org_ids = await _evidence_org_ids(state)
-    async with tenant_session(tenant_id, org_ids=org_ids) as session:
+    viewer = state.get("user_id") or tenant_id
+    owners = state.get("owner_ids") or [tenant_id]
+    org_ids = tuple(set(owners) - {viewer})
+    async with tenant_session(viewer, org_ids=org_ids) as session:
         rows = (await session.scalars(
-            select(Chunk).join(Document, Document.id == Chunk.doc_id).where(
+            select(Chunk).join(Document, Document.id == Chunk.doc_id).join(
+                KnowledgeBase, KnowledgeBase.id == Document.kb_id).where(
+                current_document_grant(viewer), Document.tenant_id == KnowledgeBase.tenant_id,
+                Document.tenant_id.in_([uuid.UUID(str(owner)) for owner in owners]),
                 Document.id == uuid.UUID(anchor["doc_id"]),
                 Document.kb_id == uuid.UUID(anchor["kb_id"]),
                 Chunk.parent_id.isnot(None),
+                Document.published_version > 0,
+                Chunk.document_version == Document.published_version,
                 or_(Chunk.heading_path == heading, Chunk.heading_path.startswith(f"{heading} > ", autoescape=True)),
             ).order_by(Chunk.heading_path, Chunk.id).limit(20)
         )).all()
@@ -71,14 +68,17 @@ async def validate_evidence(state, items):
     tenant = state["tenant_id"]
     owners = state.get("owner_ids") or [tenant]
     kb_ids = state.get("kb_ids") or [state.get("kb_id")]
-    org_ids = await _evidence_org_ids(state)
-    async with tenant_session(tenant, org_ids=org_ids) as session:
-        rows = (await session.execute(select(Chunk, Document.version, Document.kb_id).join(
+    viewer = state.get("user_id") or tenant
+    org_ids = tuple(set(owners) - {viewer})
+    async with tenant_session(viewer, org_ids=org_ids) as session:
+        rows = (await session.execute(select(Chunk, Document.published_version, Document.kb_id).join(
             Document, Document.id == Chunk.doc_id
-        ).where(Chunk.id.in_(candidates), Chunk.parent_id.isnot(None),
+        ).join(KnowledgeBase, KnowledgeBase.id == Document.kb_id).where(Chunk.id.in_(candidates), Chunk.parent_id.isnot(None),
+                current_document_grant(viewer), Document.tenant_id == KnowledgeBase.tenant_id,
+                Document.published_version > 0, Chunk.document_version == Document.published_version,
                 Chunk.tenant_id == Document.tenant_id,
-                Document.tenant_id.in_([uuid.UUID(owner) for owner in owners]),
-                Document.kb_id.in_([uuid.UUID(kb) for kb in kb_ids if kb])))).all()
+                Document.tenant_id.in_([uuid.UUID(str(owner)) for owner in owners]),
+                Document.kb_id.in_([uuid.UUID(str(kb)) for kb in kb_ids if kb])))).all()
         valid = []
         for chunk, version, kb_id in rows:
             item = candidates[chunk.id]
@@ -97,9 +97,10 @@ async def validate_evidence(state, items):
 
 
 class PostgresTaskStore:
-    def __init__(self, pool, child_slots=None):
+    def __init__(self, pool, child_slots=None, *, lock_timeout=180):
         self.pool = pool
         self.child_slots = child_slots
+        self.lock_timeout = lock_timeout
         self._save_locks = weakref.WeakValueDictionary()
 
     async def ensure_context(self, state):
@@ -111,6 +112,11 @@ class PostgresTaskStore:
         from .memory_context import check_context
 
         return await check_context(state)
+
+    async def register_profile_context(self, state, *, used=None):
+        from .memory_context import register_profile_context
+
+        return await register_profile_context(state, used=used)
 
     async def load(self, thread_id, *, check_running=False):
         _, user_id, _ = HarnessRuntime.parse_thread_id(thread_id)
@@ -177,6 +183,7 @@ class PostgresTaskStore:
                     dependency_tracking=harness_sessions.dependency_tracking OR EXCLUDED.dependency_tracking,
                     context_invalidated=false
                 WHERE harness_sessions.user_id=EXCLUDED.user_id AND harness_sessions.context_generation=EXCLUDED.context_generation
+                    AND (harness_sessions.state->>'_thread_lock_owner') IS NOT DISTINCT FROM (EXCLUDED.state->>'_thread_lock_owner')
                 RETURNING context_generation
             """),
                 {
@@ -199,32 +206,144 @@ class PostgresTaskStore:
             )
             if outcome.scalar_one_or_none() is None:
                 from .memory_context import invalidated
+                from .models import HarnessSession
+                current = await session.get(HarnessSession, thread_id)
+                if current is not None and current.context_generation == record.state.get("_context_generation", 1):
+                    from eduagents_core.gateway.base import GatewayError
+                    from eduagents_core.runtime_resources import metrics
 
+                    metrics.increment("thread_lock_stale_write")
+                    raise GatewayError("HARNESS_THREAD_LOCK_LOST", "任务执行锁已失效，请恢复任务")
                 raise invalidated()
+            if kind == "plan" and record.status == "completed" and record.state.get("plan_confirmed"):
+                from .plan_publication import capture_confirmation
+
+                await capture_confirmation(session, uuid.UUID(user_id), uuid.UUID(user_id),
+                                           uuid.UUID(thread_id.rsplit(":", 1)[-1]), record.state)
 
     @asynccontextmanager
     async def lock(self, thread_id):
+        from eduagents_core.runtime_resources import metrics
+
+        started, entered = time.monotonic(), False
+        metrics.gauge("thread_lock_waiting", metrics.gauges.get("thread_lock_waiting", 0) + 1)
+        try:
+            async with self._thread_lock(thread_id):
+                entered = True
+                metrics.gauge("thread_lock_waiting", metrics.gauges["thread_lock_waiting"] - 1)
+                metrics.gauge("thread_lock_active", metrics.gauges.get("thread_lock_active", 0) + 1)
+                metrics.observe("thread_lock_wait", (time.monotonic() - started) * 1000)
+                metrics.increment("thread_lock_acquired")
+                try:
+                    yield
+                finally:
+                    metrics.gauge("thread_lock_active", metrics.gauges["thread_lock_active"] - 1)
+        finally:
+            if not entered:
+                metrics.gauge("thread_lock_waiting", metrics.gauges["thread_lock_waiting"] - 1)
+                metrics.observe("thread_lock_wait", (time.monotonic() - started) * 1000)
+
+    @asynccontextmanager
+    async def _thread_lock(self, thread_id):
         async with self.pool.connection() as connection:
+            from eduagents_core.gateway.base import GatewayError
+
+            watcher = None
+            lost = asyncio.Event()
+            primary = None
+            acquired = False
             try:
-                await connection.execute(
-                    "SELECT pg_advisory_lock(hashtextextended(%s, 0))", (thread_id,)
-                )
+                async with asyncio.timeout(self.lock_timeout):
+                    await connection.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (thread_id,))
+                acquired = True
+                await self._claim_thread(thread_id)
+                owner = asyncio.current_task()
+
+                async def watch_connection():
+                    try:
+                        while True:
+                            await asyncio.sleep(1)
+                            await connection.execute("SELECT 1")
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        from eduagents_core.logging import get_logger
+                        from eduagents_core.runtime_resources import metrics
+
+                        metrics.increment("thread_lock_connection_lost")
+                        get_logger("harness_runtime").warning("harness_thread_connection_lost",
+                                                              thread_id=thread_id, error=type(exc).__name__)
+                        lost.set()
+                        if owner is not None:
+                            owner.cancel()
+
+                watcher = asyncio.create_task(watch_connection())
                 yield
-            except asyncio.CancelledError:
-                await connection.close()
+            except BaseException as exc:
+                primary = exc
+                try:
+                    await asyncio.shield(connection.close())
+                except BaseException:
+                    from eduagents_core.logging import get_logger
+
+                    get_logger("harness_runtime").exception("harness_thread_connection_close_failed", thread_id=thread_id)
+                if isinstance(exc, TimeoutError) and not acquired:
+                    raise GatewayError("HARNESS_THREAD_LOCK_TIMEOUT", "任务锁等待超时，请稍后恢复") from exc
+                if isinstance(exc, asyncio.CancelledError) and lost.is_set():
+                    raise GatewayError("HARNESS_THREAD_LOCK_LOST", "任务执行锁连接已断开，请恢复任务") from exc
                 raise
             finally:
+                if watcher is not None:
+                    watcher.cancel()
+                    await asyncio.gather(watcher, return_exceptions=True)
                 if not connection.closed:
-                    await connection.execute(
-                        "SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (thread_id,)
-                    )
+                    try:
+                        await asyncio.shield(connection.execute(
+                            "SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (thread_id,)))
+                    except BaseException as exc:
+                        from eduagents_core.logging import get_logger
+                        from eduagents_core.runtime_resources import metrics
+
+                        metrics.increment("thread_lock_unlock_failed")
+                        get_logger("harness_runtime").warning("harness_thread_unlock_failed", error=type(exc).__name__)
+                        try:
+                            await asyncio.shield(connection.close())
+                        except BaseException:
+                            from eduagents_core.logging import get_logger
+
+                            get_logger("harness_runtime").exception("harness_thread_unlock_close_failed", thread_id=thread_id)
+                        if primary is None:
+                            raise GatewayError("HARNESS_THREAD_LOCK_LOST", "任务执行锁已失效，请恢复任务") from exc
+
+    async def _claim_thread(self, thread_id):
+        from .learner_memory import lock_memory
+        from .models import HarnessSession
+
+        kind, user_id, _local = HarnessRuntime.parse_thread_id(thread_id)
+        uid = uuid.UUID(user_id)
+        async with tenant_session(uid) as session:
+            await lock_memory(session, uid)
+            row = await session.get(HarnessSession, thread_id)
+            if row is None:
+                row = HarnessSession(thread_id=thread_id, tenant_id=uid, user_id=uid, kind=kind,
+                                     state={}, dependency_tracking=True)
+                session.add(row)
+            if row.user_id != uid:
+                raise ValueError("harness owner mismatch")
+            row.state = {**(row.state or {}), "_thread_lock_owner": uuid.uuid4().hex}
+            if row.status == "running":
+                row.status = "failed"
+                row.state = {**row.state, "failure_code": "HARNESS_INTERRUPTED"}
 
 
 class HarnessRuntime:
     def __init__(self, settings, deps):
         self.settings, self.deps = settings, deps
         self._pool = None
-        self._slots = asyncio.Semaphore(settings.harness_max_concurrency)
+        from eduagents_core.runtime_resources import TaskAdmission
+
+        self._slots = TaskAdmission(settings.harness_max_concurrency, settings.harness_max_waiting_tasks,
+                                    settings.harness_queue_timeout_seconds)
         self._child_slots = asyncio.Semaphore(settings.agent_collaboration_max_parallel)
         self._store = None
         self._active = {}
@@ -241,7 +360,9 @@ class HarnessRuntime:
             kwargs={"autocommit": True},
         )
         await self._pool.open()
-        self._store = PostgresTaskStore(self._pool, self._child_slots)
+        self._store = PostgresTaskStore(self._pool, self._child_slots,
+                                       lock_timeout=(getattr(self.settings, "harness_thread_lock_timeout_seconds", None)
+                                                     or self.settings.harness_timeout_seconds))
 
     async def stop(self):
         active = {task for tasks in self._active.values() for task in tasks}
@@ -276,14 +397,14 @@ class HarnessRuntime:
                  "native_session_id": r["native_session_id"], "summary": "计划关联的练习" if r["kind"] == "quiz" else "计划关联的分级辅导"} for r in rows]
 
     async def run_task(self, kind, thread_id, payload=None, *, resume=None):
-        async with self._activity(thread_id), self._slots:
+        async with self._activity(thread_id), self._slots.slot():
             task = await self.task_for(kind, thread_id, payload)
             return await task.run(
                 thread_id, payload, resume=resume
             )
 
     async def stream_task(self, kind, thread_id, payload=None, *, resume=None, retry=False):
-        async with self._activity(thread_id), self._slots:
+        async with self._activity(thread_id), self._slots.slot():
             task = await self.task_for(kind, thread_id, payload)
             async for event in task.stream(thread_id, payload, resume=resume, retry=retry):
                 yield event
@@ -314,17 +435,23 @@ class HarnessRuntime:
                 await self._store.save(thread_id, record)
             return record
 
-    async def stream_chat(self, req, *, thread_id, gateway=None, kb_ids=(), context_state=None, current_context=()):
-        async with self._slots, self._store.lock(thread_id):
+    async def stream_chat(self, req, *, thread_id, gateway=None, kb_ids=(), context_state=None,
+                          current_context=(), profile_context_used=False, unpersonalized_context=()):
+        async with self._activity(thread_id), self._slots.slot(), self._store.lock(thread_id):
             record = await self._store.load(thread_id)
             if record.state.get("user_id", req.user_id) != req.user_id:
                 raise ValueError("harness owner mismatch")
             record.state.update(user_id=req.user_id, tenant_id=req.tenant_id,
                                 kb_ids=list(kb_ids), _context_thread_id=thread_id)
             memory_changed = await refresh_memory_context(self.deps, record, context=self._store)
+            profile_admitted = await self._store.register_profile_context(record.state, used=profile_context_used)
+            if profile_context_used and not profile_admitted:
+                req = replace(req, messages=(*[message for message in req.messages[:-1] if message not in current_context],
+                                             *unpersonalized_context, req.messages[-1]))
+                current_context = unpersonalized_context
             if context_state is not None:
                 context_state.update({key: record.state[key] for key in
-                                      ("_context_thread_id", "_context_generation", "user_id", "tenant_id")
+                                      ("_context_thread_id", "_context_generation", "_thread_lock_owner", "user_id", "tenant_id")
                                       if key in record.state})
             if (
                 record.status == "completed"
@@ -356,6 +483,7 @@ class HarnessRuntime:
                 gateway or self.deps.gateway,
                 timeout=self.settings.harness_timeout_seconds,
                 max_calls=self.settings.harness_max_model_calls,
+                settings=self.settings,
             ) as runtime:
                 check = getattr(self.deps.memory, "check_context", None) or self._store.check_context
                 if check is not None:
@@ -372,6 +500,7 @@ class HarnessRuntime:
                     drop_prior_history=bool(record.state.get("_memory_context_rebuild")),
                     current_context=current_context,
                 )
+                primary_error = None
                 try:
                     async for item in runtime.stream_chat(req):
                         if isinstance(item, ChatResult):
@@ -380,12 +509,30 @@ class HarnessRuntime:
                             record.status = "completed"
                             record.state.update(answer=item.text, result=asdict(item))
                         yield item
+                except BaseException as exc:
+                    primary_error = exc
+                    raise
                 finally:
-                    await runtime.close()
+                    from eduagents_core.logging import get_logger
+                    from eduagents_core.runtime_resources import metrics
+
+                    try:
+                        await runtime.close()
+                    except BaseException as exc:
+                        if primary_error is None:
+                            raise
+                        metrics.increment("harness_secondary_close_failed")
+                        get_logger("harness").error("harness_secondary_close_failed", error_type=type(exc).__name__)
                     record.native_archive = runtime.native_archive or record.native_archive
                     if record.status == "running":
                         record.status = "failed"
-                    await self._store.save(thread_id, record)
+                    try:
+                        await self._store.save(thread_id, record)
+                    except BaseException as exc:
+                        if primary_error is None:
+                            raise
+                        metrics.increment("harness_secondary_save_failed")
+                        get_logger("harness").error("harness_secondary_save_failed", error_type=type(exc).__name__)
 
     @staticmethod
     def thread_id(kind, user_id, local_id):

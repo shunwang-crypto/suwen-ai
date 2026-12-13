@@ -276,7 +276,8 @@ async def test_compaction_keeps_nested_dependencies_and_global_disable_spares_em
         changed = await runtime.load_task(thread)
         assert changed.state["_context_generation"] == 2 and not changed.native_archive
         # Register a remaining dependency to test the wider memory-off scope.
-        state = {"user_id": user, "tenant_id": user, "_context_thread_id": thread}
+        state = {"user_id": user, "tenant_id": user, "_context_thread_id": thread,
+                 "_thread_lock_owner": changed.state["_thread_lock_owner"]}
         await ensure_context(state)
         await register_dependencies(state, {"memories": [observation(ids[2])]})
         assert (await client.post("/api/preferences/personalization", headers=headers, json={"enabled": False})).status_code == 200

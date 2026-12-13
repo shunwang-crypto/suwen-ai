@@ -58,6 +58,8 @@ RUNTIME_TABLES = (
     "assessment_answers",
     "learning_events",
     "plans",
+    "plan_publication_heads",
+    "plan_publication_intents",
     "plan_resources",
     "plan_adjustments",
     "plan_concepts",

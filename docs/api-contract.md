@@ -83,6 +83,7 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 | GET | /api/admin/users?query=...&limit=... | 仅管理员；邮箱精确优先并支持安全前缀查询；query 至少 3 个字符；仅返回用户身份、角色、状态、注册时间和字符串额度余额 |
 | POST | /api/admin/users/{user_id}/wallet-adjust | 仅管理员；`{delta, note, reference}`；delta 必须是字符串、非零、-1000 至 1000 且最多 4 位小数；同一用户同一 reference 重试返回原结果，若参数不同返回 `409 WALLET_ADJUST_REFERENCE_CONFLICT` |
 | GET | /api/admin/vector-reconcile?kb_id=...&include_all=... | 仅管理员。比较 PG child chunk 与当前向量库的 `(tenant_id,kb_id,point_id)`。只读元数据。检索栈不可用时 `503 retrieval_stack_unavailable` |
+| GET | /api/admin/runtime-metrics | 仅管理员；当前 API 进程的计数、活动/等待数、耗时分位数、连接池和供应商尝试比例；不是跨进程或长期监控 |
 
 调额使用 Decimal，并在同一个数据库事务内锁定钱包账户、写入 `admin_adjust` 流水和更新余额。
 `(user_id, ref)` 的条件唯一索引由 0015 migration 提供，保证并发请求最多一次真正入账。
@@ -98,6 +99,10 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 扫描只取 point ID 与 tenant/kb/doc 标识，不读向量或正文。默认只返回有问题的库，
 `include_all=true` 才带上一致的。单库查询（带 `kb_id`）仍从全局元数据扫描中过滤目标 KB，
 因此能识别该 KB 的 extra/orphan；单个库出错记入 `errors` 而不中断整体扫描。
+
+向量一致性以 `Document.published_version` 对应的已完成子块为期望点集；构建中和旧代际的
+物理点可在异步清理完成前存在，不能当作可引用资料。指标端点实现见
+[ops](../apps/api/src/eduagents_api/routers/ops.py)，样本窗口最多 1024 条。
 
 
 ### 用户自带 DeepSeek 模型（0017）
@@ -134,6 +139,19 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 不会取消生成；任务会在 API 进程内继续。只有调用 `POST /api/chat/runs/{run_id}/stop`
 才会主动取消。返回原会话时，客户端先查询 `/run`，任务结束后重新读取历史消息。
 
+聊天订阅超过 `CHAT_EVENT_BUFFER_SIZE/CHAT_EVENT_BUFFER_CHARS` 时，发送
+`error {code:"CHAT_SUBSCRIBER_TOO_SLOW"}` 并结束订阅；后台任务继续保存结果，客户端按上述
+流程查询。教育任务进度默认最多 128 事件/4 MiB，溢出发送 `HARNESS_STREAM_OVERFLOW`，
+停止进度输出但继续完成检查点/终态；物理取消教育任务订阅仍传播取消。SSE 缓存不提供断点重放。
+
+Harness、模型、检索分别有活动和等待上限，满队列/超时使用
+`HARNESS_OVERLOADED/HARNESS_QUEUE_TIMEOUT`、`MODEL_OVERLOADED/MODEL_QUEUE_TIMEOUT`、
+`RETRIEVAL_OVERLOADED/RETRIEVAL_QUEUE_TIMEOUT`；首帧前返回 503 和 `Retry-After`。
+供应商共享配额不足或超长 Retry-After 返回 429
+`PROVIDER_RATE_LIMITED/UPSTREAM_RATE_LIMITED`，强制配额协调不可用为 503
+`PROVIDER_QUOTA_UNAVAILABLE`；模型输入加输出预算超限为 400 `MODEL_CONTEXT_LIMIT`。
+SSE 已开始时错误通过 `error` 事件下发，可带 `retry_after_seconds`，HTTP 状态无法再改变。
+
 `mode` 为 `fast | think | web | research`：`think` 固定走 strong 模型且只返回最终答案；
 `web` 强制进入网页搜索路径，`research` 同时启用 strong 思考模型与网页检索。
 `research` 由原生 Agent 根据资料缺口决定补查或提交，单 turn 最多 8 次新查询，每次工具
@@ -159,9 +177,9 @@ RRF、精排和最终候选 ID；仅检索的置信/拒答代理与问答实际�
 | GET | /api/kb | 课程列表；每项带 `summary`：资料就绪/处理中/失败数、题目核验数、最近计划进度、最近活动时间与确定性 `next_action` |
 | DELETE | /api/kb/{id} | 删库 + 异步物理清理（向量/对象） |
 | POST | /api/kb/{id}/documents | multipart 上传，校验后缀、魔数和配额，同库同哈希幂等。可选查询参数 `enrichment=semantic\|headings`，默认 semantic。headings 将子块绑定到教材章节知识点，后续可手动请求语义增强 |
-| GET | /api/kb/{id}/documents | 文档列表（含两阶段状态机 status/error_msg） |
+| GET | /api/kb/{id}/documents | 文档列表（含 status/error_msg、当前构建 `version` 与可检索 `published_version`） |
 | DELETE | /api/kb/{id}/documents/{doc} | 删除文档并异步清理向量与对象 |
-| POST | /api/kb/{id}/documents/{doc}/reindex | 重新摄取 |
+| POST | /api/kb/{id}/documents/{doc}/reindex | 新增构建代际并重新摄取；新索引发布前保留旧发布内容 |
 | POST | /api/kb/{id}/documents/{doc}/re-enrich | 重新触发知识增强；返回 `{status: queued|already_running, job_id?}`。任务绑定提交时的 `Document.version` 与 job claim；重建索引或删除资料会使旧任务失效。已增强文档采用 stale-while-revalidate，刷新失败仍保留旧内容 |
 | GET | /api/kb/{id}/documents/{doc}/chunks | 分块预览器（text/页码/heading_path/向量化状态） |
 | POST | /api/kb/{id}/debug/retrieve | 返回 Dense/BM25 召回、融合与重排列表；`retrieval_errors` 保留单路失败原因，`retrieval_timings_ms` 记录阶段耗时。启用本地引文选择时，`evidence_model_calls` 和 `evidence_wall_ms` 记录该阶段的模型请求次数和耗时 |
@@ -175,8 +193,15 @@ PDF 摄取逐页分类为 `native_text/scanned/mixed/failed`。完整可信文�
 `Document.recognition_meta_json` 只保存页码、分类、状态、字符/图片计数、是否使用视觉及有界
 错误码，不保存全文、渲染图片或模型原始响应。文档状态新增 `recognizing` 和
 `partial_ready`；单页失败时其余页继续分块、索引并显示失败页码，全部页面失败则不生成
-Chunk/向量。重试先清理本文档旧向量与 Chunk，并在落库和向量写入前后重新确认 Document
-仍存在。引用继续使用 Chunk 的真实 `page_start/page_end`。
+Chunk/向量。`0047` 后重建只替换本次构建代际的分块，已发布代际保留到新子块全部完成索引并
+事务性切换 `published_version`；失败仍可读旧发布，首次失败无可检索内容。分块预览、下载定位、
+检索候选和引用只认发布代际，继续使用真实 `page_start/page_end`。旧向量可能暂存，但
+[PG 来源核验](../apps/api/src/eduagents_api/document_visibility.py)会排除已删除/未发布/版本或原文
+不一致的点，并有限扩召有效候选；旧 payload 无版本字段时仍须匹配当前 PG 来源。
+
+上传/网页导入在文档事务中记录摄取意图，文件保存后投递稳定 job ID；投递故障保留待恢复文档，
+不把已保存上传当作成功索引。[恢复扫描](../apps/worker/src/eduagents_worker/document_recovery.py)
+核验原件并恢复队列/过期 claim，错误在 `error_msg` 和有界摄取元数据中可见。
 
 机构库：
 - `GET /api/kb` 每项新增 `owner_type/org_id/org_name/writable`；机构库写端点
@@ -221,7 +246,9 @@ Chunk/向量。重试先清理本文档旧向量与 Chunk，并在落库和向�
   `/api/chat` 不再注入画像摘要、`/api/quiz from_weak_points` 与 `weak-points` 预览返回空、
   开场卡不再引用软抑制条目；**豁免清单**：未成年判定、内容审核、掌握度计算永不受此开关
   影响；同时停止自动记忆提取，重新开启只提取之后的新消息，历史记忆仍保留。
-  切换即失效画像缓存，并按 Memory 依赖使相关原生上下文失效。
+  切换即失效画像缓存，并按 Memory ID/版本依赖及画像使用标记使相关原生上下文换代；
+  无 Memory 依赖但已注入画像的会话也受关闭开关约束，未知旧归档保守重建。旧请求返回
+  `HARNESS_CONTEXT_INVALIDATED`，不得回写新代际；已发送 token 和原聊天历史不撤回。
 - `GET /api/profile/insights` 返回最多 100 条（全部保留记录），含 `session_id`、
   `source_message_id`、`observed_at`、`expires_at`、`updated_at`、`revision`、
   `user_corrected`、`status: active|obsolete`、`suppressed` 与
@@ -308,6 +335,17 @@ Guided 草案的 `goal_analysis.requirement_coverage` 记录学生明确提出�
 计划详情和任务 `toggle/complete` 响应共享单调递增的 `version`。任务状态、完成证据、
 计划归档、结构调整或概念重新关联实际发生变化时，在计划行锁事务内递增版本；
 相同状态重复置位或相同完成证据重放不递增。前端忽略较旧版本的响应，刷新时保留仍在提交的任务状态。
+
+计划确认的 [发布意图](../apps/api/src/eduagents_api/plan_publication.py)由 `0046` 持久化，
+与已确认任务状态同事务提交；只有通过领域校验的用户确认才分配新的用户确认代际。
+后来确认的计划会取代较早待发布意图，后台保存先后不能反转确认顺序。发布事务保存正式 Plan、
+资源及唯一 active 状态，重复请求返回已保存结果。临时保存失败返回 `PLAN_SAVE_FAILED`，
+分钟级 Worker 可在当前账号/课程授权下有限恢复，客户端应查询计划与 thread 状态，避免另建重复计划。
+`PLAN_CONFIRMATION_SUPERSEDED` 表示被更新确认取代；`PLAN_CONFIRMATION_CONFLICT` 表示同一
+意图内容不符；`PLAN_CONFIRMATION_REQUIRED` 要求再次明确确认；`PLAN_DELETED` 阻止已删除
+正式计划被旧重放复活。其他业务拒绝为 `PLAN_SAVE_REJECTED`，停止自动补偿。
+旧正式 Plan 保持可读/幂等，旧 completed 确认检查点没有可还原的确认顺序，迁移后必须通过
+`POST /api/threads/{id}/resume` 的 `{value:{approved:true}}` 重新确认，不能自动发布。
 
 作答前信心的五级概率映射固定为 `0.1/0.3/0.5/0.7/0.9`。高信心答错率只统计概率
 `>=0.7` 的样本；Brier 分数和该比率均只描述预测校准，不评价学习能力。跳过预测时不写

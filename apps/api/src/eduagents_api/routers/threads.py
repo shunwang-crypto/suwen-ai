@@ -215,8 +215,11 @@ async def stream_task_run(
                             raise
                         except HTTPException as exc:
                             if exc.status_code < 500:
+                                publication_codes = {"PLAN_CONFIRMATION_SUPERSEDED", "PLAN_CONFIRMATION_REQUIRED",
+                                                     "PLAN_CONFIRMATION_CONFLICT", "PLAN_DELETED"}
                                 raise GatewayError(
-                                    "PLAN_SAVE_REJECTED", "课程或计划已变更，请检查学习范围后重新制定"
+                                    exc.detail if isinstance(exc.detail, str) and exc.detail in publication_codes else "PLAN_SAVE_REJECTED",
+                                    "确认意图或课程已变更，请检查当前计划后重新制定"
                                 ) from exc
                             raise GatewayError("PLAN_SAVE_FAILED", "计划已确认，暂时无法保存") from exc
                         except Exception as exc:
@@ -287,6 +290,15 @@ async def resume_thread(
         raise HTTPException(status_code=404, detail="NOT_FOUND")  # 不泄漏存在性
     if kind not in {"plan", "quiz", "qa", "tutor", "chat"}:
         raise HTTPException(status_code=404, detail="NOT_FOUND")
+    if kind == "plan" and body.value.get("approved") is True:
+        from ..models import PlanPublicationIntent
+        from ..plan_publication import prepare_publication
+
+        async with tenant_session(ctx.tenant_id) as session:
+            intent = await session.get(PlanPublicationIntent, uuid.UUID(_local))
+        if intent is not None and intent.status == "needs_confirmation":
+            record = await runtime.load_task(thread_id)
+            await prepare_publication(ctx, _local, record.state, reaffirm_legacy=True)
     return await stream_task_run(runtime, kind, thread_id, ctx, None, resume=body.value)
 
 
@@ -329,6 +341,15 @@ async def task_agents(thread_id: str, request: Request, ctx: AuthContext = Depen
             {"status": "saved", "plan_id": str(saved.id), "kb_id": str(saved.kb_id) if saved.kb_id else None}
             if saved else {"status": "pending"}
         )
+        if saved is None:
+            from ..models import PlanPublicationIntent
+
+            async with tenant_session(ctx.tenant_id) as session:
+                intent = await session.get(PlanPublicationIntent, plan_id)
+            if intent is not None and intent.status == "needs_confirmation":
+                result["plan_delivery"] = {"status": "pending", "confirmation_required": True}
+            elif intent is not None and intent.status in {"superseded", "rejected"}:
+                result["plan_delivery"] = {"status": intent.status, "error_code": intent.error_code}
     return result
 
 
