@@ -314,7 +314,7 @@ class HarnessRuntime:
                 await self._store.save(thread_id, record)
             return record
 
-    async def stream_chat(self, req, *, thread_id, gateway=None, kb_ids=(), context_state=None):
+    async def stream_chat(self, req, *, thread_id, gateway=None, kb_ids=(), context_state=None, current_context=()):
         async with self._slots, self._store.lock(thread_id):
             record = await self._store.load(thread_id)
             if record.state.get("user_id", req.user_id) != req.user_id:
@@ -370,6 +370,7 @@ class HarnessRuntime:
                     handlers=memory_tools.handlers,
                     extra_policy=f"\n{MEMORY_TOOL_POLICY}" if self.deps.memory else "",
                     drop_prior_history=bool(record.state.get("_memory_context_rebuild")),
+                    current_context=current_context,
                 )
                 try:
                     async for item in runtime.stream_chat(req):

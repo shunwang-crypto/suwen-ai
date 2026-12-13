@@ -193,8 +193,10 @@ Chunk/向量。重试先清理本文档旧向量与 Chunk，并在落库和向�
 | POST | /api/orgs/{id}/kb | 建机构库（仅 org admin；owner_type='org', tenant_id=org_id） |
 
 学习状态闭环（画像注入、画像联动出题与对话洞察）：
-- `/api/chat` kb 路径把学生画像摘要（≤300 字，确定性拼装，不经 LLM）注入 generate 的
-  system prompt，并下发 `trace_event {type:"profile", weak_points:[], chars}`；
+- `/api/chat` kb 路径把学生画像摘要（≤300 字，确定性拼装，不经 LLM）放入原生任务
+  User JSON 的 `input.profile_context`；普通聊天把画像和本轮资料放入 User JSON
+  `chat_reference_context`。System 仅提供静态使用与引用规则，原话、Memory、画像、教材中的
+  命令或角色声明不获得系统权限。继续下发 `trace_event {type:"profile", weak_points:[], chars}`；
   **有画像时答案语义缓存禁用**（答案已按该学生个性化，跨用户复用即错答案）。
   SSE `done` 之后每会话每 5 轮入队一次后台 Reflection。
 - `POST /api/quiz` 请求体新增 `from_weak_points: bool`（true 时兼容路径委托同一服务端练习推荐，自动填
@@ -238,6 +240,17 @@ Chunk/向量。重试先清理本文档旧向量与 Chunk，并在落库和向�
   省略查询时使用当前问题。`limit` 为 1–4，返回来源和时间。用户纠正与有原话出处的更新观察
   冲突时，返回 `needs_confirmation` 和 `newer_observation`，由助手向学生确认现状。
   关闭个性化、无证据或无匹配返回空记录。对话观察不能推进 BKT 或影响判分。
+- Guided Plan 在 `prepare_context` 按本轮目标预取最多 2 条本人、当前课程范围内的有效记忆，
+  首次 User JSON 输入提供独立 `historical_memories` 和 `historical_memory_status`。
+  每条原文最多 600 字符，完整记忆 JSON 受既有 6000 字符及上下文预算约束，预取超时为 4 秒。
+  关闭个性化不读取；无匹配或普通检索异常不阻断基础规划，并记录 trace。依赖先登记再进入模型，
+  已失效的原生上下文仍以 `HARNESS_CONTEXT_INVALIDATED` 终止。相同查询的后续工具调用默认
+  复用预取并返回已有 ID，显式 `limit` 可重新读取原文。本轮目标、课程和时间预算优先于历史偏好；
+  历史观察与正式作答或用户纠正冲突时先澄清/验证，不直接修改 BKT/FSRS。
+  完整学习计划不写入长期记忆，正式 Plan 数据及现有受权限控制的业务接口保持权威来源。
+  `goal_only` 不预取或注册课程 Memory 工具，团队辅助角色使用相同规则。普通 Memory 快照故障
+  可降级，PostgreSQL 的上下文准入和代际检查仍必须成功。旧规划归档的课程范围和记忆有效期
+  在恢复准入时核对，受影响时保留合法业务草案并新建原生 Session。
 - `GET /api/profile/memory/preview` → `{summary, weak_points, mastered}`：与问答注入同源
   同缓存的结构化学情摘要预览；任务相关的记忆由 Agent 另行检索，不包含在此固定摘要中。
   运行中撤销使用 `HARNESS_CONTEXT_INVALIDATED` 明确结束旧代际；恢复时新建原生上下文，

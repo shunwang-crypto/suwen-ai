@@ -9,7 +9,7 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 
-from ..gateway.base import ChatRequest, GatewayError, Tier
+from ..gateway.base import BudgetExceeded, ChatRequest, GatewayError, Tier
 from .gateway import HarnessGateway
 
 
@@ -39,13 +39,30 @@ class MemoryTaskStore:
             yield
 
 
-async def refresh_memory_context(deps, record, *, context=None):
+async def refresh_memory_context(deps, record, *, context=None, optional_snapshot=False):
     service = deps.memory or context
     if service is None or (deps.memory is None and not hasattr(service, "ensure_context")):
         return False
     admission = getattr(service, "ensure_context", None)
     context = await admission(record.state) if admission is not None else {}
-    current = await deps.memory.snapshot(record.state) if deps.memory is not None else {}
+    current = {}
+    if deps.memory is not None:
+        try:
+            if optional_snapshot:
+                async with asyncio.timeout(4):
+                    current = await deps.memory.snapshot(record.state)
+            else:
+                current = await deps.memory.snapshot(record.state)
+        except BudgetExceeded:
+            raise
+        except GatewayError as exc:
+            if not optional_snapshot or exc.code == "HARNESS_CONTEXT_INVALIDATED":
+                raise
+            current = {"unavailable": True, "error": exc.code}
+        except Exception as exc:
+            if not optional_snapshot:
+                raise
+            current = {"unavailable": True, "error": type(exc).__name__}
     previous = record.state.get("_memory_context") or {}
     # Global policy revision only invalidates stale extraction workers. The
     # persisted per-session generation decides whether native context changes.
@@ -119,7 +136,8 @@ class AgentTask:
             messages = incoming.pop("messages", [])
             record.state.update(incoming)
             record.state["_context_thread_id"] = thread_id
-            if await refresh_memory_context(self.deps, record, context=self.store):
+            if await refresh_memory_context(self.deps, record, context=self.store,
+                                            optional_snapshot=self.kind in {"plan", "planner", "researcher", "reviewer"}):
                 duplicate = False
             emit({"kind": "context", "state": {key: record.state[key] for key in
                   ("_context_thread_id", "_context_generation", "user_id", "tenant_id")
@@ -136,6 +154,9 @@ class AgentTask:
                 request_id or uuid.uuid4().hex if not duplicate else record.state["_active_request"]
             )
             record.state["trace"] = []
+            if (record.state.get("_memory_context") or {}).get("unavailable"):
+                record.state["trace"].append({"type": "memory_prefetch", "phase": "admission", "status": "unavailable",
+                                              "error": record.state["_memory_context"]["error"], "count": 0})
             record.native_session_id = (
                 record.native_session_id
                 or uuid.uuid5(uuid.NAMESPACE_URL, f"eduagents:{thread_id}").hex

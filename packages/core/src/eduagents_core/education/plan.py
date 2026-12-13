@@ -875,6 +875,15 @@ class PlanTools(EducationTools):
     max_tokens = 10000
     phased_draft = False
 
+    def add_memory_search(self, *, default_query=""):
+        # Goal-only planning has no course grant and cannot consume historical
+        # course observations. Keep user-level memory tools in other tasks.
+        if self.state.get("plan_mode") == "goal_only" or not (
+            self.state.get("kb_id") or self.state.get("kb_ids")
+        ):
+            return
+        super().add_memory_search(default_query=default_query)
+
     def __init__(self, deps, record, emit):
         super().__init__(deps, record, emit)
         self.add_learning_context()

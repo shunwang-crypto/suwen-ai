@@ -200,7 +200,11 @@ async def test_chat_entry_points_recall_the_same_memory_and_ratings_keep_origina
     assert response.status_code == 200
     [done] = [data for event, data in events(response) if event == "done"]
     assert done["session_id"] != old_session
-    assert any("严谨、详尽" in m.content for m in direct.requests[0].messages if m.role == "system")
+    assert all("严谨、详尽" not in m.content for m in direct.requests[0].messages if m.role == "system")
+    profile = next(json.loads(m.content)["profile_context"] for m in direct.requests[0].messages
+                   if m.role == "user" and isinstance(m.content, str)
+                   and m.content.startswith('{"data_type":'))
+    assert "严谨、详尽" in profile["summary"]
 
     assert (await client.put("/api/preferences", headers=headers, json={
         "explanation_style": "analogy", "verbosity": "concise",

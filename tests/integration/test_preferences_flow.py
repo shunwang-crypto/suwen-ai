@@ -1,8 +1,8 @@
 """用户偏好全链路集成测试 (Wave-P2 P2-3/P2-4, G8)。
 
 - PUT/GET /api/preferences 往返 (upsert + 整资源替换 + 清空) 与入参校验 422;
-- 偏好 e2e 注入 qa prompt: PUT 偏好后直连问答 (无 kb) 的 system prompt
-  含偏好段 (兴趣/目标/讲解偏好) 与兴趣情境化指令 (Khanmigo 式);
+- 偏好 e2e 注入 user 上下文: PUT 后直连问答 (无 kb) 的 profile_context
+  含兴趣/目标/讲解偏好，system 只保留兴趣情境化等静态教学规则;
 - PUT 后缓存立即失效: 先问答一次把摘要写进 Redis, 改偏好再问, 新偏好
   立即出现在 prompt (不等 60s TTL);
 - 本人隔离: 他人 GET 只见自己的空缺省。
@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 
 from .conftest import requires_services
@@ -79,7 +80,17 @@ def _system_prompt(gateway: _CaptureStreamGateway) -> str:
     req = gateway.requests[-1]
     system = [m for m in req.messages if m.role == "system"]
     assert system
-    return system[0].content
+    return "\n".join(message.content for message in system)
+
+
+def _profile_context(gateway: _CaptureStreamGateway) -> dict:
+    assert gateway.requests, "假网关未捕获到任何请求"
+    contexts = [json.loads(message.content) for message in gateway.requests[-1].messages
+                if message.role == "user" and isinstance(message.content, str)
+                and message.content.startswith("{")
+                and json.loads(message.content).get("data_type") == "chat_reference_context"]
+    assert len(contexts) == 1, "实际 SDK 请求应只有一条本轮参考资料 user 消息"
+    return contexts[0]["profile_context"]
 
 
 # ---- PUT/GET 往返 + 校验 ----
@@ -136,7 +147,7 @@ async def test_put_validation_422(client):
 # ---- 偏好 e2e 注入 qa prompt (P2-3 核心验收) ----
 
 
-async def test_preferences_reach_qa_system_prompt(client):
+async def test_preferences_reach_qa_user_context(client):
     app = client._transport.app
     _uid, headers = await _register_login(client, "pref-qa")
 
@@ -152,20 +163,23 @@ async def test_preferences_reach_qa_system_prompt(client):
         app.state.gateway = real_gateway
 
     system = _system_prompt(fake)
-    # 画像段 (与 原生 QA 工具同款模板) 带偏好定性描述
+    profile = _profile_context(fake)
+    # 偏好原文只进入 user 数据；system 保留如何使用画像的静态规则。
     assert "学生画像" in system
-    assert "讲解偏好: 类比优先、简洁" in system
-    assert "兴趣: 篮球、动漫" in system
-    assert "目标: 高数期末冲 90" in system
+    for preference in ("讲解偏好: 类比优先、简洁", "兴趣: 篮球、动漫", "目标: 高数期末冲 90"):
+        assert preference in profile["summary"]
+        assert preference not in system
+    assert profile["weak_points"] == []
     # 兴趣情境化指令 (Khanmigo 式): 情境贴兴趣, 不改知识点
     assert "不得生硬堆砌兴趣词" in system
     # P2-7 脱敏口径: prompt 不含掌握度小数 (本用户本就无掌握度, 双保险断言格式)
     assert "p_mastery" not in system
+    assert "p_mastery" not in json.dumps(profile)
 
 
 async def test_put_invalidates_summary_cache_immediately(client):
     app = client._transport.app
-    _uid, headers = await _register_login(client, "pref-cache")
+    uid, headers = await _register_login(client, "pref-cache")
 
     r = await client.put("/api/preferences", headers=headers, json=PREFS)
     assert r.status_code == 200
@@ -176,7 +190,13 @@ async def test_put_invalidates_summary_cache_immediately(client):
     try:
         # 第一次问答: 摘要 (含旧兴趣) 写入 Redis 60s 缓存
         await _chat_once(client, headers)
-        assert "兴趣: 篮球、动漫" in _system_prompt(fake)
+        old_summary = _profile_context(fake)["summary"]
+        assert "兴趣: 篮球、动漫" in old_summary
+        assert "兴趣: 篮球、动漫" not in _system_prompt(fake)
+        cache_key = f"profile_summary:qa:{uid}"
+        cached = await app.state.redis.get(cache_key)
+        assert cached is not None and json.loads(cached)["summary"] == old_summary
+        assert 0 < await app.state.redis.ttl(cache_key) <= 60
 
         # 改偏好 (换兴趣与目标) -> PUT 内部立即删缓存桶
         r = await client.put(
@@ -185,12 +205,18 @@ async def test_put_invalidates_summary_cache_immediately(client):
             json=dict(PREFS, interests=["天文"], goal="考研数学一 120"),
         )
         assert r.status_code == 200
+        assert await app.state.redis.get(cache_key) is None
 
         # 第二次问答: 不等 TTL, 新偏好立即进 prompt
         await _chat_once(client, headers, message="再讲讲极限")
         system = _system_prompt(fake)
-        assert "兴趣: 天文" in system and "目标: 考研数学一 120" in system
+        summary = _profile_context(fake)["summary"]
+        assert "兴趣: 天文" in summary and "目标: 考研数学一 120" in summary
+        assert "篮球" not in summary and "动漫" not in summary and "高数期末冲 90" not in summary
+        assert "兴趣: 天文" not in system and "目标: 考研数学一 120" not in system
         assert "篮球" not in system
+        cached = await app.state.redis.get(cache_key)
+        assert cached is not None and json.loads(cached)["summary"] == summary
     finally:
         app.state.gateway = real_gateway
 

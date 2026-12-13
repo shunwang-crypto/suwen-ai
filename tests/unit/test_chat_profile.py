@@ -1,7 +1,7 @@
 """chat 路由画像接线单元测试 (P1-5 全路径画像注入)。
 
 覆盖三件事, 全离线零 LLM:
-- 直连路径 system prompt 组装: 画像非空追加画像段 (与 原生 QA 工具同款模板), 空画像保持裸 prompt;
+- 直连路径 system prompt 只含静态规则，画像作为 user 上下文；空画像保持裸 prompt;
 - 答案缓存准入 _cache_admissible: 空画像不禁缓存、非空画像禁缓存 (个性化答案不得跨用户复用),
  以及单库/首轮/组件可用各判据;
 - profile_summary 的 Redis 缓存 key 形态包含消费方 role，无 kb 时不带 kb 指纹，
@@ -19,6 +19,7 @@ from eduagents_api.routers.chat import (
     _cache_admissible,
     _direct_system_prompt,
 )
+from eduagents_api.routers.chat_support import _direct_context_messages
 
 WEAK_SUMMARY = "薄弱点: 导数定义(较弱)、极值判定(待巩固)。"
 
@@ -30,16 +31,22 @@ def filled_profile() -> ProfileContext:
 # --- 直连路径 system prompt 组装 ---
 
 
-def test_direct_system_prompt_appends_profile_section():
+def test_direct_system_prompt_keeps_profile_as_user_data():
     prompt = _direct_system_prompt(filled_profile())
     assert prompt.startswith(_SYSTEM_PROMPT)  # 基础助教文案原样保留
     assert "学生画像" in prompt
-    assert WEAK_SUMMARY in prompt
+    assert WEAK_SUMMARY not in prompt
     assert "个性化指令" in prompt  # 画像只调讲法, 不替代事实依据的约束段
+    (message,) = _direct_context_messages(filled_profile(), [])
+    assert message.role == "user"
+    assert orjson.loads(message.content)["profile_context"] == {
+        "summary": WEAK_SUMMARY, "weak_points": ["导数定义", "极值判定"]
+    }
 
 
 def test_direct_system_prompt_empty_profile_stays_bare():
     assert _direct_system_prompt(ProfileContext()) == _SYSTEM_PROMPT
+    assert not _direct_context_messages(ProfileContext(), [])
     assert "两个 `$$` 各自独占一行" in _SYSTEM_PROMPT
     assert "不要省略闭合定界符" in _SYSTEM_PROMPT
 

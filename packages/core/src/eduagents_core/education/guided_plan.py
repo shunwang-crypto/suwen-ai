@@ -268,6 +268,10 @@ class GuidedPlanTools(PlanTools):
         )
 
     async def prepare_context(self):
+        if "search_learning_memories" in self.handlers:
+            await self.prefetch_memories(str(self.state.get("goal") or ""))
+        else:
+            self.memory_prefetch_status = "not_applicable"
         if "search_knowledge_base" not in self.handlers or self.state.get("kb_searched"):
             return
         goal = self.state.get("goal", "")
@@ -300,6 +304,8 @@ class GuidedPlanTools(PlanTools):
         excerpts = {e["chunk_id"]: e["text"] for e in self.state.get("evidences") or []}
         return {
             **EducationTools.input(self, messages),
+            "historical_memories": self.historical_memories,
+            "historical_memory_status": self.memory_prefetch_status,
             "kc_order": (self.state.get("kc_order") or [])[:100],
             "diagnosis": dict(list((self.state.get("diagnosis") or {}).items())[:20]),
             "required_activities": [
@@ -327,6 +333,10 @@ class GuidedPlanTools(PlanTools):
             f"practice 最多 {_MAX_TASK_INSTRUCTION} 字符。需要对比时可写短伪代码；"
             f"learn、check、baseline、review、assessment 各最多 {_ACTIVITY['maxLength']} 字符。"
             "安排日期、分钟数、阶段、步骤键和依赖由服务端负责。"
+            "historical_memories 只用于选择讲解、澄清与验证任务，不是教材或正式掌握度证据。"
+            "本轮显式目标、课程和时间预算是约束；历史预算或偏好不得覆盖本轮要求。"
+            "正式作答证据用于判断学习状态，用户主动纠正优先解释旧观察；两者矛盾时先澄清或短验证，"
+            "不得凭历史记忆改变 BKT/FSRS，也不得据此改写本轮预算。"
             + (
                 "\n写练习或验收指令时保留 required_activities 的要求原词，并在同一条指令给出具体操作。"
                 "可把多个要求放进同一个知识点的练习，逐项描述所用条件和需要交出的结果。"

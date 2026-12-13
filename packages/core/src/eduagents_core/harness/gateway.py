@@ -618,7 +618,14 @@ class HarnessGateway:
         return await self._run(req)
 
     def configure_chat(self, req, *, session_id, archive, checkpoint, context_window,
-                       schemas=(), handlers=None, extra_policy="", drop_prior_history=False):
+                       schemas=(), handlers=None, extra_policy="", drop_prior_history=False,
+                       current_context=()):
+        # Fresh reference data is a request-scoped model overlay, including
+        # restoration and memory rebuilds. Never archive its original text:
+        # a later turn may no longer authorize those material sources.
+        current_context = tuple(current_context)
+        if any(message.role != "user" for message in current_context):
+            raise ValueError("current chat context must use user messages")
         self.native_session_id = session_id
         self.native_archive = dict(archive)
         self._checkpoint = checkpoint
@@ -627,9 +634,9 @@ class HarnessGateway:
         self._tools = handlers or {}
         self._policy = lambda: "\n".join(m.content for m in req.messages if m.role == "system") + extra_policy
         self._chat_overlay = req.messages[-1]
-        self._chat_seed = (
-            tuple(m for m in req.messages[:-1] if m.role != "system") if not archive and not drop_prior_history else ()
-        )
+        prior_messages = tuple(m for m in req.messages[:-1]
+                               if m.role != "system" and m not in current_context)
+        self._chat_seed = (prior_messages if not archive and not drop_prior_history else ()) + current_context
 
         def text_content(message):
             if isinstance(message.content, str):
@@ -639,14 +646,14 @@ class HarnessGateway:
         prior = (
             [
                 {"role": m.role, "content": text_content(m)}
-                for m in req.messages[:-1]
-                if m.role != "system"
+                for m in prior_messages
             ]
             if not archive and not drop_prior_history
             else []
         )
         self._native_prompt = json.dumps(
-            {"prior_conversation": prior, "message": text_content(req.messages[-1])},
+            {"prior_conversation": prior,
+             "message": text_content(req.messages[-1])},
             ensure_ascii=False,
         )
 

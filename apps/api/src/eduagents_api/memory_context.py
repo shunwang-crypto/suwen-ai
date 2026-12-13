@@ -111,6 +111,37 @@ async def invalidate_contexts(session, ctx, *, memory_ids=None, all_memory=False
     return affected
 
 
+async def _invalid_dependencies(session, row, state):
+    """Recheck persisted dependencies on recovery; never inspect native logs."""
+    dependencies = row.memory_dependencies or {}
+    if not dependencies:
+        return []
+    scopes = set(state.get("kb_ids") or ([state["kb_id"]] if state.get("kb_id") else []))
+    if row.kind in {"plan", "planner", "researcher", "reviewer"} and (
+        state.get("plan_mode") == "goal_only" or not scopes
+    ):
+        return list(dependencies)
+    pref = await session.get(UserPreference, row.user_id)
+    if pref is not None and not pref.personalization_enabled:
+        return list(dependencies)
+    from .learner_memory import insight_payload
+
+    try:
+        identities = [uuid.UUID(value) for value in dependencies]
+    except (ValueError, TypeError):
+        return list(dependencies)
+    found = (await session.scalars(select(LearnerInsight).where(
+        LearnerInsight.id.in_(identities), LearnerInsight.user_id == row.user_id,
+        LearnerInsight.tenant_id == row.tenant_id,
+    ))).all()
+    now = datetime.now(UTC)
+    valid = {str(memory.id) for memory in found
+             if memory.revision == dependencies[str(memory.id)]
+             and effective_status(insight_payload(memory), now) == "active"
+             and (not scopes or str(memory.kb_id) in scopes)}
+    return sorted(set(dependencies) - valid)
+
+
 async def ensure_context(state):
     """Admission/recovery only. In-flight checks must never adopt a new generation."""
     identity = _identity(state)
@@ -129,6 +160,8 @@ async def ensure_context(state):
             await session.flush()
         if not row.dependency_tracking and (row.native_archive or row.native_session_id):
             await _invalidate_row(session, row, reason="legacy_unknown", memory_ids=[])
+        if invalid := await _invalid_dependencies(session, row, state):
+            await _invalidate_row(session, row, reason="memory_dependency_unavailable", memory_ids=invalid)
         rebuilt = bool(row.context_invalidated)
         if rebuilt:
             clean = _clean_derived_state(state, kind=row.kind)

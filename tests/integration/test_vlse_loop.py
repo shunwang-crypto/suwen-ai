@@ -1,7 +1,7 @@
 """VLSE 闭环三处断点的端到端验收 (F8-A2 / M4-D2 / §5.5 双通道之二)。
 
-① 画像注入问答: chat 的图 payload 带 profile_summary, generate 的 system prompt 含
-   画像段与薄弱 KC 名, trace 出现 {"type":"profile", weak_points:[...]};
+① 画像注入问答: chat 的 payload 带 profile_summary, generate 的 user 数据含
+   画像与薄弱 KC 名, system 保留静态规则, trace 出现 {"type":"profile", weak_points:[...]};
 ② 画像联动出题: from_weak_points=true 时后端填 kc_names, blueprint 的 kc_name 全部
    落在该用户薄弱点集合内, 且出题 prompt 里确实带着这些薄弱 KC 名;
 ③ Reflection: 直调 reflect_session, 对话洞察以 weight=0.3 / evidence_type=
@@ -336,18 +336,21 @@ async def test_profile_injected_into_qa(client):
     assert len(profile_events) == 1, events.get("trace_event")
     assert "导数定义" in profile_events[0]["weak_points"]
 
-    # generate 的 system prompt 真的带了画像段与个性化指令
-    gen_prompts = gateway.prompts("qa_generate")
-    assert len(gen_prompts) == 1
-    assert "学生画像" in gen_prompts[0]
-    assert "导数定义" in gen_prompts[0]
-    assert "薄弱点" in gen_prompts[0]
+    # 学情进入 native user JSON；system 只保留静态使用规则。
+    [request] = [request for request in gateway.requests if request.feature == "qa_generate"]
+    system = "\n".join(message.content for message in request.messages if message.role == "system")
+    assert "学生画像" in system and summary not in system
+    user = next(message for message in request.messages if message.role == "user")
+    profile_data = json.loads(user.content)["input"]["profile_context"]
+    assert profile_data["summary"] == summary
+    assert "导数定义" in profile_data["summary"] and "薄弱点" in profile_data["summary"]
+    assert profile_data["weak_points"][:2] == ["导数定义", "极值判定"]
 
     assert events["done"][0]["route"] == "kb"
 
 
 async def test_no_profile_no_injection(client):
-    """无画像用户: payload 摘要为空串, 不发 profile trace, prompt 不含画像段。"""
+    """无画像用户: payload 和 user 数据摘要为空串，不发 profile trace。"""
     uid, headers = await _register(client, "vlse-noprof")
     ids = await _seed_kb(uid)
 
@@ -370,7 +373,9 @@ async def test_no_profile_no_injection(client):
 
     assert recording.payloads[0]["profile_summary"] == ""
     assert [t for t in events.get("trace_event", []) if t.get("type") == "profile"] == []
-    assert "学生画像" not in gateway.prompts("qa_generate")[0]
+    request = next(request for request in gateway.requests if request.feature == "qa_generate")
+    user = next(message for message in request.messages if message.role == "user")
+    assert json.loads(user.content)["input"]["profile_context"] == {"summary": "", "weak_points": []}
 
 
 # ---------- ② 画像联动出题 (M4-D2) ----------
@@ -591,9 +596,15 @@ async def test_reflect_session_writes_insights_without_mastery(client):
     result = await reflect_session({}, uid, uid, session_id, gateway=gateway)
     assert result == "recorded:2", result
 
-    # 洞察抽取 prompt 带上了受控词表与对话原文
-    prompt = gateway.prompts("chat_reflect")[0]
-    assert "导数定义" in prompt and "学生 [" in prompt
+    # 静态规则与动态词表/学生原话使用不同消息角色。
+    request = next(request for request in gateway.requests if request.feature == "chat_reflect")
+    system, user_data = request.messages
+    assert system.role == "system" and user_data.role == "user"
+    payload = json.loads(user_data.content)
+    assert "导数定义" in {item["kc_name"] for item in payload["knowledge_components"]}
+    assert any("为什么导数定义" in message["content"] for message in payload["messages"])
+    assert all(message["source_message_id"] and message["offset"] == 0 for message in payload["messages"])
+    assert "为什么导数定义" not in system.content
 
     async with tenant_session(uid) as s:
         insights = (await s.scalars(select(LearnerInsight))).all()
@@ -692,7 +703,7 @@ class StreamingFakeGateway(FakeGateway):
 
 
 async def test_profile_injected_without_kb(client):
-    """非 KB 会话: 画像段进直连路径 system prompt, trace 可见, 答案缓存零触碰。"""
+    """非 KB 会话: 画像进直连路径 user 数据，trace 可见，答案缓存零触碰。"""
     uid, headers = await _register(client, "vlse-nokb")
     ids = await _seed_kb(uid)
     await _seed_profile(uid, ids)
@@ -714,11 +725,15 @@ async def test_profile_injected_without_kb(client):
         app.state.answer_cache = old_cache
         app.state.embedder = old_embedder
 
-    # 直连路径 (feature="chat") 实收 prompt 带画像段与薄弱 KC 名
-    prompts = gateway.prompts("chat")
-    assert len(prompts) == 1
-    assert "学生画像" in prompts[0]
-    assert "导数定义" in prompts[0] and "薄弱点" in prompts[0]
+    # 直连路径把本轮画像放在独立的 user JSON，末条仍为用户问题。
+    [request] = [request for request in gateway.requests if request.feature == "chat"]
+    context = json.loads(request.messages[-2].content)
+    assert request.messages[-2].role == "user" and context["data_type"] == "chat_reference_context"
+    summary = context["profile_context"]["summary"]
+    assert "导数定义" in summary and "薄弱点" in summary
+    system = next(message.content for message in request.messages if message.role == "system")
+    assert "学生画像" in system and summary not in system
+    assert request.messages[-1].role == "user" and request.messages[-1].content == "导数的定义是什么?"
 
     # trace 可见 (与 kb 路径同款 profile 事件, 前端时间线"已加载学情画像")
     profile_events = [t for t in events.get("trace_event", []) if t.get("type") == "profile"]
@@ -751,7 +766,11 @@ async def test_no_kb_no_profile_keeps_bare_prompt(client):
         app.state.answer_cache = old_cache
         app.state.embedder = old_embedder
 
-    assert "学生画像" not in gateway.prompts("chat")[0]
+    [request] = [request for request in gateway.requests if request.feature == "chat"]
+    assert "学生画像" not in request.messages[0].content
+    first_user = next(message for message in request.messages if message.role == "user")
+    assert "current_context" not in json.loads(first_user.content)
+    assert request.messages[-1].role == "user" and request.messages[-1].content == "导数的定义是什么?"
     assert [t for t in events.get("trace_event", []) if t.get("type") == "profile"] == []
     assert (spy.gets, spy.puts) == (0, 0)
     assert events["done"][0]["session_id"]

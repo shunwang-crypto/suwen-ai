@@ -4,6 +4,7 @@ import asyncio
 import json
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -327,5 +328,81 @@ async def test_host_generation_exists_when_memory_service_is_absent(client):
         assert (await client.post("/api/preferences/personalization", headers=headers, json={"enabled": False})).status_code == 200
         second = await runtime.load_task(thread)
         assert second.native_session_id == first.native_session_id and second.native_archive == first.native_archive
+    finally:
+        await runtime.stop()
+
+
+async def test_old_goal_only_memory_archive_rebuilds_without_reinjecting_course_observations(client, monkeypatch):
+    from eduagents_core.education.guided_plan import GuidedPlanTools
+    from eduagents_core.education.plan import PlanTools
+    from eduagents_core.education.toolkit import EducationTools
+
+    from eval.capture_plan_memory_messages import CaptureModel
+
+    user, _ = await _register_login(client, "context-old-goal-only")
+    ids, _ = await seed_memories(user)
+    memory = ExactMemory({"selected": observation(ids[0])})
+    old_model = ScriptedModel([("search_learning_memories", {"query": "selected"}), "finished"])
+    runtime = await runtime_for(client, memory, old_model, plan_generation_mode="guided")
+    thread = runtime.thread_id("plan", user, str(uuid.uuid4()))
+    plan_input = {"user_id": user, "tenant_id": user, "request_id": "old",
+        "plan_mode": "goal_only", "kb_id": "", "goal": "两天学会导数定义",
+        "total_days": 2, "budget_hours_per_day": 0.5}
+
+    async def old_prepare(_tools):
+        return None
+
+    try:
+        # Reproduce the previous domain registration with a real SDK turn.
+        # The SDK creates the opaque archive; its files are never synthesized.
+        with monkeypatch.context() as previous:
+            previous.setattr(PlanTools, "add_memory_search", EducationTools.add_memory_search)
+            previous.setattr(GuidedPlanTools, "prepare_context", old_prepare)
+            with pytest.raises(GatewayError, match="HARNESS_RESULT_REQUIRED"):
+                await runtime.run_task("plan", thread, plan_input)
+        old = await runtime.load_task(thread)
+        assert old.native_archive and old.state["_memory_dependencies"] == {ids[0]: 1}
+        assert any("SENTINEL" in message.content for request in old_model.requests for message in request.messages)
+        current_model = CaptureModel()
+        runtime.deps.gateway = current_model
+        rebuilt = await runtime.run_task("plan", thread, {**plan_input, "request_id": "current",
+            "conversation_context": [{"role": "assistant", "content": SECRET}]})
+        assert rebuilt.status == "awaiting_confirmation" and rebuilt.state["_context_generation"] == 2
+        assert rebuilt.native_session_id != old.native_session_id
+        assert rebuilt.state["_memory_dependencies"] == {}
+        assert all("SENTINEL" not in message.content for request in current_model.requests for message in request.messages)
+        first_input = next(json.loads(message.content)["input"] for message in current_model.requests[0].messages if message.role == "user")
+        assert first_input["historical_memories"] == [] and first_input["historical_memory_status"] == "not_applicable"
+    finally:
+        await runtime.stop()
+
+
+async def test_expired_memory_archive_rebuilds_at_admission_without_a_control_operation(client):
+    user, _ = await _register_login(client, "context-expired-archive")
+    ids, _ = await seed_memories(user)
+    async with tenant_session(user) as session:
+        item = await session.get(LearnerInsight, uuid.UUID(ids[0]))
+        item.user_corrected = False
+        item.expires_at = datetime.now(UTC) + timedelta(days=1)
+    first_model = answer_model("selected")
+    runtime = await runtime_for(client, ExactMemory({"selected": observation(ids[0])}), first_model)
+    thread = runtime.thread_id("qa", user, str(uuid.uuid4()))
+    try:
+        old = await runtime.run_task("qa", thread, payload(user))
+        assert old.native_archive and old.state["_memory_dependencies"] == {ids[0]: 1}
+        assert any("SENTINEL" in message.content for request in first_model.requests for message in request.messages)
+        # Passage of the TTL does not issue a user control or increment revision.
+        async with tenant_session(user) as session:
+            item = await session.get(LearnerInsight, uuid.UUID(ids[0]))
+            item.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            assert item.revision == 1
+            assert (await session.get(HarnessSession, thread)).context_generation == 1
+        current_model = answer_model()
+        runtime.deps.gateway = current_model
+        rebuilt = await runtime.run_task("qa", thread, payload(user, "second",
+            conversation_context=[{"role": "assistant", "content": SECRET}], profile_summary=SECRET))
+        assert rebuilt.status == "completed" and rebuilt.state["_context_generation"] == 2
+        assert rebuilt.native_session_id != old.native_session_id and rebuilt.state["_memory_dependencies"] == {}
+        assert all("SENTINEL" not in message.content for request in current_model.requests for message in request.messages)
     finally:
         await runtime.stop()

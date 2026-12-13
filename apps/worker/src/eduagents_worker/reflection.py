@@ -11,6 +11,7 @@ The worker never writes BKT/FSRS and stub mode creates no inferred observations.
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -187,7 +188,7 @@ async def _claim_reflection(tenant_id, user_id, session_id):
             if cutoff is None or message.created_at > cutoff:
                 segments.append(SimpleNamespace(id=message.id, role=message.role,
                     content=message.content[offset:end], created_at=message.created_at, meta_json=message.meta_json,
-                    source_event_id=f"{message.id}:{offset}"))
+                    offset=offset, source_event_id=f"{message.id}:{offset}"))
             if not complete:
                 break
         cursor.status, cursor.lease, cursor.lease_until = "running", lease, now + timedelta(seconds=90)
@@ -249,15 +250,26 @@ async def reflect_session(ctx: dict, tenant_id: str, user_id: str, session_id: s
         scopes = {str(r.id): str(r.kb_id) for r in kc_rows}
     insight_rows, outcome = [], "no_match" if vocab else "no_vocab"
     if messages and vocab:
-        history = "\n".join(f"学生 [{m.id}]: {m.content}" for m in messages)
         # Keep full metadata for cross-course ambiguity checks, even when the
         # bounded model vocabulary cannot list every visible course concept.
-        prompt = (_load_prompt("chat_reflect.md").replace("{{KC_NAMES}}", "\n".join(f"- {name}" for _id, name, _a in vocab[:500]))
-                  .replace("{{HISTORY}}", history))
-        prompt += "\n每条洞察附 source_message_id，取对应学生消息方括号中的真实 ID。不同时间的相同原话是不同来源。"
+        payload = {
+            "knowledge_components": [
+                {"kc_id": kc_id, "kc_name": name, "aliases": aliases, "kb_id": scopes[kc_id]}
+                for kc_id, name, aliases in vocab[:500]
+            ],
+            "messages": [
+                {"source_message_id": str(message.id),
+                 "kb_ids": (message.meta_json or {}).get("kb_ids") or [],
+                 "offset": message.offset, "content": message.content}
+                for message in messages
+            ],
+        }
         try:
             async with asyncio.timeout(60):
-                result = await gateway.chat(ChatRequest(messages=(ChatMessage(role="user", content=prompt),),
+                result = await gateway.chat(ChatRequest(messages=(
+                    ChatMessage(role="system", content=_load_prompt("chat_reflect.md")),
+                    ChatMessage(role="user", content=json.dumps(payload, ensure_ascii=False)),
+                ),
                     tier=Tier.cheap, temperature=0.0, json_mode=True, feature="chat_reflect",
                     tenant_id=str(tenant_id), user_id=str(user_id)))
             data = parse_json_object(result.text)

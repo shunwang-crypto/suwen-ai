@@ -739,6 +739,79 @@ make eval-memory
 make test-migration TEST=tests/integration/test_migration_0041.py
 ~~~
 
+### Memory 注入与模型消息边界（2026-12-13）
+
+基线 `57473a67f0c6c593a55d821d83c37f016aaabd6a` 的 Guided Plan 首次请求只提供任务输入，
+长期 Memory 要等模型主动调用工具；当前在 `GuidedPlanTools.prepare_context` 预取授权
+Memory，经版本/来源和原生代际依赖登记后，放入 User `input.historical_memories`。
+上限为 2 条、每条 600 字符、完整 JSON 6000 字符及上下文预算，4 秒超时。
+关闭个性化不读，无匹配或普通检索错误降级并留 trace；已经撤销的上下文停止旧执行。
+规划的普通 Memory 快照故障也可降级，独立的 PG 准入/代际检查不能降级。
+目标起步计划及团队辅助角色不注册课程 Memory 工具、不预取；恢复准入复核已登记的
+Memory 版本、有效期和课程范围，受影响时保留合法 State/Pending、重建原生 Session。
+同一查询默认复用预取并只回已有 ID，显式 limit 可重新读取，避免重复全文注入。
+本轮目标、课程、时间预算优先于历史观察；正式学习证据保持权威，矛盾需澄清/验证，
+Memory 不改 BKT/FSRS，也不保存完整 Plan。
+
+实际模型 messages 的变化如下；角色数组包含 SDK 的宿主策略和任务数据，不代表新的 Runtime：
+
+| 路径 | 修改前 | 修改后 |
+|---|---|---|
+| Guided Plan | 静态 System + User 任务输入，无预取 Memory | 相同角色，User `input.historical_memories` 独立数据 |
+| 普通聊天 | System 拼入动态画像和本轮教材 | System 静态规则，User `chat_reference_context` 数据，再接本轮用户原话/图片 |
+| 课程 QA | System 拼入动态画像 | System 静态规则，User `input.profile_context`；教材仍经授权证据工具返回 |
+| Reflection | 单个 User 拼规则、词表、聊天 | System 提取规则 + User JSON `knowledge_components`、`messages` |
+
+Reflection 的消息数据带 source_message_id、kb_ids、offset 和原话；模型输出仍由既有
+真实来源、逐字原话、课程、Revision、删除水位和游标事务核验。
+普通聊天的本轮画像/教材仅临时投影到每次模型请求，不把原文写入 SDK 归档。
+真实 SDK 复现过将教材正文写入归档后第二轮取消 KB 范围仍带入的缺陷，改为临时投影后
+两轮恢复与工具迭代回归通过。已生成的历史回答按原有聊天保留规则保留。
+
+复现首次原生 SDK 请求（固定 Memory、可控模型，不调用真实 LLM）：
+
+~~~bash
+export LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib
+PYTHON=/home/shunw/miniforge3/envs/eduagents/bin/python
+$PYTHON -m eval.capture_plan_memory_messages --output /tmp/guided-memory-messages-after.json
+INTEGRATION=1 PLAN_MEMORY_MESSAGE_CAPTURE=/tmp/guided-memory-pg-after.json \
+  $PYTHON -m pytest tests/integration/test_plan_memory_prefetch.py -q
+$PYTHON -m pytest tests/unit/test_plan_memory_prefetch.py tests/unit/test_chat_message_boundaries.py \
+  tests/unit/test_reflection.py -q
+INTEGRATION=1 $PYTHON -m pytest tests/integration/test_chat_reference_context.py \
+  tests/integration/test_memory_async.py tests/integration/test_memory_context.py -q
+~~~
+
+基线与当前代码的实际首轮 messages、PG 授权样例、Reflection 和聊天/QA 请求保存在
+[配对消息报告](../eval/results/memory-context-messages-20261213.json)。相同固定目标和时间
+预算下，基线 Memory 检索 0 次、当前 1 次，模型均调用 2 次并交付 awaiting_confirmation，
+服务端预算仍为每日 0.5 小时。所有模型响应来自可控网关，费用 0；这些结果验证消息构造和
+业务约束，未测真实模型的教学质量、注入抵抗力、生产延迟或整体效果提升。
+
+最终全量单测 **1090 passed**（211.08 s）；真实 PG/Redis/Milvus 的全量集成
+**297 passed、24 skipped**（311.80 s）。23 项跳过需显式开启 MIGRATION_TESTS，
+1 项需性能评测开关，不计为通过。全量收集后新增的两项旧归档恢复用例单独执行，
+**2 passed**（13.99 s）：旧目标起步计划的 Memory 归档及自然 TTL 过期归档均在准入时
+换代重建，首次新模型请求没有旧 Memory 或受其污染的上下文。
+Ruff、compileall、文档链接、diff 检查通过，Alembic head 仍为 0045，本轮无 Schema 迁移。
+
+~~~bash
+EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 $PYTHON -m pytest tests/unit -q
+INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 \
+  $PYTHON -m pytest tests/integration -q -rs
+INTEGRATION=1 $PYTHON -m pytest \
+  tests/integration/test_memory_context.py::test_old_goal_only_memory_archive_rebuilds_without_reinjecting_course_observations \
+  tests/integration/test_memory_context.py::test_expired_memory_archive_rebuilds_at_admission_without_a_control_operation -q
+~~~
+
+源码入口为 [GuidedPlanTools.prepare_context](../packages/core/src/eduagents_core/education/guided_plan.py)、
+[EducationTools.prefetch_memories](../packages/core/src/eduagents_core/education/toolkit.py)、
+[聊天 User 数据构造](../apps/api/src/eduagents_api/routers/chat_support.py)、
+[HarnessGateway.configure_chat](../packages/core/src/eduagents_core/harness/gateway.py)、
+[Reflection messages](../apps/worker/src/eduagents_worker/reflection.py) 及
+[原生上下文准入](../apps/api/src/eduagents_api/memory_context.py)。
+删除长期记忆不删除原始聊天或已确认 Plan；运行中纯时间跨过 TTL 未逐次扫描，恢复时复核。
+
 ### Memory 生命周期和上下文代际（2026-12-13）
 
 原有 13 个案例保留，扩展为 22 个，增加删除当前 Head、裁剪后不复活、新事件同原话、

@@ -46,6 +46,13 @@ def assignment(tools):
 class StructuredRole:
     """Keep local tool selection within the next legal domain transition."""
 
+    def add_memory_search(self, *, default_query=""):
+        if self.state.get("plan_mode") == "goal_only" or not (
+            self.state.get("kb_id") or self.state.get("kb_ids")
+        ):
+            return
+        super().add_memory_search(default_query=default_query)
+
     def should_repair_tool_call(self):
         return self.record.status == "running"
 
