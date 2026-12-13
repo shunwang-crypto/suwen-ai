@@ -425,7 +425,8 @@ async def test_sanitization_dedup_budgets_and_provider_independent_queries():
     assert len(retrieval.calls) == 1
     for i in range(10):
         await tools.search_web({"queries": [f"query {i}"]})
-    assert tools._search_calls == 8
+    assert record.state["_retrieval_budget"] == {"kb": 1, "web": 8}
+    assert tools._search_calls == 9
     assert FILTERED_MARKER in record.state["evidences"][0]["text"]
 
 

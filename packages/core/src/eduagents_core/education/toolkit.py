@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import re
+import time
 import uuid
 
 from ..gateway.base import ChatMessage, ChatRequest, GatewayError, Tier
 from ..json_utils import parse_json_object
-from ..retrieval.sanitize import sanitize_retrieved_text
+from .evidence import TaskEvidence
 from .memory import MEMORY_TOOL_POLICY
 from .prompts import pin_prompt_bundle
 
@@ -90,8 +92,24 @@ class EducationTools:
         self.state = record.state
         self.prompt_bundle = pin_prompt_bundle(record, deps.settings, deps.prompt_bundle)
         self.schemas, self.handlers = [], {}
-        self._searched = set()
-        self._search_calls = 0
+        legacy_searched = "_retrieval_queries" not in self.state and self.state.get("kb_searched")
+        legacy_confident = self.state.get("confident", False)
+        self.evidence = TaskEvidence(self.state, deps.settings)
+        self.state.setdefault("_retrieval_queries", {})
+        self.state.setdefault("_retrieval_budget", {})
+        if legacy_searched:
+            ids = list(self.state["_evidence_registry"])
+            self.state["_retrieval_queries"]["kb"] = {"__checkpoint__": {
+                "status": "success" if ids else "empty", "attempts": 1,
+                "ids": ids, "confident": legacy_confident, "sequence": 0}}
+            self.state["_retrieval_budget"]["kb"] = 1
+        # Completed searches deduplicate; failed attempts remain retryable.
+        self._search_calls = sum(self.state["_retrieval_budget"].values())
+        for queries in self.state["_retrieval_queries"].values():
+            for query in queries.values():
+                if query["status"] == "running":
+                    query.update(status="failed", error="interrupted retrieval")
+        self._search_summary()
 
     def add(self, spec, handler):
         name = spec["name"]
@@ -124,6 +142,8 @@ class EducationTools:
             delta = {}
             if name == "search_knowledge_base":
                 delta["evidences"] = self.state.get("evidences") or []
+            elif name in {"submit_answer", "submit_quoted_answer"} and self.record.status == "completed":
+                delta["evidences"] = self.state.get("cited_evidences") or []
             elif name == "web_search":
                 delta["web_results"] = self.state.get("web_results") or []
             self.emit({"kind": "tool", "tool": name, "status": "done", "delta": delta})
@@ -140,6 +160,41 @@ class EducationTools:
 
     def prepare_turn(self):
         pass
+
+    def reset_evidence(self):
+        self.evidence.reset()
+        self._search_calls = 0
+
+    async def validated_evidence(self, items=None):
+        items = self.evidence.registered() if items is None else [
+            normalized for item in items if (normalized := self.evidence.normalize(item)) is not None
+        ]
+        if self.deps.validate_evidence is not None and items:
+            items = await self.deps.validate_evidence(self.state, items)
+            items = [normalized for item in items if (normalized := self.evidence.normalize(item)) is not None]
+        return items
+
+    async def current_evidence(self):
+        previous = set(self.state["_evidence_registry"])
+        valid = await self.validated_evidence()
+        self.evidence.retain(valid)
+        invalid = previous - {item["chunk_id"] for item in valid}
+        for query in self.state["_retrieval_queries"].get("kb", {}).values():
+            if invalid.intersection(query.get("ids", [])):
+                query.update(status="failed", confident=False, error="source no longer valid")
+        self._search_summary()
+        return valid
+
+    def _search_summary(self):
+        queries = list(self.state.get("_retrieval_queries", {}).get("kb", {}).values())
+        completed = [q for q in queries if q["status"] in {"success", "empty"}]
+        self.state["kb_searched"] = bool(completed)
+        self.state["kb_search_status"] = (
+            "running" if any(q["status"] == "running" for q in queries)
+            else "success" if any(q["status"] == "success" for q in completed)
+            else "empty" if completed else "failed" if queries else "not_started"
+        )
+        self.evidence.select()
 
     def confirm(self, decision):
         raise GatewayError("HARNESS_NOT_PAUSED", "该任务不需要确认")
@@ -298,12 +353,19 @@ class EducationTools:
                 continue
             query = " ".join(value.split())[:256]
             key = (provider, query.casefold())
-            if key in self._searched:
+            searches = self.state["_retrieval_queries"].setdefault(provider, {})
+            previous = searches.get(key[1], {})
+            if previous.get("status") in {"success", "empty", "running"}:
                 continue
-            if self._search_calls >= turn_limit:
+            if previous.get("attempts", 0) >= self.deps.settings.retrieval_query_max_attempts:
+                continue
+            budget = self.state["_retrieval_budget"]
+            if budget.get(provider, 0) >= turn_limit:
                 break
-            self._searched.add(key)
+            budget[provider] = budget.get(provider, 0) + 1
             self._search_calls += 1
+            searches[key[1]] = {"attempts": previous.get("attempts", 0) + 1,
+                               "status": "running", "sequence": self._search_calls}
             selected.append(query)
         return selected
 
@@ -311,52 +373,63 @@ class EducationTools:
         selected = self.queries(args, "kb")
         if not selected:
             return {"error": "没有新查询或检索预算已耗尽"}
-        evidence = self.state.setdefault("evidences", [])
         settings = self.deps.settings
-        self.state["kb_searched"] = True
-        existing = {item["chunk_id"] for item in evidence}
+        self._search_summary()
+        outcomes = []
         for query in selected:
-            result = await self.deps.retrieval.retrieve(
-                self.state.get("owner_ids") or self.state.get("tenant_id", ""),
-                self.state.get("kb_ids") or self.state.get("kb_id", ""),
-                query,
-            )
-            for chunk in result.chunks[:settings.retrieval_final_k]:
-                if chunk.chunk_id in existing:
-                    continue
-                existing.add(chunk.chunk_id)
-                text, hits = sanitize_retrieved_text(chunk.text)
-                heading, _ = sanitize_retrieved_text(str(chunk.heading_path or ""))
-                quote = (chunk.payload or {}).get("matched_quote")
-                quoted = ({"matched_quote": quote} if isinstance(quote, str) and quote
-                          and quote in " ".join(text.split()) else {})
-                evidence.append(
-                    {
-                        "chunk_id": chunk.chunk_id,
-                        "doc_id": chunk.doc_id,
-                        "kb_id": (chunk.payload or {}).get("kb_id", self.state.get("kb_id", "")),
-                        "text": text[:12000],
-                        "heading_path": heading[:512],
-                        "page_start": chunk.page_start,
-                        "score": chunk.score,
-                        "sanitized": bool(hits),
-                        **quoted,
-                    }
+            status = self.state["_retrieval_queries"]["kb"][query.casefold()]
+            started = time.monotonic()
+            result = None
+            try:
+                parameters = inspect.signature(self.deps.retrieval.retrieve).parameters
+                debug = "debug" in parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+                result = await self.deps.retrieval.retrieve(
+                    self.state.get("owner_ids") or self.state.get("tenant_id", ""),
+                    self.state.get("kb_ids") or self.state.get("kb_id", ""), query, **({"debug": True} if debug else {}),
                 )
-            self.state["confident"] = bool(result.confident)
-        del evidence[settings.retrieval_max_evidence_chunks:]
+                items = [{**(chunk.payload or {}), "chunk_id": chunk.chunk_id,
+                          "doc_id": chunk.doc_id, "text": chunk.text,
+                          "heading_path": chunk.heading_path, "page_start": chunk.page_start,
+                          "score": chunk.score} for chunk in result.chunks[:settings.retrieval_final_k]]
+                valid = await self.validated_evidence(items)
+                if items and not valid:
+                    raise ValueError("retrieval returned no authorized valid sources")
+                ids, dropped = self.evidence.merge(valid, key="kb:" + query.casefold(), sequence=status["sequence"])
+                status.update(status="success" if valid else "empty", ids=ids,
+                              confident=bool(result.confident) and bool(ids) and not dropped and len(valid) == len(items),
+                              dropped=dropped + len(items) - len(valid),
+                              registry_limited=bool(dropped), errors=getattr(result, "errors", {}),
+                              timings_ms=getattr(result, "timings_ms", {}),
+                              evidence_model_calls=getattr(result, "evidence_model_calls", 0))
+            except asyncio.CancelledError:
+                status.update(status="failed", error="retrieval cancelled", confident=False)
+                self._search_summary()
+                raise
+            except Exception as exc:
+                status.update(status="failed", error=f"{type(exc).__name__}: {exc}"[:512], confident=False)
+            status["latency_ms"] = round((time.monotonic() - started) * 1000)
+            stages = getattr(result, "stages", None) if status["status"] != "failed" else None
+            outcomes.append({"query": query, **status, "stages": {
+                **{name: (stages or {}).get(name, []) for name in ("dense", "sparse", "fused", "reranked")},
+                "final": [{"chunk_id": c.chunk_id} for c in getattr(result, "chunks", [])]}})
+            self._search_summary()
+        evidence = self.state["evidences"]
         self.trace(
             type="retrieval",
             queries=len(selected),
             returned=len(evidence),
             confident=self.state.get("confident", False),
+            outcomes=outcomes,
+            registered=len(self.state["_evidence_registry"]),
         )
         return {
-            "sources": [
+            "search_status": self.state["kb_search_status"], "queries": [{k: v for k, v in q.items() if k != "stages"} for q in outcomes],
+            **({"error": "知识库检索失败，可在剩余预算内重试"} if all(q["status"] == "failed" for q in outcomes) else {}),
+            "sources": self.evidence.context_sources([
                 {"id": item["chunk_id"], "title": item["heading_path"], "text": item["text"][:1600],
-                 **({"matched_quote": item["matched_quote"]} if item.get("matched_quote") else {})}
+                 **({"matched_quote": item["matched_quote"][:1600]} if item.get("matched_quote") else {})}
                 for item in evidence
-            ]
+            ])
         }
 
     async def search_web(self, args):
@@ -381,18 +454,24 @@ class EducationTools:
                 outcome = await self.deps.web_search(
                     query, **{k: v for k, v in options.items() if flexible or k in parameters}
                 )
-            except WebSearchUnavailable:
+            except Exception as exc:
+                self.state["_retrieval_queries"]["web"][query.casefold()].update(
+                    status="failed", error=f"{type(exc).__name__}: {exc}"[:512])
+                if not isinstance(exc, WebSearchUnavailable):
+                    raise
                 if not results and not self.state.get("web_results"):
                     raise
                 self.trace(type="web_search", degraded=True, returned=0)
                 break
             raw = outcome[0] if isinstance(outcome, tuple) else outcome
             results.extend(item for item in (raw or []) if isinstance(item, dict))
+            self.state["_retrieval_queries"]["web"][query.casefold()]["status"] = "success" if raw else "empty"
         cleaned, dropped = moderate_web_results(self.state, results)
         self.state["web_results"] = _dedupe_web_results(
             [*(self.state.get("web_results") or []), *cleaned], limit=14
         )
-        self.state["web_queries"] = [*(self.state.get("web_queries") or []), *selected]
+        completed = [q for q in selected if self.state["_retrieval_queries"]["web"][q.casefold()]["status"] in {"success", "empty"}]
+        self.state["web_queries"] = [*(self.state.get("web_queries") or []), *completed]
         self.trace(
             type="web_search",
             queries=selected,
@@ -410,7 +489,12 @@ class EducationTools:
 
     async def read_material(self, args):
         ids = args.get("ids") or []
-        sources = {item["chunk_id"]: item for item in self.state.get("evidences") or []}
+        try:
+            sources = {item["chunk_id"]: item for item in await self.current_evidence()}
+        except Exception as exc:
+            self.trace(type="source_validation", status="failed", error=type(exc).__name__)
+            return {"accepted": False, "error": "资料有效性核验暂不可用", "sources": []}
         sources.update({item["url"]: item for item in self.state.get("web_results") or []})
         limit = self.deps.settings.retrieval_max_read_chunks
-        return {"sources": [sources[value] for value in ids[:limit] if value in sources]}
+        return {"sources": self.evidence.context_sources([sources[value] for value in dict.fromkeys(ids[:limit]) if value in sources]),
+                "invalid_ids": [value for value in ids[:limit] if value not in sources]}

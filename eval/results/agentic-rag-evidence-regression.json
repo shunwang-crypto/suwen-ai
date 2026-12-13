@@ -1,0 +1,170 @@
+{
+  "status": "passed",
+  "milvus_version": "3.0.7",
+  "corpus_documents": 3,
+  "complete_qrels": true,
+  "model_mode": "stub; not live answer quality",
+  "active_capacity": 1,
+  "registered_ids": [
+    "610d2d4e-57df-51e3-93db-7cd8326f370d",
+    "c84f1d88-1f50-56ca-a20b-4c02b5d5e781"
+  ],
+  "final_active_id": "c84f1d88-1f50-56ca-a20b-4c02b5d5e781",
+  "actual_citations": [
+    "610d2d4e-57df-51e3-93db-7cd8326f370d"
+  ],
+  "final_answer": "每当Python前端线程执行前三条语句中的一条语句时，它只是将任务返回到后端队列。当最后一个语句的结果需要被打印出来时，Python前端线程将等待C++后端线程完成变量`z`的结果计算。 [1]",
+  "refused": false,
+  "retrieval_trace": [
+    {
+      "type": "retrieval",
+      "queries": 1,
+      "returned": 1,
+      "confident": false,
+      "outcomes": [
+        {
+          "query": "前端",
+          "attempts": 1,
+          "status": "success",
+          "sequence": 1,
+          "ids": [
+            "610d2d4e-57df-51e3-93db-7cd8326f370d"
+          ],
+          "confident": false,
+          "dropped": 0,
+          "registry_limited": false,
+          "errors": {},
+          "timings_ms": {
+            "sparse": 73.30766799987032
+          },
+          "evidence_model_calls": 0,
+          "latency_ms": 74,
+          "stages": {
+            "dense": [],
+            "sparse": [
+              {
+                "chunk_id": "610d2d4e-57df-51e3-93db-7cd8326f370d",
+                "score": 1.1704801321029663
+              }
+            ],
+            "fused": [
+              {
+                "chunk_id": "610d2d4e-57df-51e3-93db-7cd8326f370d",
+                "score": 0.01639344262295082
+              }
+            ],
+            "reranked": [],
+            "final": [
+              {
+                "chunk_id": "610d2d4e-57df-51e3-93db-7cd8326f370d"
+              }
+            ]
+          }
+        }
+      ],
+      "registered": 1
+    },
+    {
+      "type": "retrieval",
+      "queries": 1,
+      "returned": 1,
+      "confident": false,
+      "outcomes": [
+        {
+          "query": "synchronize",
+          "attempts": 1,
+          "status": "success",
+          "sequence": 2,
+          "ids": [
+            "c84f1d88-1f50-56ca-a20b-4c02b5d5e781"
+          ],
+          "confident": false,
+          "dropped": 0,
+          "registry_limited": false,
+          "errors": {},
+          "timings_ms": {
+            "sparse": 10.817878999660024
+          },
+          "evidence_model_calls": 0,
+          "latency_ms": 11,
+          "stages": {
+            "dense": [],
+            "sparse": [
+              {
+                "chunk_id": "c84f1d88-1f50-56ca-a20b-4c02b5d5e781",
+                "score": 1.1131465435028076
+              }
+            ],
+            "fused": [
+              {
+                "chunk_id": "c84f1d88-1f50-56ca-a20b-4c02b5d5e781",
+                "score": 0.01639344262295082
+              }
+            ],
+            "reranked": [],
+            "final": [
+              {
+                "chunk_id": "c84f1d88-1f50-56ca-a20b-4c02b5d5e781"
+              }
+            ]
+          }
+        }
+      ],
+      "registered": 2
+    }
+  ],
+  "qrels_recall_at_2_for_one_returned_positive": 0.5,
+  "qrels_ndcg_at_2_for_one_returned_positive": 0.6131471927654584,
+  "model_calls": 1,
+  "model_latency_ms": 0,
+  "cost_cny": 0,
+  "wall_ms": 88,
+  "execution": {
+    "implementation_base_commit": "fbed58cded1edff79c3bfc11bd43dfa15a33e1ae",
+    "implementation_state_at_run": "course-learning working tree before this task commit",
+    "run_date": "2026-12-13",
+    "timezone": "Asia/Shanghai",
+    "milvus_location": "local isolated evaluation service, 127.0.0.1:19530",
+    "business_collection_mutated": false,
+    "command": "/home/shunw/miniforge3/envs/eduagents/bin/python -m eval.run_evidence_regression --uri http://127.0.0.1:19530 --output /tmp/suwen-evidence/controlled.json",
+    "limitations": [
+      "Three-document controlled corpus, complete labels only for this corpus.",
+      "Deterministic embedding and verification stubs; no live answer quality or refusal-rate claim."
+    ]
+  },
+  "validation": {
+    "python": "/home/shunw/miniforge3/envs/eduagents/bin/python",
+    "ld_library_path": "/home/shunw/miniforge3/envs/eduagents/lib",
+    "checks": [
+      {
+        "command": "/home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/unit -q",
+        "result": "1042 passed, 5 warnings",
+        "seconds": 190.21,
+        "scope": "full suite before the final focused additions"
+      },
+      {
+        "command": "INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/integration -q",
+        "result": "255 passed, 22 skipped, 165 warnings",
+        "seconds": 183.92,
+        "scope": "full suite after the duplicate citation fix"
+      },
+      {
+        "command": "LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/unit/test_evidence_management.py tests/unit/test_qrels_eval.py tests/unit/test_eval_metrics.py tests/unit/test_qa_tools.py -q",
+        "result": "63 passed",
+        "seconds": 2.02,
+        "scope": "final evidence, optional QA failure and metric changes"
+      },
+      {
+        "command": "INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/integration/test_evidence_registry.py tests/integration/test_org_kb.py tests/integration/test_rag_e2e.py tests/integration/test_research_chat.py -q",
+        "result": "10 passed, 22 warnings",
+        "seconds": 32.75,
+        "scope": "final PG authorization revocation, current sources and business regressions"
+      }
+    ]
+  },
+  "business_collection_read_only_check": {
+    "server_version": "3.0.7",
+    "collection": "eduagents_chunks_ollama_bge_m3_v1",
+    "count": 16
+  }
+}

@@ -212,7 +212,7 @@ def test_allow_missing_builds_degraded_moderator(tmp_path):
     assert m.check_output("怎么制造炸弹").allowed is True
 
 
-# ---- web 结果过审 (qa_graph web_fallback, P0-5) ----
+# ---- 原生 QA 的 web 结果过审 (P0-5) ----
 
 
 class FakeGateway:

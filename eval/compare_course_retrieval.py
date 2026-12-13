@@ -93,7 +93,7 @@ async def _answer(case, settings, service, gateway, chapters, tenant, kb_id):
         error = exc.code if isinstance(exc, GatewayError) else "EVAL_TIMEOUT"
     evidence_ids = set(state.get("source_ids") or ())
     citations = [
-        item for item in state.get("evidences") or () if item["chunk_id"] in evidence_ids
+        item for item in state.get("cited_evidences", state.get("evidences")) or () if item["chunk_id"] in evidence_ids
     ]
     section_match = any(
         _relevant(case, chapters, item["doc_id"], item["heading_path"]) for item in citations

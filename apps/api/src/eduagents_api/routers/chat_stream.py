@@ -134,7 +134,6 @@ async def _event_stream(c: _ChatStreamContext):
     profile, minor = c.profile, c.minor
     citations: list[dict] = []
     citation_candidates: dict[str, dict] = {}
-    seen_web_citations: set[str] = set()
     answer_parts: list[str] = []  # 已下发给客户端的 token 累积 (断流落库依据)
     final: ChatResult | None = None
     persisted = False  # P0-6: 本轮助手消息是否已落库
@@ -271,8 +270,7 @@ async def _event_stream(c: _ChatStreamContext):
                 "requested_route": (
                     "web" if chat_mode in {"web", "research"} else "kb"
                 ),
-                # UI 回答强度与图内延迟策略使用同一字段；极速 KB 会跳过
-                # query_plan 的远程 LLM 调用，其他安全/检索门控保持不变。
+                # UI 回答强度与原生任务延迟策略使用同一字段；极速 KB 预取原始问题。
                 "response_mode": chat_mode,
                 "answer_tier": (
                     "strong" if chat_mode in {"think", "research"} else "standard"
@@ -280,7 +278,7 @@ async def _event_stream(c: _ChatStreamContext):
                 # 画像摘要进 generate 的 system prompt; 薄弱点名单进 trace
                 "profile_summary": profile.summary,
                 "profile_weak_points": profile.weak_points,
-                # P0-5: 未成年标志 -> generate 追加安全约束段 (qa_graph 契约)
+                # P0-5: 未成年标志供原生 QA 追加安全约束。
                 "minor": minor,
             }
             state: dict = {}
@@ -296,8 +294,7 @@ async def _event_stream(c: _ChatStreamContext):
                 }
                 async for ev in runtime.stream_task("qa", thread, payload):
                     if ev["kind"] == "token":
-                        # 图内真流式 token (generate 节点 get_stream_writer 写出);
-                        # attempt 变化 = verify 触发重生成, 前端按此清空重排
+                        # 原生任务发送回答 token；attempt 变化时前端清空并重排。
                         ev_attempt = int(ev.get("attempt", 0))
                         if ev_attempt != attempt:
                             attempt = ev_attempt
@@ -362,15 +359,10 @@ async def _event_stream(c: _ChatStreamContext):
                                 }
                                 citations.append(citation)
                                 citation_candidates[citation["chunk_id"]] = citation
-                                yield {"event": "citation", "data": _sse(citation)}
                         web_results = delta.get("web_results") or []
                         if web_results:
                             citations = []
                             for i, item in enumerate(web_results, 1):
-                                web_key = (
-                                    item.get("url")
-                                    or f"{item.get('title', '')}\n{item.get('content', '')}"
-                                )
                                 citation = {
                                     "idx": i,
                                     "chunk_id": f"web-{i}",
@@ -384,9 +376,6 @@ async def _event_stream(c: _ChatStreamContext):
                                 }
                                 citations.append(citation)
                                 citation_candidates[citation["url"]] = citation
-                                if web_key not in seen_web_citations:
-                                    seen_web_citations.add(web_key)
-                                    yield {"event": "citation", "data": _sse(citation)}
                     elif ev["kind"] == "trace":
                         yield {"event": "trace_event", "data": _sse(ev["payload"])}
                     elif ev["kind"] == "custom":
@@ -515,7 +504,7 @@ async def _event_stream(c: _ChatStreamContext):
                 if state["source_ids"] and not citation_candidates:
                     # Idempotent replay emits the saved artifact without new
                     # search events, so hydrate its citations from saved sources.
-                    for source in state.get("evidences") or []:
+                    for source in state.get("cited_evidences", state.get("evidences")) or []:
                         citation_candidates[source["chunk_id"]] = {
                             "chunk_id": source["chunk_id"], "doc_id": source.get("doc_id", ""),
                             "doc_name": "知识库资料", "heading_path": source.get("heading_path", ""),
@@ -532,6 +521,10 @@ async def _event_stream(c: _ChatStreamContext):
                 citations = [{**citation_candidates[source], "idx": index}
                              for index, source in enumerate(state["source_ids"], 1)
                              if source in citation_candidates]
+            # Publish only the accepted citation set, once and in answer order.
+            # Multi-query search results remain candidates until submission.
+            for citation in citations:
+                yield {"event": "citation", "data": _sse(citation)}
             # 提交工具输出已校验的正文；旧客户端事件差量仍在这里兼容
             streamed = "".join(answer_parts)
             if answer != streamed:
@@ -559,7 +552,7 @@ async def _event_stream(c: _ChatStreamContext):
                 },
             )
             persisted = True
-            # M3-D1 Langfuse: qa 图阶段数据挂为 span (request_id 种子 trace,
+            # M3-D1 Langfuse: 原生 QA 任务阶段数据挂为 span (request_id 种子 trace,
             # 与本请求内网关 generation 同 trace); 未配置时内部短路
             try:
                 observe_stages(
@@ -724,7 +717,7 @@ async def _event_stream(c: _ChatStreamContext):
             "data": _sse({"node": "generate", "status": "running", "detail": "生成回答中"}),
         }
         if profile.summary:
-            # 与 qa 子图 generate 节点同款 trace: 前端时间线"已加载学情画像"可核对
+            # 与 原生 QA 工具 提交与生成阶段同款 trace: 前端时间线"已加载学情画像"可核对
             yield {
                 "event": "trace_event",
                 "data": _sse(

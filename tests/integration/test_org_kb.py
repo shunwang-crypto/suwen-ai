@@ -133,7 +133,7 @@ async def test_org_shared_kb_full_slice(client):
     assert r.status_code == 200 and len(r.json()) == 1
     r = await client.get(f"/api/kb/{org_kb_id}/documents/{org_doc_id}/chunks", headers=member_h)
     assert r.status_code == 200 and len(r.json()) >= 1
-    # member 可检索 (chat 走 qa 子图)
+    # member 可检索 (chat 走 原生 QA 工具)
     events = await _sse_chat(
         client, member_h, {"message": "贝叶斯定理的公式是什么?", "kb_ids": [org_kb_id]}
     )

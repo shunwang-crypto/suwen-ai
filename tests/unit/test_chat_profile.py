@@ -1,7 +1,7 @@
 """chat 路由画像接线单元测试 (P1-5 全路径画像注入)。
 
 覆盖三件事, 全离线零 LLM:
-- 直连路径 system prompt 组装: 画像非空追加画像段 (与 qa 子图同款模板), 空画像保持裸 prompt;
+- 直连路径 system prompt 组装: 画像非空追加画像段 (与 原生 QA 工具同款模板), 空画像保持裸 prompt;
 - 答案缓存准入 _cache_admissible: 空画像不禁缓存、非空画像禁缓存 (个性化答案不得跨用户复用),
  以及单库/首轮/组件可用各判据;
 - profile_summary 的 Redis 缓存 key 形态包含消费方 role，无 kb 时不带 kb 指纹，

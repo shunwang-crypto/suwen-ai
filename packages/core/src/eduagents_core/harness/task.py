@@ -81,6 +81,9 @@ class AgentTask:
             incoming = dict(payload or {})
             if any(key in incoming for key in ("_prompt_bundle", "_parent_thread_id", "_agent_name", "_architecture")):
                 raise GatewayError("HARNESS_PROMPT_OVERRIDE_DENIED", "请求不能修改教学提示词版本")
+            if any(key in incoming for key in ("_evidence_registry", "_evidence_rankings", "_evidence_scope",
+                                               "_retrieval_queries", "_retrieval_budget")):
+                raise GatewayError("HARNESS_STATE_OVERRIDE_DENIED", "请求不能覆盖授权证据和检索预算")
             old_owner = record.state.get("user_id")
             if old_owner and incoming.get("user_id", old_owner) != old_owner:
                 raise GatewayError("HARNESS_OWNER_MISMATCH", "任务归属不匹配")
@@ -95,7 +98,15 @@ class AgentTask:
                 return record
 
             request_id = incoming.get("request_id")
+            if request_id is None and (retry or resume is not None):
+                request_id = record.state.get("_active_request")
             duplicate = bool(request_id and request_id == record.state.get("_active_request"))
+            if duplicate and self.kind in {"qa", "tutor"}:
+                def scope(state):
+                    return (state.get("tenant_id"), sorted(state.get("owner_ids") or [state.get("tenant_id")]),
+                            sorted(state.get("kb_ids") or ([state["kb_id"]] if state.get("kb_id") else [])))
+                if scope(record.state) != scope({**record.state, **incoming}):
+                    raise GatewayError("HARNESS_SCOPE_MISMATCH", "同一请求不能改变课程或授权范围")
             messages = incoming.pop("messages", [])
             record.state.update(incoming)
             if await refresh_memory_context(self.deps, record):

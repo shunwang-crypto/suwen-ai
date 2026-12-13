@@ -7,11 +7,12 @@
 
 relevance 判定：
 先匹配标注教材，再用 chunk hint 或章节标题判定命中。--corpus-dir corpus 会在临时
-Qdrant 集合中从三本 Markdown 教材重建语料，不访问用户知识库。
+索引中从三本 Markdown 教材重建语料，不访问用户知识库。
 无答案题不计入检索命中率。仅在启用精排时按其置信阈值列出拒答代理指标。
-端到端引用与拒答由教材问答工作流单独验证。
+端到端引用与拒答由原生教材问答任务单独验证。
 
-指标: hit@1 / hit@3 / hit@5 / MRR / nDCG@5 / nDCG@10 + 按 category 分桶矩阵。
+指标: 章节级 hit@1 / hit@3 / hit@5 / MRR + 按 category 分桶矩阵。
+独立 --qrels 提供 Recall / 标准 nDCG；局部标注只报告已标注集合的结果。
 --no-sparse / --no-rerank 用于消融实验, 报告中的配置摘要会如实记录各开关状态。
 """
 
@@ -32,15 +33,17 @@ from eduagents_core.config import get_settings
 from eduagents_core.embedding.providers import create_embedder
 from eduagents_core.embedding.rerankers import create_reranker
 from eduagents_core.retrieval.base import RetrievedChunk
-from eduagents_core.retrieval.service import RetrievalService
+from eduagents_core.retrieval.service import RetrievalError, RetrievalService
 from eduagents_core.vectorstore import create_vector_store
 
 if __package__:
     from .local_model import prepare_ollama
-    from .metrics import hit_rate_at_k, mrr, ndcg_at_k
+    from .metrics import hit_rate_at_k, mrr, ndcg_at_k, recall_at_k
+    from .qrels import load_qrels
 else:
     from local_model import prepare_ollama
-    from metrics import hit_rate_at_k, mrr, ndcg_at_k
+    from metrics import hit_rate_at_k, mrr, ndcg_at_k, recall_at_k
+    from qrels import load_qrels
 
 
 @dataclass
@@ -66,6 +69,11 @@ class QuestionOutcome:
     n_chunks: int
     confident: bool
     latency_ms: int = 0
+    chunk_ids: list[str] = field(default_factory=list)
+    stages: dict = field(default_factory=dict)
+    errors: dict = field(default_factory=dict)
+    status: str = "success"
+    timings_ms: dict = field(default_factory=dict)
 
     @property
     def hit(self) -> bool:
@@ -173,9 +181,22 @@ def build_report(
     lines.append(f"| hit_rate@3 | {_fmt(hit_rate_at_k(matrix, 3))} |")
     lines.append(f"| hit_rate@5 | {_fmt(hit_rate_at_k(matrix, 5))} |")
     lines.append(f"| MRR | {_fmt(mrr(matrix))} |")
-    lines.append(f"| nDCG@5 | {_fmt(ndcg_at_k(matrix, 5))} |")
-    lines.append(f"| nDCG@10 | {_fmt(ndcg_at_k(matrix, 10))} |")
+    qrels_path = getattr(args, "qrels", None)
+    if qrels_path:
+        labels, metadata = load_qrels(Path(qrels_path))
+        labels = {qid: row for qid, row in labels.items() if qid in {o.item.qid for o in answerable}}
+        rankings = {o.item.qid: o.chunk_ids for o in answerable}
+        for k in (5, 10):
+            lines.append(f"| qrels Recall@{k} | {_fmt(recall_at_k(rankings, labels, k))} |")
+            lines.append(f"| qrels nDCG@{k} | {_fmt(ndcg_at_k(rankings, labels, k))} |")
+        lines.append("")
+        lines.append(f"独立 qrels 覆盖 {len(labels)} 题，完整标注 {sum(bool(metadata[qid].get('complete')) for qid in labels)} 题。"
+                     "Recall/nDCG 的分母和理想排序来自所有已标注相关 Chunk；局部标注结果仅针对已标注集合。")
+    else:
+        lines.append("| Recall / nDCG | 未提供独立 qrels，不计算 |")
     lines.append(f"| confident 比例 (全部题) | {n_confident}/{len(outcomes)} |")
+    lines.append("")
+    lines.append("章节/教材级 Hit@K 是命中代理，不是完整 Chunk Recall@K。")
     lines.append("")
 
     lines.append(f"每次检索平均用时 {sum(o.latency_ms for o in outcomes) / max(1, len(outcomes)):.0f} ms。")
@@ -202,20 +223,22 @@ def build_report(
 
     # ---- 拒答正确率 (无答案题) ----
     if refusals and settings.retrieval_enable_rerank:
-        n_ok = sum(1 for o in refusals if refusal_correct(o, threshold))
-        lines.append("## 拒答正确率 (无答案题)")
+        eligible_refusals = [o for o in refusals if o.status != "failed"]
+        n_ok = sum(1 for o in eligible_refusals if refusal_correct(o, threshold))
+        lines.append("## 检索层拒答代理 (无答案题)")
         lines.append("")
         lines.append(f"判定规则: 检索为空 **或** top1 分数 < 置信阈值 {threshold}"
                      f" (rerank_score) → 判为可拒答。"
-                     f"检索层代理指标; 端到端拒答由 qa 子图 grade→refuse 决定。")
+                     "这只衡量检索分数代理；实际拒答由原生 QA submit_answer 的来源与回答核验决定。")
         lines.append("")
-        lines.append(f"**拒答正确率: {n_ok}/{len(refusals)} = {n_ok / len(refusals):.4f}**")
+        lines.append(f"**拒答代理命中率: {n_ok}/{len(eligible_refusals)} = {n_ok / max(1, len(eligible_refusals)):.4f}**；"
+                     f"检索失败 {len(refusals) - len(eligible_refusals)} 题，单独记录。")
         lines.append("")
         lines.append("| qid | 问题 | 返回 chunk 数 | top1 分数 | top1 heading | 判定 |")
         lines.append("| --- | --- | --- | --- | --- | --- |")
         for o in refusals:
             score = "-" if o.top1_score is None else f"{o.top1_score:.4f}"
-            verdict = "✓ 可拒答" if refusal_correct(o, threshold) else "✗ 误报高置信"
+            verdict = "检索失败" if o.status == "failed" else "✓ 可拒答" if refusal_correct(o, threshold) else "✗ 误报高置信"
             lines.append(
                 f"| {o.item.qid} | {_md_escape(o.item.question)} | {o.n_chunks} "
                 f"| {score} | {_md_escape(o.top1_heading) or '-'} | {verdict} |"
@@ -322,11 +345,13 @@ async def run_grounded_qa(args, settings, service, documents, items):
     lines = [
         "", "## 原生教材问答", "",
         f"模型 `{model}`，每题一个独立会话，检索真实临时索引。标注答案只用于评测。",
-        "", "| 题目 | 预期 | 工作流结果 | 模型调用 |", "|---|---|---|---:|",
+        "", "| 题目 | 预期 | 实际 QA 结果 | 模型调用 | 耗时 ms | 成本 CNY |", "|---|---|---|---:|---:|---:|",
     ]
-    positives = negatives = 0
+    positives = negatives = eligible_answerable = eligible_unanswerable = 0
     for item in items:
         start = gateway.calls
+        started, initial_cost = time.monotonic(), gateway.cost_cny
+        state, error, reason, record = {}, None, None, None
         run_id = uuid.uuid4().hex
         try:
             record = await AgentTask("qa", deps).run(run_id, {
@@ -337,27 +362,65 @@ async def run_grounded_qa(args, settings, service, documents, items):
             selected = set(state.get("source_ids") or [])
             cited = any(source["chunk_id"] in selected and source_matches(
                 item, documents.get(source["doc_id"]), source["text"], source["heading_path"]
-            ) for source in state.get("evidences") or [])
+            ) for source in state.get("cited_evidences", state.get("evidences")) or [])
             reason = state.get("refusal_reason")
             if record.status != "completed":
                 outcome = "任务未完成"
-            elif reason == "verification_unavailable":
-                outcome = "核验服务未完成"
+            elif reason in {"verification_unavailable", "retrieval_unavailable"}:
+                outcome = "检索或核验服务未完成"
             elif state.get("refused"):
                 outcome = "拒答"
                 negatives += int(item.expect_refusal)
             elif cited:
-                outcome = "通过核验并引用标注来源"
+                outcome = "通过核验并命中章节/文本标签"
                 positives += int(not item.expect_refusal)
             else:
                 outcome = "已回答，未引用标注来源"
         except GatewayError as exc:
             outcome = exc.code
-        lines.append(f"| {item.qid} | {'拒答' if item.expect_refusal else '可答'} | {outcome} | {gateway.calls-start} |")
+            error = exc.code
+        eligible = (
+            error is None and record is not None and record.status == "completed"
+            and reason not in {"retrieval_unavailable", "verification_unavailable"}
+        )
+        eligible_answerable += int(eligible and not item.expect_refusal)
+        eligible_unanswerable += int(eligible and item.expect_refusal)
+        wall_ms = round((time.monotonic() - started) * 1000)
+        cost = gateway.cost_cny - initial_cost
+        lines.append(f"| {item.qid} | {'拒答' if item.expect_refusal else '可答'} | {outcome} | {gateway.calls-start} | {wall_ms} | {cost:.6f} |")
+        if getattr(args, "json_output", None):
+            data = json.loads(args.json_output.read_text())
+            data["qa_status"] = "running"
+            data["actual_qa"].append({"qid": item.qid, "answer": state.get("answer", ""),
+                "actual_citations": state.get("source_ids", []),
+                "cited_evidences": state.get("cited_evidences", state.get("evidences", [])),
+                "refused": state.get("refused", False), "refusal_reason": state.get("refusal_reason"),
+                "outcome": outcome, "error": error, "model_calls": gateway.calls-start,
+                "model_latency_ms": sum(reply.latency_ms for reply in gateway.results), "cost_cny": cost,
+                "wall_ms": wall_ms, "retrieval_stages": [tr for tr in state.get("trace", []) if tr.get("type") == "retrieval"]})
+            if getattr(args, "qrels", None):
+                labels, _ = load_qrels(args.qrels)
+                if item.qid in labels:
+                    cited = {item.qid: state.get("source_ids", [])}
+                    judged = {item.qid: labels[item.qid]}
+                    data["actual_qa"][-1]["qrels_citations"] = {
+                        "recall_at_final_k": recall_at_k(cited, judged, configured.retrieval_final_k),
+                        "ndcg_at_final_k": ndcg_at_k(cited, judged, configured.retrieval_final_k)}
+            data["actual_qa"][-1]["actual_refusal_eligible"] = eligible
+            args.json_output.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         print(f"[QA] {item.qid}: {outcome}", flush=True)
         gateway.clear_trace()
-    n = sum(item.expect_refusal for item in items)
-    lines.extend(["", f"可答题中通过核验并引用标注来源 {positives}/{len(items)-n}，缺资料题中明确拒答 {negatives}/{n}。",
+    failures = len(items) - eligible_answerable - eligible_unanswerable
+    if getattr(args, "json_output", None):
+        data = json.loads(args.json_output.read_text())
+        data.update(qa_status="complete", actual_qa_summary={
+            "answerable_citation_hits": positives, "answerable_eligible": eligible_answerable,
+            "unanswerable_actual_refusals": negatives, "unanswerable_eligible": eligible_unanswerable,
+            "service_or_task_failures": failures,
+        })
+        args.json_output.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    lines.extend(["", f"已完成且服务正常的可答题中通过核验并引用标注来源 {positives}/{eligible_answerable}，"
+                  f"缺资料题中明确拒答 {negatives}/{eligible_unanswerable}。服务或任务失败 {failures} 题，单独记录。",
                   "该指标检查引用命中和核验流程，答案的教学正确性需要另行评分。"])
     return "\n".join(lines)
 
@@ -388,7 +451,13 @@ async def measure(args, settings, store):
     outcomes: list[QuestionOutcome] = []
     for item in items:
         start = time.monotonic()
-        result = await service.retrieve(args.tenant_id, args.kb_id, item.question)
+        try:
+            result = await service.retrieve(args.tenant_id, args.kb_id, item.question, debug=True)
+        except RetrievalError as exc:
+            outcomes.append(QuestionOutcome(item, [], "", None, 0, False,
+                latency_ms=round((time.monotonic() - start) * 1000), status="failed", errors=exc.errors))
+            print(f"[检索失败] {item.qid}: {exc.errors}", flush=True)
+            continue
         flags = [is_relevant(chunk, item, documents) for chunk in result.chunks]
         top1 = result.chunks[0].heading_path if result.chunks else ""
         top1_score: float | None = None
@@ -402,7 +471,9 @@ async def measure(args, settings, store):
             top1_score=top1_score,
             n_chunks=len(result.chunks),
             confident=result.confident,
+            chunk_ids=[c.chunk_id for c in result.chunks], stages=result.stages or {}, errors=result.errors,
             latency_ms=round((time.monotonic() - start) * 1000),
+            status="success" if result.chunks else "empty", timings_ms=result.timings_ms,
         )
         outcomes.append(outcome)
         if item.expect_refusal:
@@ -414,6 +485,14 @@ async def measure(args, settings, store):
 
     golden_version = items[0].version if items else ""
     report = build_report(settings, args, outcomes, golden_version)
+    if getattr(args, "json_output", None):
+        args.json_output.parent.mkdir(parents=True, exist_ok=True)
+        args.json_output.write_text(json.dumps({"retrieval": [{"qid": o.item.qid, "chapter_hit_flags": o.flags,
+            "final_candidates": o.chunk_ids, "stages": o.stages, "latency_ms": o.latency_ms,
+            "status": o.status, "timings_ms": o.timings_ms,
+            "errors": o.errors, "refusal_proxy": refusal_correct(o, settings.retrieval_confidence_threshold)
+            if settings.retrieval_enable_rerank and o.status != "failed" else None} for o in outcomes],
+            "actual_qa": [], "qa_status": "not_run"}, ensure_ascii=False, indent=2) + "\n")
     if args.qa_ollama_model:
         chosen = set(args.qa_case_id or [item.qid for item in items])
         if chosen - {item.qid for item in items}:
@@ -425,6 +504,8 @@ async def measure(args, settings, store):
 def main() -> None:
     parser = argparse.ArgumentParser(description="混合检索评估 (黄金集 -> markdown 报告)")
     parser.add_argument("--golden", default="eval/golden_set/v1.jsonl", help="黄金集 JSONL 路径")
+    parser.add_argument("--qrels", type=Path, help="Independent graded Chunk relevance judgments")
+    parser.add_argument("--json-output", type=Path, help="Save stages and actual QA results separately from refusal proxies")
     parser.add_argument("--corpus-dir", type=Path, help="在临时索引评测此目录中的教材，无需应用数据库")
     parser.add_argument("--kb-id", help="知识库 id")
     parser.add_argument("--tenant-id", help="租户 id")

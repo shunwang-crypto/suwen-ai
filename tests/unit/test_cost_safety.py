@@ -2,7 +2,7 @@
 
 - worker 网关工厂: 进程级单例, 带 usage_sink + budget_guard (P0-2a/P1-15);
 - 降级链: cheap 不升价 ([cheap]), standard/strong 只降不升 (P1-10);
-- qa_graph: cheap 辅助调用遇 BudgetExceeded 必须冒头, 其余 GatewayError 照旧降级 (P1-9);
+- 原生 QA: cheap 辅助调用遇 BudgetExceeded 必须冒头，其余 GatewayError 按现有规则降级 (P1-9);
 - API 错误信封: BudgetExceeded -> 429 + Retry-After; 新增三个错误码中文文案 (P2-15)。
 """
 
@@ -100,7 +100,7 @@ def test_plan_fallback_cost_warning_uses_active_prices(monkeypatch):
     assert warnings == []  # cheap is below plan in both configured units
 
 
-# ---------- qa_graph: BudgetExceeded 冒头 (P1-9) ----------
+# ---------- 原生 QA: BudgetExceeded 冒头 (P1-9) ----------
 
 
 class _BudgetBlownGateway:

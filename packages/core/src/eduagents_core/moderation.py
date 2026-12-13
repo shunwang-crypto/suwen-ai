@@ -404,7 +404,7 @@ def is_minor(birth_year: int | None) -> bool:
 
 @lru_cache(maxsize=1)
 def minor_system_guard() -> str:
-    """未成年安全约束提示词段, 追加到 system prompt 末尾 (qa_graph generate 等)。
+    """未成年安全约束提示词段，追加到原生 QA 等任务的 system prompt 末尾。
 
     正文维护在仓库 ``prompts/minor_safety_guard.md``; 文件不存在 (如打包部署)
     时回退内置文案, 保证约束永不缺位。

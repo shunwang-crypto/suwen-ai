@@ -27,6 +27,8 @@ class EducationDeps:
     # Host service: snapshot(state), search(state, query, kc_names, limit).
     memory: Any = None
     section_sources: Callable[..., Any] | None = None
+    # Revalidate retrieved identities, content, permissions and document versions.
+    validate_evidence: Callable[..., Any] | None = None
 
 
 class QaState(TypedDict, total=False):
@@ -39,7 +41,7 @@ class QaState(TypedDict, total=False):
     request_id: str
     kb_id: str  # 空串 = 未绑定知识库 (联合检索时为 kb_ids[0], 路由判定用)
     kb_ids: list[str]  # Wave3 联合检索: 多库列表 (个人+机构), 检索层 MatchAny
-    owner_ids: list[str]  # 上述库的 owner_id 集 (Qdrant tenant 纵深过滤)
+    owner_ids: list[str]  # 上述授权库的 owner_id 集 (向量检索纵深过滤)
     requested_route: str  # 用户显式选择: web | kb；空串时仍由规则/LLM 自动路由
     response_mode: str  # fast | think | research；fast+kb 跳过首轮查询规划以降低首 token 延迟
     answer_tier: str  # standard | strong；strong 的网页路径会启用深度检索
@@ -51,6 +53,7 @@ class QaState(TypedDict, total=False):
     web_results: list[dict]
     retry_count: int
     confident: bool
+    kb_search_status: str  # not_started | running | success | empty | failed
     grade_passed: bool
     answer: str
     refused: bool

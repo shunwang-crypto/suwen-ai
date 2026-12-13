@@ -228,6 +228,7 @@ class TutorTools(EducationTools):
         )
 
     def prepare_turn(self):
+        self.reset_evidence()
         self.state.update(
             solved=False,
             asked_for_answer=False,
@@ -245,16 +246,16 @@ class TutorTools(EducationTools):
 
     def _read_materials(self):
         read_ids = set(self.state.get("_tutor_read_material_ids") or [])
-        return [item for item in self._available_materials() if item["chunk_id"] in read_ids]
+        return [item for item in self.evidence.registered() if item["chunk_id"] in read_ids]
 
     async def read_material(self, args):
-        available = {item["chunk_id"]: item for item in self._available_materials()}
-        selected = [available[value] for value in args["ids"] if value in available]
+        result = await super().read_material(args)
+        selected = result["sources"]
         previous = self.state.get("_tutor_read_material_ids") or []
         self.state["_tutor_read_material_ids"] = list(
             dict.fromkeys([*previous, *(item["chunk_id"] for item in selected)])
         )
-        return {"sources": selected}
+        return result
 
     def _student_turn(self):
         history = self.state.get("messages") or []

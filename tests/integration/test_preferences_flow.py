@@ -152,7 +152,7 @@ async def test_preferences_reach_qa_system_prompt(client):
         app.state.gateway = real_gateway
 
     system = _system_prompt(fake)
-    # 画像段 (与 qa 子图同款模板) 带偏好定性描述
+    # 画像段 (与 原生 QA 工具同款模板) 带偏好定性描述
     assert "学生画像" in system
     assert "讲解偏好: 类比优先、简洁" in system
     assert "兴趣: 篮球、动漫" in system

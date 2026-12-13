@@ -26,6 +26,9 @@ from qdrant_client import QdrantClient, models
 
 from scripts.migrate_milvus_bm25 import copy_frozen, create_legacy
 
+from .metrics import ndcg_at_k, recall_at_k
+from .qrels import load_qrels
+
 GOLDEN = Path(__file__).parent / "golden_set/deep-learning-course.jsonl"
 
 
@@ -177,6 +180,11 @@ async def run(args):
         for line in source.splitlines()
         if line.strip() and "chapter" in json.loads(line)
     ]
+    if args.case_id:
+        selected = set(args.case_id)
+        if selected - {case["id"] for case in cases}:
+            raise ValueError("Unknown chapter case ID")
+        cases = [case for case in cases if case["id"] in selected]
     chapters = {d["id"]: d["pages"][0].split("/")[0] for d in receipt["documents"]}
     settings = Settings(
         _env_file=None,
@@ -224,6 +232,21 @@ async def run(args):
         if args.prepare:
             report["preparation"] = await asyncio.to_thread(prepare, args, receipt, settings)
         await store.ensure_ready()
+        judgments, metadata = load_qrels(args.qrels) if args.qrels else ({}, {})
+        judgments = {qid: labels for qid, labels in judgments.items() if qid in {c["id"] for c in cases}}
+        if judgments:
+            report["relevance"] = "Chapter/section Hit@K is a proxy. Independent qrels metrics are relative to all labeled positives; partial judgments are not complete corpus Recall."
+            report["qrels"] = {"sha256": hashlib.sha256(args.qrels.read_bytes()).hexdigest(),
+                "cases": len(judgments), "metadata": metadata,
+                "scope": "Recall/nDCG relative to all labeled relevant chunks; complete=false is not full-corpus recall"}
+            ids = {cid for labels in judgments.values() for cid in labels}
+            actual = {str(r["id"]): r["payload"] for r in store._client.get(args.collection, ids=list(ids), output_fields=["payload"])}
+            for qid in judgments:
+                if metadata[qid].get("source_revision", receipt["revision"]) != receipt["revision"]:
+                    raise ValueError("qrels source revision differs")
+                for cid, evidence in metadata[qid].get("evidence", {}).items():
+                    if cid not in actual or hashlib.sha256(actual[cid]["text"].encode()).hexdigest() != evidence["text_sha256"]:
+                        raise ValueError("qrels chunk identity or content differs from the corpus")
         tenant = args.tenant_id or report.get("preparation", {}).get("tenant_id")
         if not tenant:
             raise ValueError("--tenant-id is required when using an existing prepared corpus")
@@ -234,6 +257,8 @@ async def run(args):
         vectors = {}
         for case in cases:
             vectors[case["q"]] = (await live.embed([case["q"]]))[0]
+        report["query_embedding_calls"] = len(cases)
+        report["document_embedding_calls"] = 0
 
         class FrozenEmbedder:
             async def embed(self, texts):
@@ -289,6 +314,9 @@ async def run(args):
                         route_errors=result.errors,
                         timings_ms=result.timings_ms,
                         headings=[c.heading_path for c in result.chunks],
+                        stages={**{stage: result.stages[stage] for stage in ("dense", "sparse", "fused", "reranked")},
+                                "final": [{"chunk_id": c.chunk_id, "score": c.score} for c in result.chunks]},
+                        actual_citations=None, final_answer=None, answer_stage="not_run",
                     )
                 except Exception as exc:
                     row["error"] = f"{type(exc).__name__}: {exc}"
@@ -298,6 +326,20 @@ async def run(args):
         report["summary"] = {
             name: summarize(rows, args.final_k) for name, rows in report["profiles"].items()
         }
+        if judgments:
+            report["qrels_metrics"] = {}
+            for name, rows in report["profiles"].items():
+                report["qrels_metrics"][name] = {}
+                for stage in ("dense", "sparse", "fused", "reranked", "final"):
+                    enabled = stage in ("fused", "final") or stage in rows[0]["enabled_routes"]
+                    rankings = {row["id"]: [h["chunk_id"] for h in row.get("stages", {}).get(stage, [])] for row in rows}
+                    report["qrels_metrics"][name][stage] = {"executed": enabled,
+                        "recall_at_k": {str(k): recall_at_k(rankings, judgments, k) for k in sorted({1,3,args.final_k,args.candidate_k})} if enabled else None,
+                        "ndcg_at_k": {str(k): ndcg_at_k(rankings, judgments, k) for k in sorted({1,3,args.final_k,args.candidate_k})} if enabled else None}
+        if args.skip_latency:
+            report["latency_status"] = "not_run"
+            report["status"] = "complete"
+            return
         latency_services = {
             name: RetrievalService(
                 settings.model_copy(update={"retrieval_parallel": parallel}),
@@ -363,6 +405,9 @@ async def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--qrels", type=Path)
+    parser.add_argument("--case-id", action="append")
+    parser.add_argument("--skip-latency", action="store_true")
     parser.add_argument("--uri", default="http://127.0.0.1:19530")
     parser.add_argument("--embedding-uri", default="http://127.0.0.1:11435")
     parser.add_argument("--collection", required=True)

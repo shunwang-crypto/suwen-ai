@@ -142,7 +142,13 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 `kb_ids` 是独立资料范围，可与 `fast/think` 组合。绑定教材的普通问答仅开放教材检索，`web/research` 使用网页范围。
 聊天的 `done` 包含本轮已落库的助手 `message_id`，供即时评分使用。教材问答还返回
 `selected_citations`、`refused` 和可空的 `refusal_reason`。
-`verification_unavailable` 表示核验服务失败，`insufficient_evidence` 表示检索资料不足。
+`citation` 只发送最终被接受的来源集合一次，顺序与回答中的编号及 `selected_citations` 一致；
+多轮检索候选通过进度事件观察，不计作实际引用。退出活动上下文的合法历史 Chunk 仍可引用，
+读取及提交时重新校验来源、版本和当前授权。
+`verification_unavailable` 表示核验服务失败，`retrieval_unavailable` 表示有限重试后检索服务
+仍不可用，`insufficient_evidence` 表示已检索资料不足。服务失败不代表已完成正常检索。
+检索 trace 记录各查询的尝试次数、success/empty/failed 状态、错误、耗时以及 Dense、Sparse、
+RRF、精排和最终候选 ID；仅检索的置信/拒答代理与问答实际拒答应分别统计。
 旧客户端的 `kb` 模式及“未发送 mode 但携带知识库 ID”仍兼容。助手消息的 `meta.chat_mode`
 记录本轮用户选择，和网关执行态 `meta.mode`（live/replay/stub）分开保存。
 
@@ -298,7 +304,7 @@ Quiz 题目通过 schema 后会进入独立 cheap critic，检查蓝图一致性
 可用素材中的明确事实冲突。只有 major 问题触发整卷返工，最多一次；第二次仍有 major 时以
 `critic_review: exhausted` 结束，禁止无限循环。critic 网关或响应解析失败以
 `critic_review: degraded` 保留 schema 合格题目，额度异常不降级而继续走统一 402/429。
-事实核验会重新检索但不把素材正文或 critic 原始响应写入 Graph state/checkpoint；state 只保留
+事实核验会重新检索但不把素材正文或 critic 原始响应写入任务 state/checkpoint；state 只保留
 最多 5 条、每条有界的修复指令和返工次数。
 
 Quiz 的 `done` 使用 schema v2，不再用空 `result` 表示失败：

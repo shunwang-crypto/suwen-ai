@@ -124,7 +124,7 @@ async def lifespan(app: FastAPI):
         from eduagents_core.education.context import EducationDeps
         from eduagents_core.tools.web_search import TavilySearch
 
-        from .harness_runtime import HarnessRuntime, section_sources
+        from .harness_runtime import HarnessRuntime, section_sources, validate_evidence
         from .learner_memory import create_learner_memory
 
         tavily = TavilySearch(settings)
@@ -151,6 +151,7 @@ async def lifespan(app: FastAPI):
             web_search=_web_search if tavily.available else None,
             memory=await create_learner_memory(settings, getattr(app.state, "embedder", None)),
             section_sources=section_sources,
+            validate_evidence=validate_evidence,
         )
         app.state.harness = HarnessRuntime(settings, deps)
         await app.state.harness.start()

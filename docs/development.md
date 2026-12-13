@@ -401,6 +401,88 @@ EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --vector-backend qdrant 
 即可分别检查一道可答题与一道缺资料题。省略题号会覆盖整套题。模型从问答工具读取检索结果，
 报告记录是否拒答、是否引用标注来源、有没有交付成功。核验服务失败单独记为失败。
 
+### 证据管理与独立 qrels 回归（2026-12-13）
+
+章节级 Hit@K/MRR 继续用于历史回归，不能解释为完整 Chunk Recall@K。独立 qrels 文件
+用 `relevance{chunk_id:grade}` 保存人工判断，`complete` 明确是否覆盖整个测试语料；
+标注不会传给生成模型。Recall 的分母包含所有已标注正例，包括未召回 Chunk；标准 nDCG
+使用 `2**grade - 1` 增益及所有已标注正例的理想排序。重复 ID 只能获得一次增益，未返回的
+标注问题计零。教材局部标注只报告相对已标注集合的分数。
+
+[dl12 原文标注](../eval/golden_set/deep-learning-qrels.jsonl)核对固定教材 revision、原文
+引句和 Chunk 正文散列，共 16 个判断、11 个正例，尚非全教材完整标注。
+[本次实际检索结果](../eval/results/agentic-rag-dl12-qrels.json)沿用 3374 子块、BGE-M3、
+candidate K=64、final K=8、RRF k=60，关闭精排和本地引文选择。四路共享一次真实查询
+Embedding，复用已有文档向量，文档 Embedding 调用为零；各路径预热一次。
+Milvus 为本机 3.0.7，Embedding 通过现有 SSH 转发访问服务器 BGE-M3。
+
+| 路径 | 已标注 Recall@64（候选） | 已标注 nDCG@64（候选） | 最终 Recall@8 / nDCG@8 |
+|---|---:|---:|---:|
+| 旧 TF/IP 稀疏 | 2/11 | 0.11833 | 0 / 0 |
+| 原生 BM25 | 2/11 | 0.11623 | 0 / 0 |
+| Dense | 3/11 | 0.16340 | 0 / 0 |
+| Dense + 原生 BM25 + RRF | 3/11 | 0.19041 | 0 / 0 |
+
+原生 BM25 排第 6 的章节匹配 `ee58ef23-982b-4f07-b717-2f438e3cedff` 是让读者作答的
+练习，标为 0，无法支持 GPU 异步计时题。真实机制原文在候选中仍排名偏后，最终截断全部
+漏检。不能据此宣称检索或答案质量提高。该次只运行检索，没有生成最终回答或验证实际拒答，
+也未重跑顺序/并发延迟实验；首次 SSH 转发中断产生的 HTTP 502 已记录，重连后成功复跑。
+
+以下命令使用此前保留的隔离评测 Collection，不读写业务 Collection：
+
+~~~bash
+export LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib
+PYTHON=/home/shunw/miniforge3/envs/eduagents/bin/python
+$PYTHON -m eval.compare_bm25_retrieval \
+  --receipt /home/shunw/.local/share/eduagents/course-imports/d2l-zh/import.json \
+  --collection suwen_eval_bm25_20261213 --legacy-collection suwen_eval_ip_20261213 \
+  --uri http://127.0.0.1:19530 --embedding-uri http://127.0.0.1:11435 \
+  --qrels eval/golden_set/deep-learning-qrels.jsonl --case-id dl12 --skip-latency \
+  --output /tmp/suwen-evidence/dl12-qrels.json
+$PYTHON -m eval.run_evidence_regression --uri http://127.0.0.1:19530 \
+  --output /tmp/suwen-evidence/controlled.json
+~~~
+
+[受控语料](../eval/golden_set/evidence-regression-corpus.jsonl)只有三个文档，
+[独立 qrels](../eval/golden_set/evidence-regression-qrels.jsonl)覆盖全部文档，其中两个
+正例。[真实 Milvus 回归结果](../eval/results/agentic-rag-evidence-regression.json)验证
+活动容量为 1 时新资料能进入、旧资料仍可读取并引用；返回一个正例时 Recall@2=0.5，
+nDCG@2=0.613147。运行耗时 88 ms，核验调用 1 次、费用 0。Dense Embedding 和答案核验
+使用确定性 Stub，该结果只证明宿主证据管理及指标正确性，不证明真实模型答案质量。
+
+原有检索评测入口可加 `--qrels <独立标注.jsonl> --json-output <结果.json>`，保存 Dense、
+Sparse、RRF、精排、最终候选及错误；加 `--qa-ollama-model` 才记录实际回答、引用、拒答、
+模型调用次数、延迟和费用。检索层拒答代理单独展示；端到端正常拒答的分母排除并单列
+检索/核验服务失败和未完成任务。
+
+本次执行的回归命令与结果（模型为 Stub，PG/Redis 为一次性隔离资源）：
+
+~~~bash
+$PYTHON -m pytest tests/unit -q
+INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 \
+  $PYTHON -m pytest tests/integration -q
+$PYTHON -m pytest tests/unit/test_evidence_management.py tests/unit/test_qrels_eval.py \
+  tests/unit/test_eval_metrics.py tests/unit/test_qa_tools.py -q
+INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 \
+  $PYTHON -m pytest tests/integration/test_evidence_registry.py tests/integration/test_org_kb.py \
+  tests/integration/test_rag_e2e.py tests/integration/test_research_chat.py -q
+$PYTHON -m ruff check packages apps tests alembic eval scripts
+$PYTHON -m compileall -q packages apps tests alembic eval scripts
+$PYTHON scripts/check_docs.py
+git diff --check
+~~~
+
+全量单测 1042 passed（190.21 s）；全量集成 255 passed、22 skipped（183.92 s）。
+随后新增取消/恢复、可选 QA 失败和评测空结果区分等定向回归，63 passed（2.02 s）。
+集成首次运行发现重复 citation 事件，修正后全量集成通过。最终补跑真实 PG 授权撤销和
+Milvus 问答/机构库/网页引用回归，10 passed（32.75 s）；Ruff、编译、文档链接和 diff
+检查通过。跳过项的条件保留在测试声明中，不作为通过项目。
+
+本次未修改服务部署或业务数据；只读确认服务器 Milvus 3.0.7 的业务 Collection
+`eduagents_chunks_ollama_bge_m3_v1` 仍为 16 条。新增代码需要按正常发布流程部署后才会
+影响线上任务，回滚代码可回到本次修改前提交 `fbed58cded1edff79c3bfc11bd43dfa15a33e1ae`；
+任务新增状态字段无需 Schema 迁移，旧程序仍消费活动 `evidences`。
+
 ## Harness 运行与旧会话迁移
 
 教育任务由原生 DSH 运行，领域工具定义教学规则；单次评分/评审服务仍可直接使用网关。

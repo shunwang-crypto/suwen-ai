@@ -249,7 +249,7 @@ def _sse(data: dict) -> str:
 
 
 def _direct_system_prompt(profile: ProfileContext) -> str:
-    """通用路径 system prompt: 画像非空时追加画像段 (P1-5 全路径注入, 与 qa 子图同款)。"""
+    """通用路径 system prompt: 画像非空时追加画像段 (P1-5 全路径注入, 与 原生 QA 工具同款)。"""
     if not profile.summary:
         return _SYSTEM_PROMPT
     return _SYSTEM_PROMPT + PROFILE_SECTION_TEMPLATE.replace("{{PROFILE}}", profile.summary)

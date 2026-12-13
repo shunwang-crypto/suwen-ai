@@ -56,6 +56,13 @@ base64 映射。归档只接受 session 目录相对路径并限制大小；真�
 旧 checkpoint 表仍保留，离线导入器支持 `0039` 和 `0040`，不会覆盖已有新会话。
 旧依赖仅用于明确执行的历史数据导入；`make migrate` 不再隐式导入旧 checkpoint。
 
+问答/辅导的 `state` 内保存有界 `_evidence_registry`、`_evidence_rankings`、活动 `evidences`、
+`_retrieval_queries` 和已消耗的 `_retrieval_budget`，无需新增数据库表。注册表保存授权历史
+Chunk，活动集合只决定当前上下文；`cited_evidences` 是最终已接受引用的有序快照。
+检索状态区分未开始、执行中、成功、空结果和失败；失败与取消保留尝试计数。相同请求重试
+保留预算和证据，新用户轮次重置。旧格式检查点由宿主升级，读取和提交仍检查当前原文、
+版本及权限，删除、重建或机构授权撤销会使旧来源失效。
+
 `0042` 新增 researcher、planner、reviewer 会话种类和 `parent_thread_id/agent_name`
 及父任务索引。每个协作者有独立原生 session ID、归档、状态和同一用户所有权；父任务
 `state` 保存委派输入、成果、实际事件、团队预算与审查内容哈希。关联计划的 quiz/tutor

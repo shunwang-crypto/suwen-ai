@@ -188,7 +188,7 @@ def observe_generation(settings: Settings, req: ChatRequest, result: ChatResult)
 
 
 def _sanitize_stage(stage: dict, log_content: bool) -> dict:
-    """qa 图阶段 trace 字段脱敏: 数值/布尔原样; 字符串按白名单否则指纹;
+    """原生 QA 任务阶段 trace 字段脱敏: 数值/布尔原样; 字符串按白名单否则指纹;
     列表默认只上长度 (log_content=1 才展开); 画像键无条件只上数量。"""
     out: dict[str, Any] = {}
     for key, val in stage.items():
@@ -220,7 +220,7 @@ def observe_stages(
     user_id: str = "",
     name: str = "chat.qa",
 ) -> None:
-    """chat 请求级 trace 汇聚: qa 图 state.trace 的阶段数据挂为 span。
+    """chat 请求级 trace 汇聚: 原生 QA 任务 state.trace 的阶段数据挂为 span。
 
     与网关 generation 共用 request_id 种子 trace_id, 阶段 span 与各次 LLM
     调用自然聚在同一条 trace 下; 阶段字段经 _sanitize_stage 脱敏。

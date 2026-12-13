@@ -174,12 +174,8 @@ class QuestionAnswerTools(EducationTools):
         question = self.state.get("query") or ""
         if not question.strip():
             return
-        try:
-            result = await self.handlers["search_knowledge_base"]({"queries": [question]})
-        except BaseException:
-            self.state["kb_searched"] = False
-            raise
-        self._prefetched = "sources" in result
+        await self.handlers["search_knowledge_base"]({"queries": [question]})
+        self._prefetched = self.state.get("kb_searched", False)
 
     def should_repair_tool_call(self):
         has_quote = any(item.get("matched_quote") for item in self.state.get("evidences") or [])
@@ -190,12 +186,14 @@ class QuestionAnswerTools(EducationTools):
 
     async def search_kb(self, args):
         question = self.state.get("query", "")
-        if question and self.deps.settings.retrieval_local_evidence and not self.state.get("kb_searched"):
+        original_key = " ".join(question.split())[:256].casefold()
+        attempted = self.state.get("_retrieval_queries", {}).get("kb", {}).get(original_key)
+        if question and self.deps.settings.retrieval_local_evidence and not self.state.get("kb_searched") and not attempted:
             # Answer the original question first. A follow-up tool call can broaden it with rewrites.
             args = {"queries": [question]}
         result = await super().search_kb(args)
         load_section = self.deps.section_sources
-        if load_section is None or self.state.get("qa_section_loaded"):
+        if load_section is None or self.state.get("qa_section_loaded") or not self.state.get("kb_searched"):
             return result
         ranked = self.state.get("evidences") or []
         for anchor in ranked:
@@ -208,19 +206,20 @@ class QuestionAnswerTools(EducationTools):
                 rows = await load_section(self.state, anchor, " > ".join(parts[: index + 1]))
                 if not rows:
                     continue
-                for item in rows:
-                    item["text"], hits = sanitize_retrieved_text(item["text"][:12000])
-                    item["heading_path"], _ = sanitize_retrieved_text(item["heading_path"])
-                    item["sanitized"] = bool(hits)
-                self.state["evidences"] = list({
-                    item["chunk_id"]: item for item in [*rows, *ranked]
-                }.values())[:self.deps.settings.retrieval_max_evidence_chunks]
+                rows = [item for item in rows if item.get("doc_id") == anchor["doc_id"]
+                        and item.get("kb_id") == anchor["kb_id"]
+                        and (item.get("heading_path") == " > ".join(parts[:index + 1])
+                             or str(item.get("heading_path", "")).startswith(" > ".join(parts[:index + 1]) + " > "))]
+                valid = await self.validated_evidence(rows)
+                ids, dropped = self.evidence.merge(valid, key="section:" + anchor["doc_id"])
+                if not ids:
+                    continue
                 self.state["qa_section_loaded"] = True
-                self.trace(type="retrieval", stage="section_context", returned=len(rows))
-                return {"sources": [
+                self.trace(type="retrieval", stage="section_context", returned=len(ids), dropped=dropped)
+                return {**result, "sources": self.evidence.context_sources([
                     {"id": item["chunk_id"], "title": item["heading_path"], "text": item["text"][:700]}
                     for item in self.state["evidences"]
-                ]}
+                ])}
         return result
 
     def repair_tool_call(self):
@@ -252,7 +251,8 @@ class QuestionAnswerTools(EducationTools):
                                            "items": {"type": "string"}}},
             }
         if route == "kb" and "submit_quoted_answer" in self.handlers and not self.state.get("qa_quotes_checked"):
-            quotes = self.answer_quotes()
+            active_ids = {item["chunk_id"] for item in self.state.get("evidences", [])}
+            quotes = {cid: text for cid, text in self.answer_quotes().items() if cid in active_ids}
             if quotes:
                 return "submit_quoted_answer", {"question": self.state["query"], "quotes": quotes}, {
                     "type": "object", "additionalProperties": False, "required": ["source_ids"],
@@ -286,6 +286,8 @@ class QuestionAnswerTools(EducationTools):
         }, parameters
 
     def prepare_turn(self):
+        self.reset_evidence()
+        self.state["cited_evidences"] = []
         for key in ("evidences", "web_results", "web_queries", "followups"):
             self.state[key] = []
         self.state["refused"] = False
@@ -325,7 +327,7 @@ class QuestionAnswerTools(EducationTools):
 
     def answer_quotes(self):
         rejected = set(self.state.get("qa_rejected_quote_ids") or [])
-        return {e["chunk_id"]: e["matched_quote"] for e in self.state.get("evidences") or []
+        return {e["chunk_id"]: e["matched_quote"] for e in self.evidence.registered()
                 if e["chunk_id"] not in rejected and e.get("matched_quote")
                 and e["matched_quote"] in " ".join(e["text"].split())}
 
@@ -384,7 +386,11 @@ class QuestionAnswerTools(EducationTools):
         answer = str(args.get("answer") or "").strip()
         if not answer:
             return {"accepted": False, "errors": ["回答不能为空"]}
-        evidence = self.state.get("evidences") or []
+        try:
+            evidence = await self.current_evidence()
+        except Exception as exc:
+            self.trace(type="source_validation", status="failed", error=type(exc).__name__)
+            return {"accepted": False, "errors": ["资料有效性核验暂不可用，请重试"]}
         web = self.state.get("web_results") or []
         available = {item["chunk_id"] for item in evidence} | {item["url"] for item in web}
         ids = list(dict.fromkeys(args.get("source_ids") or []))
@@ -399,7 +405,14 @@ class QuestionAnswerTools(EducationTools):
                 answer = NO_EVIDENCE_ANSWER
                 self.state.update(refused=True, refusal_reason="no_evidence")
             else:
-                return {"accepted": False, "errors": ["请先检索授权知识库"]}
+                attempts = list(self.state.get("_retrieval_queries", {}).get("kb", {}).values())
+                exhausted = (self.state.get("_retrieval_budget", {}).get("kb", 0) >= self.deps.settings.retrieval_max_queries_per_turn
+                             or attempts and all(q["attempts"] >= self.deps.settings.retrieval_query_max_attempts for q in attempts))
+                if args.get("insufficient_evidence") and attempts and exhausted:
+                    answer = "资料检索暂不可用，请稍后重试。"
+                    self.state.update(refused=True, refusal_reason="retrieval_unavailable")
+                else:
+                    return {"accepted": False, "errors": ["请先检索授权知识库，失败时在剩余预算内重试"]}
         if explicit_web and not web:
             answer = WEB_NO_RESULTS_ANSWER
             self.state.update(refused=True, refusal_reason="no_web_results")
@@ -444,7 +457,7 @@ class QuestionAnswerTools(EducationTools):
                 for item in web
             })
             # Preserve the order of [来源 N] in the submitted answer.
-            sources = [by_id[source_id] for source_id in ids]
+            sources = self.evidence.context_sources([by_id[source_id] for source_id in ids])
             source_text = "\n".join(item["text"] for item in sources)
             unsupported_names = [
                 name for name in dict.fromkeys(_TECHNICAL_IDENTIFIER.findall(answer))
@@ -487,8 +500,9 @@ class QuestionAnswerTools(EducationTools):
                     ],
                 }
             elif len(ids) > 1:
+                reviewed = self.evidence.context_sources([by_id[i] for i in ids])
                 checked, answer, bound_ids = await review_citations(
-                    self.review, self.state.get("query", ""), answer, {i: by_id[i] for i in ids},
+                    self.review, self.state.get("query", ""), answer, dict(zip(ids, reviewed, strict=True)),
                 )
                 if bound_ids:
                     ids = bound_ids
@@ -543,6 +557,17 @@ class QuestionAnswerTools(EducationTools):
             answer = replace_citations(answer, markers, {label: f"[{label}]" for label in labels})
             if render_citation_footer:
                 answer += "\n\n" + " ".join(f"[{index}]" for index in range(1, len(ids) + 1))
+        if ids:
+            chosen = [item for item in evidence if item["chunk_id"] in ids]
+            try:
+                current = await self.validated_evidence(chosen)
+            except Exception as exc:
+                self.trace(type="source_validation", status="failed", error=type(exc).__name__)
+                return {"accepted": False, "errors": ["引用资料有效性核验暂不可用"]}
+            if {item["chunk_id"] for item in current} != {item["chunk_id"] for item in chosen}:
+                return {"accepted": False, "errors": ["引用资料已失效，请重新检索"]}
+        by_id = {item["chunk_id"]: item for item in evidence}
+        self.state["cited_evidences"] = [by_id[cid] for cid in ids if cid in by_id]
         self.state.update(
             answer=answer,
             source_ids=ids,

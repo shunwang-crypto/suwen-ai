@@ -462,10 +462,16 @@ class Settings(BaseSettings):
     # --- retrieval (M2, 每个策略独立开关供消融) ---
     retrieval_candidate_k: int = 64
     retrieval_final_k: int = 8
-    retrieval_max_queries_per_call: int = Field(default=4, gt=0)
-    retrieval_max_queries_per_turn: int = Field(default=12, gt=0)
-    retrieval_max_evidence_chunks: int = Field(default=32, gt=0)
-    retrieval_max_read_chunks: int = Field(default=12, gt=0)
+    retrieval_max_queries_per_call: int = Field(default=4, gt=0, le=8)
+    retrieval_max_queries_per_turn: int = Field(default=12, gt=0, le=64)
+    retrieval_max_evidence_chunks: int = Field(default=32, gt=0, le=128)
+    retrieval_max_read_chunks: int = Field(default=12, gt=0, le=32)
+    retrieval_max_registered_chunks: int = Field(default=128, ge=1, le=512)
+    retrieval_evidence_text_chars: int = Field(default=12000, ge=64, le=16000)
+    retrieval_registry_text_chars: int = Field(default=128000, ge=64, le=2_000_000)
+    retrieval_active_text_chars: int = Field(default=24000, ge=64, le=128000)
+    retrieval_read_text_chars: int = Field(default=24000, ge=64, le=128000)
+    retrieval_query_max_attempts: int = Field(default=2, ge=1, le=3)
     rrf_k: int = 60
     retrieval_enable_sparse: bool = True
     retrieval_enable_dense: bool = True

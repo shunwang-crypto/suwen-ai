@@ -150,7 +150,7 @@ async def test_rag_pipeline_end_to_end(client):
         features = set(
             (await session.scalars(select(UsageLog.feature))).all()
         )
-    # qa 图按节点细分归因 (qa_generate/qa_grade/...), 成本可下钻到自省环每一步
+    # 原生 QA 的生成与来源核验按 feature 归因，成本可下钻到具体模型请求
     assert any(f.startswith("qa_") for f in features), features
 
 

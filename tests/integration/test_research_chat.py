@@ -215,10 +215,10 @@ async def test_research_progress_citations_regeneration_and_history(research_cli
         )
     )
     citations = [data for name, data in parsed if name == "citation"]
-    assert [(item["idx"], item["url"]) for item in citations] == [
+    assert [(item["idx"], item["url"]) for item in citations] == ([] if unsupported else [
         (1, "https://example.com/primary"),
         (2, "https://example.com/independent"),
-    ]
+    ])
     generated = [req for req in gateway.requests if req.feature == "qa_verify_citations"]
     assert len(generated) == (3 if unsupported else 1)
     if unsupported:

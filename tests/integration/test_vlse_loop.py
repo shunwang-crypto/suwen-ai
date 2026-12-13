@@ -68,7 +68,7 @@ class FakeGateway:
 
 
 class FakeRetrieval:
-    """单条高置信证据: qa 图走快路径 (跳过 grade) 直达 generate。"""
+    """单条高置信证据: 原生 QA 正常完成，并保留引用与最终输出。"""
 
     def __init__(self, doc_id: str):
         from eduagents_core.retrieval.base import RetrievalResult, RetrievedChunk
@@ -320,7 +320,7 @@ async def test_profile_injected_into_qa(client):
         await runtime.stop()
 
     # payload 确实带画像 (摘要点名薄弱 KC, 且 ≤300 字)
-    assert recording.payloads, "chat 未进入 qa 子图"
+    assert recording.payloads, "chat 未进入原生 QA 工具"
     payload = recording.payloads[0]
     summary = payload["profile_summary"]
     assert summary and len(summary) <= 300

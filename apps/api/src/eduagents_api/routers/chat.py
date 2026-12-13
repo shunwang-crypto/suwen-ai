@@ -43,7 +43,7 @@ from .chat_support import (  # noqa: F401 — 部分名称供本模块端点与 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 log = get_logger("chat")
 
-# kb 路径的 RAG 防注入/引用/拒答文案由 qa 子图内联维护 (workflows/qa.py)
+# kb 路径的 RAG 防注入/引用/拒答文案由 原生 QA 工具内联维护 (education/qa.py)
 _HISTORY_LIMIT = 20  # 对话历史按轮次限定长度
 
 

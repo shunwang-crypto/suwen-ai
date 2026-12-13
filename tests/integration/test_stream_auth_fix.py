@@ -469,7 +469,7 @@ async def test_delete_session_purges_qa_checkpoints(app_client):
     assert r.status_code == 201, r.text
     kb_id = r.json()["id"]
 
-    # 空库提问: qa 图走拒答路径, 但 checkpoint 照常落 PG
+    # 空库提问: 原生 QA 任务走拒答路径, 但 checkpoint 照常落 PG
     r = await client.post(
         "/api/chat",
         json={"message": "这个库里有什么内容？", "kb_ids": [kb_id]},

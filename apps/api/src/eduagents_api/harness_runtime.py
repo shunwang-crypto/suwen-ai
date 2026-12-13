@@ -16,17 +16,30 @@ from psycopg_pool import AsyncConnectionPool
 from sqlalchemy import or_, select, text
 
 from .db import tenant_session
-from .models import Chunk, Document
+from .models import Chunk, Document, OrgMember
 
 _KINDS = ("qa", "quiz", "plan", "tutor", "chat", "researcher", "planner", "reviewer")
 
 
+async def _evidence_org_ids(state):
+    """Historical checkpoints cannot preserve a revoked organization grant."""
+    tenant = state["tenant_id"]
+    requested = set(state.get("owner_ids") or []) - {tenant}
+    if not requested:
+        return ()
+    user_id = state.get("user_id") or tenant
+    async with tenant_session(user_id) as session:
+        memberships = await session.scalars(select(OrgMember.org_id).where(
+            OrgMember.user_id == uuid.UUID(user_id)))
+        return tuple(str(org) for org in memberships if str(org) in requested)
+
+
 async def section_sources(state, anchor, heading):
     """Read a bounded section around an authorized hit from the same document."""
-    if anchor["kb_id"] not in state.get("kb_ids", []):
+    if anchor["kb_id"] not in (state.get("kb_ids") or [state.get("kb_id")]):
         return []
     tenant_id = state["tenant_id"]
-    org_ids = tuple(owner for owner in (state.get("owner_ids") or []) if owner != tenant_id)
+    org_ids = await _evidence_org_ids(state)
     async with tenant_session(tenant_id, org_ids=org_ids) as session:
         rows = (await session.scalars(
             select(Chunk).join(Document, Document.id == Chunk.doc_id).where(
@@ -38,8 +51,49 @@ async def section_sources(state, anchor, heading):
         )).all()
         return [{
             "chunk_id": str(row.id), "doc_id": str(row.doc_id), "kb_id": anchor["kb_id"],
+            "tenant_id": str(row.tenant_id),
             "text": row.text, "heading_path": row.heading_path, "page_start": row.page_start,
         } for row in rows]
+
+
+async def validate_evidence(state, items):
+    """Check current PG ownership, child identity, original text and version."""
+    from eduagents_core.retrieval.sanitize import sanitize_retrieved_text
+
+    candidates = {}
+    for item in items:
+        try:
+            candidates[uuid.UUID(item["chunk_id"])] = item
+        except (ValueError, TypeError, KeyError):
+            continue
+    if not candidates:
+        return []
+    tenant = state["tenant_id"]
+    owners = state.get("owner_ids") or [tenant]
+    kb_ids = state.get("kb_ids") or [state.get("kb_id")]
+    org_ids = await _evidence_org_ids(state)
+    async with tenant_session(tenant, org_ids=org_ids) as session:
+        rows = (await session.execute(select(Chunk, Document.version, Document.kb_id).join(
+            Document, Document.id == Chunk.doc_id
+        ).where(Chunk.id.in_(candidates), Chunk.parent_id.isnot(None),
+                Chunk.tenant_id == Document.tenant_id,
+                Document.tenant_id.in_([uuid.UUID(owner) for owner in owners]),
+                Document.kb_id.in_([uuid.UUID(kb) for kb in kb_ids if kb])))).all()
+        valid = []
+        for chunk, version, kb_id in rows:
+            item = candidates[chunk.id]
+            text, _ = sanitize_retrieved_text(chunk.text)
+            heading, _ = sanitize_retrieved_text(chunk.heading_path or "")
+            if (str(chunk.doc_id) != item["doc_id"] or str(kb_id) != item["kb_id"]
+                    or not text.startswith(item["text"]) or heading[:512] != item["heading_path"]
+                    or (not item.get("_tenant_inferred") and str(chunk.tenant_id) != item["tenant_id"])
+                    or item.get("document_version", version) != version):
+                continue
+            current = {**item, "tenant_id": str(chunk.tenant_id), "document_version": version,
+                       "parent_id": str(chunk.parent_id), "page_start": chunk.page_start, "page_end": chunk.page_end}
+            current.pop("_tenant_inferred", None)
+            valid.append(current)
+        return valid
 
 
 class PostgresTaskStore:

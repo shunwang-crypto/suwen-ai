@@ -35,6 +35,8 @@ MATRIX = [
     [False, True, False, False, False],
     [True, False, True, False, False],
 ]
+RANKINGS = {"q1": ["a", "b", "c", "d", "e"], "q2": ["f", "g", "h", "i", "j"]}
+QRELS = {"q1": {"b": 1}, "q2": {"f": 1, "h": 1}}
 
 
 def test_hit_rate_at_k_exact():
@@ -57,18 +59,36 @@ def test_ndcg_at_k_exact():
     # q2: DCG = 1/log2(2) + 1/log2(4) = 1.5, IDCG = 1 + 1/log2(3)
     ndcg_q2 = (1.0 + 1 / math.log2(4)) / (1.0 + 1 / math.log2(3))
     expected = (ndcg_q1 + ndcg_q2) / 2
-    assert metrics.ndcg_at_k(MATRIX, 5) == pytest.approx(expected)
+    assert metrics.ndcg_at_k(RANKINGS, QRELS, 5) == pytest.approx(expected)
 
     # 理想排序 (相关全部在前) -> nDCG = 1
-    assert metrics.ndcg_at_k([[True, True, False]], 3) == pytest.approx(1.0)
+    assert metrics.ndcg_at_k({"q": ["a", "b", "c"]}, {"q": {"a": 1, "b": 1}}, 3) == pytest.approx(1.0)
     # 全不相关 -> 0
-    assert metrics.ndcg_at_k([[False, False, False]], 3) == 0.0
+    assert metrics.ndcg_at_k({"q": []}, {"q": {"a": 1}}, 3) == 0.0
 
 
 def test_metrics_empty_input():
     assert metrics.hit_rate_at_k([], 5) == 0.0
     assert metrics.mrr([]) == 0.0
-    assert metrics.ndcg_at_k([], 10) == 0.0
+    assert metrics.ndcg_at_k({}, {}, 10) == 0.0
+
+
+def test_recall_and_ndcg_include_unretrieved_relevant_documents():
+    rankings = {"q": ["a"]}
+    labels = {"q": {"a": 1, "b": 1}}
+    assert metrics.recall_at_k(rankings, labels, 2) == .5
+    assert metrics.ndcg_at_k(rankings, labels, 2) == pytest.approx(1 / (1 + 1 / math.log2(3)))
+    assert metrics.ndcg_at_k(rankings, {"q": {"a": 1, "b": 3}}, 1) == pytest.approx(1 / 7)
+
+
+def test_qrels_metrics_handle_duplicates_missing_queries_and_cutoffs():
+    labels = {"q": {"a": 1, "b": 1}, "missing": {"c": 1}}
+    ranks = {"q": ["a", "a", "b"]}
+    assert metrics.recall_at_k(ranks, labels, 2) == .25
+    assert metrics.recall_at_k(ranks, labels, 3) == .5
+    assert metrics.ndcg_at_k(ranks, labels, 3) == pytest.approx((1 + 1 / math.log2(4)) / (1 + 1 / math.log2(3)) / 2)
+    with pytest.raises(ValueError):
+        metrics.recall_at_k(ranks, labels, 0)
 
 
 # ---------- gen_corpus 冒烟 ----------

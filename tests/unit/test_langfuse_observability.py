@@ -249,7 +249,7 @@ async def test_client_init_failure_is_tried_once_and_silent(tmp_path, monkeypatc
     assert obs.get_langfuse_client(settings) is None
 
 
-# ---- 请求级 span 汇聚 (qa 图 state.trace) + 画像铁律 ----
+# ---- 请求级 span 汇聚 (原生 QA 任务 state.trace) + 画像铁律 ----
 
 
 async def test_observe_stages_hangs_spans_on_request_trace(tmp_path, monkeypatch):

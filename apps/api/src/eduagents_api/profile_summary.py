@@ -1,7 +1,7 @@
 """画像读侧 (F8-A2 "新会话主动关联历史卡点" 的数据源)。
 
 两个消费方共用本模块, 都只读不写、不经 LLM:
-- 问答: build_profile_context -> ≤300 字中文摘要注入 qa 子图 system prompt;
+- 问答: build_profile_context -> ≤300 字中文摘要注入 原生 QA 工具 system prompt;
   无数据时摘要为空串 (调用方据此判定"该用户尚无画像", 并据此保留答案缓存)。
 - 出题: weak_point_kcs -> 定向薄弱点 KC 名 (p<0.6, 近 7 天有错题者优先, p 升序 top5)。
 
