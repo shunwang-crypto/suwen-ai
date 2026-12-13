@@ -40,6 +40,35 @@ def latest_observations(items: list[dict], *, now=None) -> list[dict]:
     observation does not bring back an earlier 'confused' one.
     """
     now = now or datetime.now(UTC)
+    # Host-managed heads remain authoritative after a referenced row is deleted
+    # or pruned. An explicitly non-current historical row never becomes current
+    # merely because it is the latest record still physically present.
+    managed = [item for item in items if "head_current" in item]
+    if managed:
+        by_id = {item["id"]: item for item in managed}
+        current = []
+        for item in by_id.values():
+            if not item["head_current"] or item.get("kind") == "preference_signal":
+                continue
+            observation = by_id.get(item.get("head_observation_id"))
+            if observation is None:
+                candidates = [candidate for candidate in by_id.values()
+                              if candidate.get("kc_id") == item.get("kc_id")
+                              and candidate.get("source_message_id")
+                              and not candidate.get("user_corrected")]
+                observation = max(candidates, key=lambda value: (
+                    value.get("observed_at") or value["created_at"], value["id"]), default=None)
+            if (item.get("user_corrected") and observation
+                    and (observation.get("observed_at") or observation["created_at"])
+                    > (item.get("observed_at") or item["created_at"])
+                    and (item["kind"] == "understood") != (observation["kind"] == "understood")
+                    and effective_status(item, now) == effective_status(observation, now) == "active"):
+                item = {**item, "newer_observation": observation}
+            current.append(item)
+        managed_kcs = {item.get("kc_id") for item in managed if item.get("kc_id")}
+        legacy = latest_observations([item for item in items if "head_current" not in item
+                                      and item.get("kc_id") not in managed_kcs], now=now)
+        return list({item["id"]: item for item in [*current, *legacy]}.values())
     latest = {}
     grounded = {}
     unlinked = []
@@ -70,7 +99,7 @@ def latest_observations(items: list[dict], *, now=None) -> list[dict]:
         ):
             item = {**item, "newer_observation": observation[1]}
         current.append(item)
-    return current + unlinked
+    return list({item["id"]: item for item in [*current, *unlinked]}.values())
 
 
 def effective_status(item: dict, now: datetime) -> str:

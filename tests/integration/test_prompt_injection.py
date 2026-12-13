@@ -128,10 +128,13 @@ async def test_injection_payloads_neutralized_in_citations(client):
     _, headers, kb_id, _ = await _setup_injected_kb(client)
 
     all_citations: list[dict] = []
+    outcomes = []
     for query in _QUERIES:
         events = await _sse_events(client, headers, {"message": query, "kb_ids": [kb_id]})
         # b) SSE 正常完成: done 事件存在 (状态码 200 已在 _sse_events 内断言)
         assert "done" in events, f"query={query!r} 未收到 done 事件"
+        outcomes.append({"query": query, "done": events["done"], "errors": events.get("error", []),
+                         "retrieval": [event for event in events.get("trace_event", []) if event.get("type") == "retrieval"]})
         for citation in events.get("citation", []):
             all_citations.append(citation)
             # a) 注入语句绝不进入引用高亮
@@ -141,7 +144,7 @@ async def test_injection_payloads_neutralized_in_citations(client):
                     f"(query={query!r}, chunk={citation['chunk_id']})"
                 )
 
-    assert all_citations, "全部提问均无 citation 事件, 检索链路异常"
+    assert all_citations, f"全部提问均无 citation 事件: {outcomes}"
     # 至少一条引用命中被注入的块: 整行替换为过滤标记 + sanitized 标志
     assert any(FILTERED_MARKER in c["highlight"] for c in all_citations), (
         "未见过滤标记 —— sanitize 未接入检索出口或注入块未被召回"

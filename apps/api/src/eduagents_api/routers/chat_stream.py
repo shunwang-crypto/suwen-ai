@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import uuid
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from eduagents_core.gateway import (
     BudgetExceeded,
@@ -81,6 +81,7 @@ class _ChatStreamContext:
     has_images: bool
     profile: ProfileContext
     minor: bool
+    memory_context: dict = field(default_factory=dict)
 
 
 async def _persist_assistant(c: _ChatStreamContext, text: str,
@@ -101,6 +102,10 @@ async def _persist_assistant(c: _ChatStreamContext, text: str,
             },
         }
     async with tenant_session(c.ctx.tenant_id) as session:
+        if c.memory_context:
+            from ..memory_context import guard_context_transaction
+
+            await guard_context_transaction(session, c.memory_context)
         session.add(
             ChatMessage(
                 id=message_id,
@@ -293,7 +298,9 @@ async def _event_stream(c: _ChatStreamContext):
                     "data": _sse({"node": initial_node, "status": "running"}),
                 }
                 async for ev in runtime.stream_task("qa", thread, payload):
-                    if ev["kind"] == "token":
+                    if ev["kind"] == "context":
+                        c.memory_context.update(ev["state"])
+                    elif ev["kind"] == "token":
                         # 原生任务发送回答 token；attempt 变化时前端清空并重排。
                         ev_attempt = int(ev.get("attempt", 0))
                         if ev_attempt != attempt:
@@ -437,6 +444,8 @@ async def _event_stream(c: _ChatStreamContext):
                 }
                 return
             except GatewayError as exc:
+                if exc.code == "HARNESS_CONTEXT_INVALIDATED":
+                    persisted = True  # An obsolete runtime must not save its streamed partial answer.
                 yield {"event": "error", "data": _sse(_safe_gateway_error(exc))}
                 return
             except Exception:
@@ -500,6 +509,10 @@ async def _event_stream(c: _ChatStreamContext):
                 return
 
             answer = state.get("answer", "")
+            if state.get("_context_thread_id"):
+                c.memory_context.update({key: state[key] for key in (
+                    "_context_thread_id", "_context_generation", "user_id", "tenant_id"
+                ) if key in state})
             if "source_ids" in state:
                 if state["source_ids"] and not citation_candidates:
                     # Idempotent replay emits the saved artifact without new
@@ -734,6 +747,7 @@ async def _event_stream(c: _ChatStreamContext):
             async for item in runtime.stream_chat(
                 gw_req, thread_id=runtime.thread_id("chat", str(ctx.user_id), str(session_id)), gateway=c.gateway,
                 kb_ids=[str(k) for k in kb_ids],
+                context_state=c.memory_context,
             ):
                 if isinstance(item, StreamDelta):
                     if mod_buf is None:
@@ -749,6 +763,8 @@ async def _event_stream(c: _ChatStreamContext):
                 else:
                     final = item
         except GatewayError as exc:
+            if exc.code == "HARNESS_CONTEXT_INVALIDATED":
+                persisted = True
             yield {
                 "event": "error",
                 "data": _sse(_safe_gateway_error(exc)),

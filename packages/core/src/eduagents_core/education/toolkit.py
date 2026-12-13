@@ -115,6 +115,9 @@ class EducationTools:
         name = spec["name"]
 
         async def invoke(args):
+            check = getattr(self.deps.memory, "check_context", None)
+            if check is not None:
+                await check(self.state)
             self.emit({"kind": "tool", "tool": name, "status": "running"})
             errors = argument_errors(args, spec["parameters"])
             if len(json.dumps(args, ensure_ascii=False)) > 256000:
@@ -139,6 +142,8 @@ class EducationTools:
                     "awaiting_confirmation",
                 }:
                     self.state["_accepted_tool"] = name
+            if check is not None:
+                await check(self.state)
             delta = {}
             if name == "search_knowledge_base":
                 delta["evidences"] = self.state.get("evidences") or []
@@ -237,7 +242,7 @@ class EducationTools:
             **{key: self.state[key] for key in allowed if key in self.state},
             "messages": messages,
             "prior_conversation": self.state.get("conversation_context", [])
-            if not self.record.native_archive
+            if not self.record.native_archive and not self.state.get("_memory_context_rebuild")
             else [],
         }
 
@@ -295,6 +300,9 @@ class EducationTools:
             result = await self.deps.memory.search(
                 self.state, query, args.get("kc_names") or [], args.get("limit", 4)
             )
+            register = getattr(self.deps.memory, "register_dependencies", None)
+            if register is not None:
+                await register(self.state, result)
             self.trace(type="memory", count=len(result.get("memories") or []))
             return result
 

@@ -77,11 +77,23 @@ active/obsolete 状态。旧记录按创建时间补观察时间，自动观察�
 有可核验的学生原话来源，辅导小结保留会话归因并标识为模型观察。来源 UUID 是历史归因，
 不保证删除原会话后还能打开。每用户保留最多 100 条，管理接口显示全部记录。
 
-`learner_memory_policies` 一人一行，保存控制版本、`extraction_after` 水位及被拒绝内容的
-SHA-256 指纹；不复制删除前原文。应用使用用户事务锁串行化提取与控制操作，防止旧后台
-任务重建记忆或回写包含旧工具结果的原生归档。此表同样 FORCE RLS、账号 FK CASCADE，
-随账号导出和注销；指纹不能代替原聊天记录的删除。0041 同时覆盖既有库 ALTER 和 0005
-使用当前 ORM 建表时的从零重放路径。
+`learner_memory_policies` 一人一行，保存提取策略 revision 和全用户提取水位；revision
+识别过期提取 Worker，不作为原生上下文代际。`0044` 清空并停用永久文本指纹，增加
+Memory `kb_id/scope_key/event_key`、向量工作状态、次数、错误和 lease；保留 `0043` 的
+PostgreSQL 向量列。源事件唯一索引为 `(user_id,event_key)`，新事件相同正文仍可入库。
+
+`0044` 增加 `learner_memory_heads`（当前/最新观察指针）、`learner_memory_events`
+（无原文幂等凭证）、`learner_memory_boundaries`（用户/课程/知识点水位）和
+`learner_memory_cursors`（会话目标消息、已处理消息及 offset、lease 和重试状态）。
+Head 指针外键 `ON DELETE SET NULL` 保留失效边界；凭证不因物理删 Memory 丢失。
+各表 FORCE RLS 和账号删除级联，游标随聊天会话删除；导出包含这些宿主元数据。
+
+`0045` 为 `harness_sessions` 增加 `context_generation/memory_dependencies/`
+`dependency_tracking/context_invalidated`，并新增 `harness_context_audits`。依赖只记录
+Memory ID/条目版本，审计不含原文。旧归档标为依赖未知；在受控恢复或控制操作时保守
+新建 Session，保留 State/Pending 中合法业务成果。Checkpoint 只允许固定代际条件更新，
+旧运行不能覆盖新代际归档或业务状态。迁移降级保留已失效历史状态并清空不再受代际保护
+的归档，需要停 API/Worker 后执行；不默认保留包含已删除内容的旧 Archive 副本。
 
 ~~~mermaid
 erDiagram

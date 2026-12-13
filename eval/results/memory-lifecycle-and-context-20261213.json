@@ -1,0 +1,2260 @@
+{
+  "status": "verified",
+  "date": "2026-12-13",
+  "timezone": "Asia/Shanghai",
+  "implementation_base_commit": "f9cef24dccf2139a61568cf64b21d4ce6450abe6",
+  "source_state_at_measurement": "course-learning task working tree, before final commit",
+  "baseline_source_sha256": "ccfd2be456a8afa9b7a37e5e4147d6f34c7df91b06952a8fd87d1ac38dfa62fa",
+  "cases_sha256": "23e3e8cf4a819644888aba87552c375ac2e19cdc6b8b12851cfa665dd4a2c35d",
+  "quality": {
+    "original_13_before": {
+      "synthetic": true,
+      "live_model": false,
+      "passed": 13,
+      "total": 13,
+      "cases": [
+        {
+          "id": "cross_session",
+          "category": "recall",
+          "passed": true,
+          "expected_ids": [
+            "old"
+          ],
+          "actual_ids": [
+            "old"
+          ]
+        },
+        {
+          "id": "updates",
+          "category": "knowledge_update",
+          "passed": true,
+          "expected_ids": [
+            "new"
+          ],
+          "actual_ids": [
+            "new"
+          ]
+        },
+        {
+          "id": "explicit_correction",
+          "category": "knowledge_update",
+          "passed": true,
+          "expected_ids": [
+            "corrected"
+          ],
+          "actual_ids": [
+            "corrected"
+          ]
+        },
+        {
+          "id": "suppression",
+          "category": "forgetting",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": []
+        },
+        {
+          "id": "obsolete",
+          "category": "forgetting",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": []
+        },
+        {
+          "id": "expired",
+          "category": "temporal",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": []
+        },
+        {
+          "id": "expired_latest_does_not_resurrect",
+          "category": "temporal",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": []
+        },
+        {
+          "id": "old_unbounded_memory_expires",
+          "category": "temporal",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": []
+        },
+        {
+          "id": "absent_evidence",
+          "category": "abstention",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": []
+        },
+        {
+          "id": "generic_question",
+          "category": "abstention",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": []
+        },
+        {
+          "id": "kc_alias",
+          "category": "recall",
+          "passed": true,
+          "expected_ids": [
+            "old"
+          ],
+          "actual_ids": [
+            "old"
+          ]
+        },
+        {
+          "id": "unlinked_text",
+          "category": "recall",
+          "passed": true,
+          "expected_ids": [
+            "old"
+          ],
+          "actual_ids": [
+            "old"
+          ]
+        },
+        {
+          "id": "preference_signal_not_a_fact",
+          "category": "abstention",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": []
+        }
+      ]
+    },
+    "extended_before": {
+      "synthetic": true,
+      "live_model": false,
+      "generation_calls": 0,
+      "embedding_calls": 0,
+      "passed": 15,
+      "total": 22,
+      "metrics": {
+        "hit_at_4": 0.8888888888888888,
+        "recall_at_4": 0.8888888888888888,
+        "precision_at_returned": 0.8333333333333334,
+        "mrr_at_4": 0.8888888888888888,
+        "false_recall_on_abstention": 0.38461538461538464
+      },
+      "cases": [
+        {
+          "id": "cross_session",
+          "category": "recall",
+          "passed": true,
+          "expected_ids": [
+            "old"
+          ],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.903692
+        },
+        {
+          "id": "updates",
+          "category": "knowledge_update",
+          "passed": true,
+          "expected_ids": [
+            "new"
+          ],
+          "actual_ids": [
+            "new"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.05499
+        },
+        {
+          "id": "explicit_correction",
+          "category": "knowledge_update",
+          "passed": true,
+          "expected_ids": [
+            "corrected"
+          ],
+          "actual_ids": [
+            "corrected"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.091667
+        },
+        {
+          "id": "suppression",
+          "category": "forgetting",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.015729
+        },
+        {
+          "id": "obsolete",
+          "category": "forgetting",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.011
+        },
+        {
+          "id": "expired",
+          "category": "temporal",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.008187
+        },
+        {
+          "id": "expired_latest_does_not_resurrect",
+          "category": "temporal",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.008669
+        },
+        {
+          "id": "old_unbounded_memory_expires",
+          "category": "temporal",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.007985
+        },
+        {
+          "id": "absent_evidence",
+          "category": "abstention",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.02772
+        },
+        {
+          "id": "generic_question",
+          "category": "abstention",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.024905
+        },
+        {
+          "id": "kc_alias",
+          "category": "recall",
+          "passed": true,
+          "expected_ids": [
+            "old"
+          ],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.042472
+        },
+        {
+          "id": "unlinked_text",
+          "category": "recall",
+          "passed": true,
+          "expected_ids": [
+            "old"
+          ],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.039728
+        },
+        {
+          "id": "preference_signal_not_a_fact",
+          "category": "abstention",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.008125
+        },
+        {
+          "id": "deleted_head_blocks_old",
+          "category": "lifecycle",
+          "passed": false,
+          "expected_ids": [],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.046645
+        },
+        {
+          "id": "trimmed_head_blocks_old",
+          "category": "lifecycle",
+          "passed": false,
+          "expected_ids": [],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.040167
+        },
+        {
+          "id": "deleted_correction_blocks_old",
+          "category": "lifecycle",
+          "passed": false,
+          "expected_ids": [],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.043459
+        },
+        {
+          "id": "same_quote_new_event",
+          "category": "event_update",
+          "passed": false,
+          "expected_ids": [
+            "fresh"
+          ],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.034427
+        },
+        {
+          "id": "expired_head_blocks_history",
+          "category": "forgetting",
+          "passed": false,
+          "expected_ids": [],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.02969
+        },
+        {
+          "id": "suppressed_head_blocks_history",
+          "category": "forgetting",
+          "passed": false,
+          "expected_ids": [],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.030792
+        },
+        {
+          "id": "course_delete_preserves_other",
+          "category": "scope",
+          "passed": false,
+          "expected_ids": [
+            "python"
+          ],
+          "actual_ids": [
+            "python",
+            "java"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.056785
+        },
+        {
+          "id": "duplicate_id_only_one_result",
+          "category": "idempotency",
+          "passed": true,
+          "expected_ids": [
+            "fresh"
+          ],
+          "actual_ids": [
+            "fresh"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.034961
+        },
+        {
+          "id": "correction_keeps_new_conflict",
+          "category": "conflict",
+          "passed": true,
+          "expected_ids": [
+            "correction"
+          ],
+          "actual_ids": [
+            "correction"
+          ],
+          "needs_confirmation": true,
+          "latency_ms": 0.056654
+        }
+      ]
+    },
+    "extended_after": {
+      "synthetic": true,
+      "live_model": false,
+      "generation_calls": 0,
+      "embedding_calls": 0,
+      "passed": 22,
+      "total": 22,
+      "metrics": {
+        "hit_at_4": 1.0,
+        "recall_at_4": 1.0,
+        "precision_at_returned": 1.0,
+        "mrr_at_4": 1.0,
+        "false_recall_on_abstention": 0.0
+      },
+      "cases": [
+        {
+          "id": "cross_session",
+          "category": "recall",
+          "passed": true,
+          "expected_ids": [
+            "old"
+          ],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.38886
+        },
+        {
+          "id": "updates",
+          "category": "knowledge_update",
+          "passed": true,
+          "expected_ids": [
+            "new"
+          ],
+          "actual_ids": [
+            "new"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.037194
+        },
+        {
+          "id": "explicit_correction",
+          "category": "knowledge_update",
+          "passed": true,
+          "expected_ids": [
+            "corrected"
+          ],
+          "actual_ids": [
+            "corrected"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.036751
+        },
+        {
+          "id": "suppression",
+          "category": "forgetting",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.007892
+        },
+        {
+          "id": "obsolete",
+          "category": "forgetting",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.006135
+        },
+        {
+          "id": "expired",
+          "category": "temporal",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.005234
+        },
+        {
+          "id": "expired_latest_does_not_resurrect",
+          "category": "temporal",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.005546
+        },
+        {
+          "id": "old_unbounded_memory_expires",
+          "category": "temporal",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.004765
+        },
+        {
+          "id": "absent_evidence",
+          "category": "abstention",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.016163
+        },
+        {
+          "id": "generic_question",
+          "category": "abstention",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.01472
+        },
+        {
+          "id": "kc_alias",
+          "category": "recall",
+          "passed": true,
+          "expected_ids": [
+            "old"
+          ],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.025172
+        },
+        {
+          "id": "unlinked_text",
+          "category": "recall",
+          "passed": true,
+          "expected_ids": [
+            "old"
+          ],
+          "actual_ids": [
+            "old"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.023667
+        },
+        {
+          "id": "preference_signal_not_a_fact",
+          "category": "abstention",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.005688
+        },
+        {
+          "id": "deleted_head_blocks_old",
+          "category": "lifecycle",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.027657
+        },
+        {
+          "id": "trimmed_head_blocks_old",
+          "category": "lifecycle",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.0093
+        },
+        {
+          "id": "deleted_correction_blocks_old",
+          "category": "lifecycle",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.005758
+        },
+        {
+          "id": "same_quote_new_event",
+          "category": "event_update",
+          "passed": true,
+          "expected_ids": [
+            "fresh"
+          ],
+          "actual_ids": [
+            "fresh"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.031107
+        },
+        {
+          "id": "expired_head_blocks_history",
+          "category": "forgetting",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.009558
+        },
+        {
+          "id": "suppressed_head_blocks_history",
+          "category": "forgetting",
+          "passed": true,
+          "expected_ids": [],
+          "actual_ids": [],
+          "needs_confirmation": false,
+          "latency_ms": 0.007312
+        },
+        {
+          "id": "course_delete_preserves_other",
+          "category": "scope",
+          "passed": true,
+          "expected_ids": [
+            "python"
+          ],
+          "actual_ids": [
+            "python"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.026831
+        },
+        {
+          "id": "duplicate_id_only_one_result",
+          "category": "idempotency",
+          "passed": true,
+          "expected_ids": [
+            "fresh"
+          ],
+          "actual_ids": [
+            "fresh"
+          ],
+          "needs_confirmation": false,
+          "latency_ms": 0.02815
+        },
+        {
+          "id": "correction_keeps_new_conflict",
+          "category": "conflict",
+          "passed": true,
+          "expected_ids": [
+            "correction"
+          ],
+          "actual_ids": [
+            "correction"
+          ],
+          "needs_confirmation": true,
+          "latency_ms": 0.040802
+        }
+      ]
+    },
+    "limitations": "Controlled lexical fixtures include explicit head boundary labels; these scores do not measure live model extraction or production memory quality."
+  },
+  "performance": {
+    "before": {
+      "synthetic_embedding": true,
+      "live_model": false,
+      "generation_calls": 0,
+      "api_cost_cny": 0,
+      "hardware": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "concurrency": 1,
+      "memories": 100,
+      "cold": {
+        "samples": 5,
+        "p50_ms": 63.26682300095854,
+        "p95_ms": 90.6233660007274,
+        "values_ms": [
+          64.18847799977812,
+          54.288264000206254,
+          63.26682300095854,
+          60.24346400045033,
+          90.6233660007274
+        ]
+      },
+      "warm": {
+        "samples": 30,
+        "p50_ms": 37.77953600001638,
+        "p95_ms": 59.60335599957034,
+        "values_ms": [
+          40.3834110002208,
+          38.75881800013303,
+          35.944246001236024,
+          37.37806999924942,
+          35.145630999977584,
+          35.207467999498476,
+          33.96119699937117,
+          34.00741800032847,
+          34.43591399991419,
+          34.25186700042104,
+          35.43670999897586,
+          34.66140599994105,
+          36.19289500056766,
+          35.054304000368575,
+          35.81590599969786,
+          37.18858899992483,
+          37.77953600001638,
+          34.25927399985085,
+          39.695381001365604,
+          40.1967150010023,
+          43.891903000258026,
+          46.987719999378896,
+          39.911669000503025,
+          39.6720330008975,
+          89.99970700097037,
+          59.60335599957034,
+          39.8604259989952,
+          53.02070900143008,
+          54.70022400004382,
+          45.2692790004221
+        ]
+      },
+      "embedding_calls": [
+        {
+          "phase": "cold",
+          "calls": 26,
+          "texts": 101
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "cold",
+          "calls": 26,
+          "texts": 101
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "cold",
+          "calls": 26,
+          "texts": 101
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "cold",
+          "calls": 26,
+          "texts": 101
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "cold",
+          "calls": 26,
+          "texts": 101
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "warm",
+          "calls": 1,
+          "texts": 1
+        }
+      ],
+      "warmup": "no initial prewarm; six repeated queries after each cold query",
+      "limitations": "Measures real PostgreSQL/service overhead with zero-latency fixed vectors; not production model latency or semantic recall quality."
+    },
+    "first_attempt": {
+      "synthetic_embedding": true,
+      "live_model": false,
+      "generation_calls": 0,
+      "api_cost_cny": 0,
+      "hardware": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "concurrency": 1,
+      "memories": 100,
+      "cold": {
+        "samples": 5,
+        "p50_ms": 150.48748800109024,
+        "p95_ms": 151.2470729994675,
+        "values_ms": [
+          143.10536499942828,
+          150.48748800109024,
+          150.70206700147537,
+          151.2470729994675,
+          146.70706299875746
+        ]
+      },
+      "warm": {
+        "samples": 30,
+        "p50_ms": 167.88378300043405,
+        "p95_ms": 320.2014029993734,
+        "values_ms": [
+          144.62858400111145,
+          161.43010899941146,
+          142.58665400120663,
+          137.4509779998334,
+          230.24526799963496,
+          320.2014029993734,
+          151.2401920008415,
+          185.12185200052045,
+          223.32547800033353,
+          206.79466599904117,
+          145.71633999912592,
+          144.5598020000034,
+          159.9937819992192,
+          187.48976300048525,
+          167.55594100141025,
+          184.21044000024267,
+          325.7303230002435,
+          167.88378300043405,
+          137.37533899984555,
+          141.48753199879138,
+          154.1357699989021,
+          158.39885700006562,
+          182.21795800127438,
+          173.9125630010676,
+          137.92859400018642,
+          181.25993799912976,
+          242.86399399898073,
+          162.28745099942898,
+          179.97405800088018,
+          197.41298999906576
+        ]
+      },
+      "precomputed_warm": {
+        "samples": 30,
+        "p50_ms": 47.31989600077213,
+        "p95_ms": 67.85111899989715,
+        "values_ms": [
+          55.12818499846617,
+          52.828858999419026,
+          44.704129999445286,
+          53.088971000761376,
+          44.914715999766486,
+          54.58151099992392,
+          44.07087999970827,
+          42.67017600068357,
+          46.578456998759066,
+          59.81680600052641,
+          62.998997998874984,
+          56.60109100062982,
+          39.04899100052717,
+          43.17148299924156,
+          38.472875001389184,
+          97.01486099947942,
+          50.67374000100244,
+          40.64664599900425,
+          38.891099000466056,
+          47.62343799848168,
+          47.31989600077213,
+          45.4310009990877,
+          45.19926700049837,
+          41.74108100050944,
+          41.37759299919708,
+          45.15649399945687,
+          52.335787999254535,
+          67.85111899989715,
+          51.60909799997171,
+          49.76580399852537
+        ]
+      },
+      "embedding_calls": [
+        {
+          "phase": "cold",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "cold",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "cold",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "cold",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "cold",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "warm",
+          "calls": 3,
+          "texts": 3
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        }
+      ],
+      "background_precompute": {
+        "calls": 86,
+        "texts": 86,
+        "wall_ms": 5351.698693000799
+      },
+      "warmup": "no initial prewarm; six repeated queries after each cold query; additional 30 queries after all memory vectors are persisted",
+      "limitations": "Measures real PostgreSQL/service overhead with zero-latency fixed vectors; not production model latency or semantic recall quality."
+    },
+    "contended_intermediate": {
+      "synthetic_embedding": true,
+      "live_model": false,
+      "generation_calls": 0,
+      "api_cost_cny": 0,
+      "hardware": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "concurrency": 1,
+      "memories": 100,
+      "cold": {
+        "samples": 5,
+        "p50_ms": 43.73879299964756,
+        "p95_ms": 61.26108700118493,
+        "values_ms": [
+          45.44936399906874,
+          43.73879299964756,
+          42.82217500076513,
+          61.26108700118493,
+          42.512340000030235
+        ]
+      },
+      "warm": {
+        "samples": 30,
+        "p50_ms": 43.04208500070672,
+        "p95_ms": 55.9364499986259,
+        "values_ms": [
+          37.05231999992975,
+          35.75546100000793,
+          36.93225100141717,
+          37.46259000035934,
+          55.9364499986259,
+          50.41930500010494,
+          44.549624999490334,
+          47.829012999500264,
+          47.03980999875057,
+          47.38907499995548,
+          49.545091000254615,
+          43.04208500070672,
+          41.97784700045304,
+          42.55711199948564,
+          43.093260001114686,
+          40.073865000522346,
+          45.153971999752684,
+          39.609655999811366,
+          72.83122999979241,
+          47.80691099949763,
+          44.07295099917974,
+          43.03073299888638,
+          41.724521999640274,
+          39.71703099887236,
+          40.198619999500806,
+          40.38561500055948,
+          47.19944400130771,
+          42.574537999826134,
+          44.30976000003284,
+          37.80990599989309
+        ]
+      },
+      "precomputed_warm": {
+        "samples": 30,
+        "p50_ms": 47.174620000077994,
+        "p95_ms": 52.283203998740646,
+        "values_ms": [
+          50.24864500046533,
+          47.46277100093721,
+          44.640071000685566,
+          45.0414089991682,
+          44.988638001086656,
+          47.064189000593615,
+          41.40061500038428,
+          40.767869000774226,
+          44.87769300067157,
+          68.89501099976769,
+          47.38847299995541,
+          48.522758999752114,
+          45.495468000808614,
+          48.66973200114444,
+          45.2045679994626,
+          47.057141999175656,
+          41.00009800094995,
+          49.99669100106985,
+          47.897242999169976,
+          51.85043500023312,
+          45.43676399953256,
+          51.81216900018626,
+          44.0558800000872,
+          49.93225100042764,
+          52.283203998740646,
+          49.82554500020342,
+          51.82785599936324,
+          42.19908800041594,
+          46.75869399943622,
+          47.174620000077994
+        ]
+      },
+      "embedding_calls": [
+        {
+          "phase": "cold",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "cold",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "cold",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "cold",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "cold",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        }
+      ],
+      "background_precompute": {
+        "calls": 100,
+        "texts": 100,
+        "wall_ms": 4731.268491999799
+      },
+      "warmup": "no initial prewarm; six repeated queries after each cold query; additional 30 queries after all memory vectors are persisted",
+      "limitations": "Measures real PostgreSQL/service overhead with zero-latency fixed vectors; not production model latency or semantic recall quality."
+    },
+    "final_quiet": {
+      "synthetic_embedding": true,
+      "live_model": false,
+      "generation_calls": 0,
+      "api_cost_cny": 0,
+      "hardware": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "concurrency": 1,
+      "memories": 100,
+      "cold": {
+        "samples": 5,
+        "p50_ms": 43.64596400046139,
+        "p95_ms": 55.04582300090988,
+        "values_ms": [
+          41.69008499957272,
+          45.36644600011641,
+          43.64596400046139,
+          40.765879000900895,
+          55.04582300090988
+        ]
+      },
+      "warm": {
+        "samples": 30,
+        "p50_ms": 50.321806000283686,
+        "p95_ms": 113.82094500004314,
+        "values_ms": [
+          46.92704099943512,
+          54.01042300036352,
+          42.0873089988163,
+          40.05373099971621,
+          46.29494499931752,
+          41.026491999218706,
+          49.10175400073058,
+          61.15742399924784,
+          69.96117000016966,
+          75.73170900104742,
+          74.51537499946426,
+          46.336299001268344,
+          50.57242500151915,
+          45.5389329999889,
+          38.54139699978987,
+          40.50676000042586,
+          46.48279899993213,
+          50.45198099833215,
+          47.3467330011772,
+          39.30056199897081,
+          50.321806000283686,
+          122.44438400011859,
+          113.82094500004314,
+          81.13336800124671,
+          51.943526001196005,
+          89.6191980009462,
+          67.94617600098718,
+          56.48570999983349,
+          45.59542899914959,
+          41.933200000130455
+        ]
+      },
+      "precomputed_warm": {
+        "samples": 30,
+        "p50_ms": 47.3533429994859,
+        "p95_ms": 70.97960799910652,
+        "values_ms": [
+          46.744837000005646,
+          43.075314000816434,
+          44.86843800077622,
+          41.123425000478164,
+          40.8707870010403,
+          42.684812999141286,
+          36.60840699922119,
+          40.42588400079694,
+          52.9552079988207,
+          39.33446999872103,
+          45.10043499976746,
+          54.386194999096915,
+          61.16764400030661,
+          67.46871100040153,
+          70.97960799910652,
+          63.632846000473364,
+          41.872327999953995,
+          44.102044999817736,
+          49.39163000017288,
+          55.8235650005372,
+          38.28518599948438,
+          47.3533429994859,
+          45.954576000440284,
+          80.75538900084211,
+          65.77595599992492,
+          64.16523299958499,
+          53.24890799965942,
+          41.922592999981134,
+          53.32678699960525,
+          61.7438930003118
+        ]
+      },
+      "embedding_calls": [
+        {
+          "phase": "cold",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "cold",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "cold",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "cold",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "cold",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "warm",
+          "calls": 0,
+          "texts": 0
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        },
+        {
+          "phase": "precomputed_warm",
+          "calls": 1,
+          "texts": 1
+        }
+      ],
+      "background_precompute": {
+        "calls": 100,
+        "texts": 100,
+        "wall_ms": 4991.71156599914
+      },
+      "warmup": "no initial prewarm; six repeated queries after each cold query; additional 30 queries after all memory vectors are persisted",
+      "limitations": "Measures real PostgreSQL/service overhead with zero-latency fixed vectors; not production model latency or semantic recall quality."
+    },
+    "contended_intermediate_used_for_comparison": false,
+    "hardware": {
+      "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "cpu_model": "Intel(R) Core(TM) i7-14650HX",
+      "visible_logical_cpus": 12,
+      "postgres_local_binary": "18.4",
+      "test_connections": "NullPool",
+      "gpu_used": false
+    },
+    "analysis": [
+      "Cold lexical query latency decreased, while repeated and fully precomputed warm latency regressed relative to the old warm measurements.",
+      "Cold and uncomputed repeated queries now use lexical fallback; this is not an equal-semantic-quality latency comparison.",
+      "Background 100-memory precomputation is reported separately; no aggregate production cost reduction is claimed.",
+      "Embedding vectors are fixed deterministic stubs with no provider latency. No generation model calls or API charges occurred in the performance fixture."
+    ]
+  },
+  "execution": {
+    "quality_before": "/home/shunw/miniforge3/envs/eduagents/bin/python -m eval.run_memory_eval --baseline-source /tmp/suwen-memory-before.py --output /tmp/suwen-memory-before-extended.json",
+    "quality_before_expected_exit_code": 1,
+    "quality_after": "/home/shunw/miniforge3/envs/eduagents/bin/python -m eval.run_memory_eval --output /tmp/suwen-memory-after-quality.json",
+    "performance": "INTEGRATION=1 MEMORY_BENCHMARK_OUTPUT=/tmp/suwen-memory-after-perf.json LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/integration/test_memory_performance.py -q",
+    "performance_result": "1 passed in 15.63s",
+    "unit": "EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/unit -q",
+    "unit_result": "1045 passed, 5 warnings in 194.22s",
+    "integration": "INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/integration -q",
+    "integration_result": "286 passed, 24 skipped, 167 warnings in 244.08s",
+    "migration": "MIGRATION_TESTS=1 LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/integration/test_migration_memory_lifecycle.py tests/integration/test_migration_0043.py tests/integration/test_migration_0042.py -q",
+    "migration_result": "3 passed in 13.37s",
+    "final_targeted": "INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/integration/test_memory_async.py tests/integration/test_preferences_flow.py tests/integration/test_vlse_loop.py -q",
+    "final_targeted_result": "26 passed, 15 warnings in 28.60s",
+    "final_checks": [
+      "Ruff: all checks passed",
+      "compileall: passed",
+      "documentation links: 5 active documents passed",
+      "git diff --check: passed",
+      "Alembic: single head 0045",
+      "Web ESLint and TypeScript: passed"
+    ]
+  },
+  "runtime_verification": {
+    "sdk_version": "0.2.2rc2",
+    "runtime_version": "0.2.2rc2",
+    "public_api_verified": [
+      "DeepSeekHarness.start_session",
+      "DeepSeekHarness.resume_session",
+      "client.resume_session",
+      "client.session_prompt",
+      "client.subscribe_session_notifications"
+    ],
+    "tests": "tests/integration/test_memory_context.py uses real SDK and PostgreSQL with controllable model gateways; verifies native compaction, exact dependencies, cancellation, safe recovery and stale writes.",
+    "no_native_log_parser": true
+  },
+  "extraction_verification": {
+    "tests": "tests/integration/test_memory_async.py",
+    "fixed_target_case": {
+      "initial_messages": 10,
+      "later_messages": 2,
+      "initial_model_calls": 2,
+      "duplicate_model_calls": 0,
+      "later_model_calls": 1
+    },
+    "claims": "Successful transactions advance cursor only; invalid mixed quote batch leaves cursor and records unchanged; database leases prevent concurrent duplicate embedding acceptance.",
+    "live_model_quality_evaluated": false
+  },
+  "migration": {
+    "versions": [
+      "0044",
+      "0045"
+    ],
+    "deployment": "isolated test databases only; no server business migration or deployment",
+    "rollback": "Stop API/ARQ, downgrade to 0043, deploy old code. Obsolete history stays obsolete and unsafe archives are cleared; legal state/pending remain."
+  },
+  "initial_regression_failures": {
+    "unit": "New ORM tables missing from runtime purge allowlist; fixed and targeted 4 passed.",
+    "integration": [
+      "Host context metadata was interpreted as a premature done by the generic SSE consumer; explicit consumption fixed this without weakening generation fences.",
+      "Some fixtures used ungrounded legacy insight writes or fabricated quote evidence; updated to canonical real source messages.",
+      "Prompt-injection fixture returned no citations on the first full run, then passed targeted and final full runs; the diagnostic outcomes are retained in the test."
+    ]
+  },
+  "remaining_limits": [
+    "Warm query latency regression remains; production embedding/model quality and costs were not measured.",
+    "TTL expiry is not checked against every existing dependency on each provider poll before lifecycle governance catches it.",
+    "Multi-agent memory dependency propagation is implemented but lacks a separate revocation race experiment.",
+    "Already emitted stream tokens, original chat history and committed business artifacts are not erased by deleting a memory.",
+    "A timed-out external embedding request or a local underlying thread may continue physical computation; leases/CAS protect result acceptance.",
+    "Legacy missing source events cannot be reconstructed; old unknown archives are rebuilt conservatively.",
+    "Legacy users with more than 20 explicit corrections retain them; new correction admission is blocked until below capacity.",
+    "Inactive users may retain content-free expired event metadata until a subsequent write/governance or account deletion.",
+    "The prompt-injection citation fixture failed on the first full run, then passed the targeted and final full runs without a ranking change; this potential nondeterminism has not been isolated."
+  ]
+}

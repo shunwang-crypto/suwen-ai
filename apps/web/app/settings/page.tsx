@@ -406,7 +406,7 @@ export default function SettingsPage() {
     try {
       await apiJson("/api/preferences/personalization", { method: "POST", body: { enabled } });
       setMemoryEnabled(enabled);
-      setSaved(enabled ? "记忆已开启：讲解与练习将继续参考你的学情画像" : "记忆已关闭：讲解和出题不再参考你的画像；历史与错题照常保存");
+      setSaved(enabled ? "记忆已开启：讲解与练习将继续参考你的学情画像" : "记忆已关闭：停止读取记忆与自动提取；历史与错题照常保存");
       if (!enabled) {
         previewRes.setData(null);
       } else {
@@ -639,7 +639,7 @@ export default function SettingsPage() {
               <SettingRow
                 label="启用记忆"
                 value={memoryEnabled ? "开启" : "关闭"}
-                note="关闭后，讲解与出题不再参考你的学情画像；对话历史和错题照常保存，随时可重新开启。关闭不会删除任何数据。"
+                note="关闭后停止读取记忆和自动提取，讲解与出题不再参考学情画像。重新开启只提取之后的新消息；已保存的记忆、对话历史和错题仍保留。"
                 action={
                   <button
                     type="button"

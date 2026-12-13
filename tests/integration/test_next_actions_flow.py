@@ -52,6 +52,8 @@ async def _seed_learning_state(uid: uuid.UUID) -> str:
     """
     from eduagents_api.db import tenant_session
     from eduagents_api.models import (
+        ChatMessage,
+        ChatSession,
         ErrorItem,
         KnowledgeBase,
         KnowledgeComponent,
@@ -146,11 +148,20 @@ async def _seed_learning_state(uid: uuid.UUID) -> str:
             )
         )
         # 历史卡点走唯一写入口 (P2-1): 学生原话 + KC 归因
+        source_session = ChatSession(tenant_id=uid, user_id=uid, title="历史卡点")
+        s.add(source_session)
+        await s.flush()
+        source_message = ChatMessage(tenant_id=uid, session_id=source_session.id,
+            role="user", content=_EVIDENCE, meta_json={"kb_ids": [str(kb.id)]})
+        s.add(source_message)
+        await s.flush()
         await persist_learner_insights(
             s,
             _ctx(uid),
-            [{"kc_id": str(kc.id), "kind": "confused", "text": _EVIDENCE}],
+            [{"kc_id": str(kc.id), "kind": "confused", "text": _EVIDENCE,
+              "source_message_id": str(source_message.id), "observed_at": source_message.created_at}],
             source="chat_reflection",
+            session_id=str(source_session.id),
         )
         return str(kc.id)
 

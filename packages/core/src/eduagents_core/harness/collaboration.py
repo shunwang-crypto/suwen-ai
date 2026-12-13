@@ -109,6 +109,7 @@ class AgentCollaboration:
         result = {k: task.get(k) for k in ("id", "name", "role", "status", "input_task_ids", "summary", "error_code", "duration_ms", "native_session_id")}
         if artifact and task.get("artifact") is not None:
             result["artifact"] = copy.deepcopy(task["artifact"])
+            result["memory_dependencies"] = dict(task.get("memory_dependencies") or {})
         return result
 
     def handoff_error(self, message):
@@ -247,18 +248,21 @@ class AgentCollaboration:
                         request_id=task["id"], assignment=task["instructions"],
                         team_inputs=[self.public(source, artifact=True) for source in sources],
                     )
+                    inherited = {key: value for source in sources for key, value in (source.get("memory_dependencies") or {}).items()}
                     thread = f"{task['role']}:{payload.get('user_id', 'offline')}:{task['id'].split(':', 1)[1]}"
                     task["thread_id"] = thread
                     previous = await self.store.load(thread)
                     result = await AgentTask(
                         task["role"], self.deps, self.store,
                         parent_thread_id=self.thread_id, agent_name=task["name"],
+                        inherited_memory_dependencies=inherited,
                     ).run(thread, payload, retry=previous.status in {"failed", "cancelled"},
                           emit=lambda event: self.child_event(task, event))
                     if result.status != "completed" or not isinstance(result.state.get("artifact"), dict):
                         raise GatewayError("AGENT_ARTIFACT_REQUIRED", "子任务没有提交经过校验的交付物")
                     task.update(status="completed", artifact=copy.deepcopy(result.state["artifact"]), native_session_id=result.native_session_id,
-                                summary=str(result.state["artifact"].get("summary") or "已完成交付")[:600])
+                                summary=str(result.state["artifact"].get("summary") or "已完成交付")[:600],
+                                memory_dependencies={**inherited, **(result.state.get("_memory_dependencies") or {})})
                     self.event(task, "completed", task["summary"])
                 finally:
                     if self.shared_slots is not None:
@@ -296,6 +300,10 @@ class AgentCollaboration:
         pending = [self.running[value] for value in ids if value in self.running]
         if pending:
             await asyncio.gather(*pending)
+        register = getattr(self.deps.memory, "register_dependencies", None)
+        if register is not None:
+            inherited = {key: value for task_id in ids for key, value in (self.tasks[task_id].get("memory_dependencies") or {}).items()}
+            await register(self.record.state, {"memories": [{"id": key, "revision": value} for key, value in inherited.items()]})
         return {"accepted": True, "tasks": [self.public(self.tasks[value], artifact=True) for value in ids]}
 
     async def close(self):

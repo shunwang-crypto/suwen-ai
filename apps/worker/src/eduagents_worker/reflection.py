@@ -1,34 +1,35 @@
-"""Reflection 节点：普通对话只保存 learner insight。
+"""Incremental student observations, with durable ranges and leased progress.
 
-测评/复习/受控 explain-back 才是掌握度证据；普通对话只能抽取记忆，因此:
-- 触发: 由 chat 路由每会话每 5 轮入队一次 (routers/chat.py, Redis 计数), 不是每轮都跑;
-- 抽取: cheap 档 json_mode 从最近 ≤10 轮对话抽 {"insights":[{kc_name, signal, evidence}]};
-- 落库: 仅接受能在该用户可见 KC 受控词表里匹配到的 kc_name (词表外如实丢弃, 不新建 KC);
-- 长期记忆 (P2-1, G10): 入账洞察连同学生原话 (evidence) 写 learner_insights,
-  内容去重 (重复入队不重复落原话), 每用户 100 条上限在
-  services.persist_learner_insights 统一裁剪;
-- stub 网关下跳过 (D2 约定, 同 enrichment: stub 不产生可入库内容)。
+Chat captures an owned source-message target every five rounds. Each cheap
+model call handles at most five 2000-character segments; a long message retains
+its offset until the remaining text is processed. Source receipts, head updates
+and cursor advancement share one user-locked transaction. Failed batches retain
+their cursor and stop after three attempts until a new target renews the budget.
+The worker never writes BKT/FSRS and stub mode creates no inferred observations.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 from eduagents_core.config import get_settings
 from eduagents_core.gateway import ChatMessage, ChatRequest, ModelGateway, Tier
 from eduagents_core.json_utils import parse_json_object
 from eduagents_core.logging import get_logger
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 
 log = get_logger("reflection")
 
 # apps/worker/src/eduagents_worker/reflection.py -> 仓库根 = parents[4]
 _PROMPTS_DIR = Path(__file__).resolve().parents[4] / "prompts"
 
-MAX_TURNS = 10  # 抽取窗口: 最近 10 条消息
+MAX_TURNS = 5  # 每个有界批次最多五条学生消息片段，成功后持久推进
 _MAX_INSIGHTS = 5
-_MAX_MSG_CHARS = 600  # 单条消息进 prompt 的截断长度 (控 cheap 档上下文)
+_MAX_MSG_CHARS = 2000  # 长消息按片段推进，不跳过后续正文
 _MIN_KC_MATCH_LEN = 2  # 归一化后过短的 KC 名不参与子串匹配 (防单字误伤)
 # Dialogue insights are memory signals only. Keep the policy weight explicit so
 # evaluation code cannot accidentally treat them as quiz/review evidence.
@@ -115,6 +116,11 @@ def grounded_insight_rows(insights, vocab, messages, *, extraction_after=None, k
                    and (extraction_after is None or m.created_at > extraction_after)]
         if not sources:
             continue
+        specified = item.get("source_message_id")
+        if specified:
+            sources = [source for source in sources if str(source.id) == str(specified)]
+        if not sources:
+            continue
         source = max(sources, key=lambda m: (m.created_at, str(m.id)))
         source_kbs = (getattr(source, "meta_json", None) or {}).get("kb_ids") or []
         source_vocab = [kc for kc in vocab if not source_kbs or kc_scopes is None
@@ -123,25 +129,104 @@ def grounded_insight_rows(insights, vocab, messages, *, extraction_after=None, k
         if len(matches) != 1:
             continue  # A same-name KC across courses requires an attributed source.
         row = matches[0]
-        row.update(source_message_id=str(source.id), observed_at=source.created_at)
-        prior = latest.get(row["kc_id"])
+        row.update(source_message_id=str(source.id), observed_at=source.created_at,
+                   source_event_id=getattr(source, "source_event_id", str(source.id)))
+        event = (row["kc_id"], row["source_event_id"])
+        prior = latest.get(event)
         if prior is None or (row["observed_at"], row["source_message_id"]) > (prior["observed_at"], prior["source_message_id"]):
-            latest[row["kc_id"]] = row
+            latest[event] = row
     return list(latest.values())
 
 
-async def reflect_session(
-    ctx: dict,
-    tenant_id: str,
-    user_id: str,
-    session_id: str,
-    gateway: ModelGateway | None = None,
-) -> str:
-    """会话对话洞察 -> 画像 (ARQ 任务)。返回状态串: skipped/no_messages/no_vocab/
-    parse_failed/no_match/applied:{n}。任何失败只降级, 不重试轰炸 LLM。"""
+async def _claim_reflection(tenant_id, user_id, session_id):
     from eduagents_api.db import tenant_session
-    from eduagents_api.models import ChatMessage as ChatMessageRow
-    from eduagents_api.models import ChatSession, KnowledgeComponent, LearnerMemoryPolicy, OrgMember
+    from eduagents_api.learner_memory import lock_memory
+    from eduagents_api.memory_work import request_reflection
+    from eduagents_api.models import ChatMessage as Message
+    from eduagents_api.models import (
+        ChatSession,
+        LearnerMemoryCursor,
+        LearnerMemoryPolicy,
+        OrgMember,
+        UserPreference,
+    )
+
+    if not await request_reflection(tenant_id, user_id, session_id, extend=False):
+        return None
+    tid, uid, sid = (uuid.UUID(str(value)) for value in (tenant_id, user_id, session_id))
+    now, lease = datetime.now(UTC), uuid.uuid4()
+    async with tenant_session(tid) as session:
+        await lock_memory(session, uid)
+        owner = await session.get(ChatSession, sid)
+        cursor = await session.get(LearnerMemoryCursor, sid)
+        pref = await session.get(UserPreference, uid)
+        if owner is None or owner.user_id != uid or cursor is None or pref and not pref.personalization_enabled:
+            return None
+        if cursor.status == "done" or cursor.attempts >= 3:
+            return None
+        if cursor.status == "running" and cursor.lease_until and cursor.lease_until > now:
+            return "busy"
+        policy = await session.get(LearnerMemoryPolicy, uid)
+        stmt = select(Message).where(Message.tenant_id == tid, Message.session_id == sid,
+            Message.role == "user", tuple_(Message.created_at, Message.id) <= (cursor.target_at, cursor.target_id))
+        if cursor.processed_at is not None:
+            position = (cursor.processed_at, cursor.processed_id)
+            stmt = stmt.where(tuple_(Message.created_at, Message.id) >= position if cursor.processed_offset
+                              else tuple_(Message.created_at, Message.id) > position)
+        messages = (await session.scalars(stmt.order_by(Message.created_at, Message.id).limit(MAX_TURNS))).all()
+        if not messages:
+            cursor.status = "done"
+            return None
+        segments, progress = [], None
+        cutoff = policy.extraction_after if policy else None
+        for message in messages:
+            offset = cursor.processed_offset if cursor.processed_id == message.id else 0
+            end = min(len(message.content), offset + _MAX_MSG_CHARS)
+            complete = end >= len(message.content)
+            progress = (message.created_at, message.id, 0 if complete else end)
+            if cutoff is None or message.created_at > cutoff:
+                segments.append(SimpleNamespace(id=message.id, role=message.role,
+                    content=message.content[offset:end], created_at=message.created_at, meta_json=message.meta_json,
+                    source_event_id=f"{message.id}:{offset}"))
+            if not complete:
+                break
+        cursor.status, cursor.lease, cursor.lease_until = "running", lease, now + timedelta(seconds=90)
+        cursor.attempts += 1
+        cursor.error = None
+        org_ids = tuple(str(v) for v in (await session.scalars(select(OrgMember.org_id).where(OrgMember.user_id == uid))).all())
+        return {"lease": lease, "revision": policy.revision if policy else 0,
+                "messages": segments, "progress": progress, "org_ids": org_ids}
+
+
+async def _fail_reflection(tenant_id, user_id, session_id, claim, error):
+    from eduagents_api.db import tenant_session
+    from eduagents_api.learner_memory import lock_memory
+    from eduagents_api.models import LearnerMemoryCursor
+
+    async with tenant_session(tenant_id) as session:
+        await lock_memory(session, user_id)
+        cursor = await session.get(LearnerMemoryCursor, uuid.UUID(str(session_id)))
+        if cursor is not None and cursor.lease == claim["lease"]:
+            cursor.status = "failed" if cursor.attempts >= 3 else "pending"
+            cursor.error, cursor.lease, cursor.lease_until = error[:512], None, None
+    log.warning("memory_extraction_failed", session_id=str(session_id), error=error)
+
+
+async def reflect_session(ctx: dict, tenant_id: str, user_id: str, session_id: str,
+                          gateway: ModelGateway | None = None) -> str:
+    """Process one leased source range; only a successful transaction advances."""
+    from eduagents_api.db import tenant_session
+    from eduagents_api.deps import AuthContext
+    from eduagents_api.learner_memory import lock_memory
+    from eduagents_api.memory_work import request_reflection
+    from eduagents_api.models import (
+        ChatSession,
+        KnowledgeComponent,
+        LearnerMemoryCursor,
+        LearnerMemoryPolicy,
+        OrgMember,
+        UserPreference,
+    )
     from eduagents_api.services import persist_learner_insights
 
     from .enrichment import get_worker_gateway
@@ -149,99 +234,101 @@ async def reflect_session(
     settings = get_settings()
     if gateway is None:
         if settings.gateway_mode == "stub":
-            log.info("reflect_skipped_stub_mode", session_id=session_id)
             return "skipped"
-        # P0-2a: 共享带 usage_sink+budget_guard 的进程级单例, 不再裸构造
         gateway = get_worker_gateway(settings)
-
-    async with tenant_session(tenant_id) as session:
-        chat_session = await session.get(ChatSession, uuid.UUID(session_id))
-        if chat_session is None or str(chat_session.user_id) != str(user_id):
-            log.warning("reflect_session_not_found", session_id=session_id)
-            return "no_messages"
-        policy = await session.get(LearnerMemoryPolicy, uuid.UUID(user_id))
-        memory_revision = policy.revision if policy else 0
-        extraction_after = policy.extraction_after if policy else None
-        rows = (
-            await session.scalars(
-                select(ChatMessageRow)
-                .where(ChatMessageRow.session_id == uuid.UUID(session_id))
-                .order_by(ChatMessageRow.created_at.desc())
-                .limit(MAX_TURNS)
-            )
-        ).all()
-        org_ids = tuple(str(v) for v in (await session.scalars(
-            select(OrgMember.org_id).where(OrgMember.user_id == uuid.UUID(user_id))
-        )).all())
-
-    async with tenant_session(tenant_id, org_ids=org_ids) as session:
-        kc_rows = (
-            await session.scalars(
-                select(KnowledgeComponent).where(KnowledgeComponent.superseded_by_id.is_(None))
-                .order_by(KnowledgeComponent.created_at)
-            )
-        ).all()
+    claim = await _claim_reflection(tenant_id, user_id, session_id)
+    if claim is None:
+        return "recorded:0"
+    if claim == "busy":
+        return "busy"
+    messages = claim["messages"]
+    async with tenant_session(tenant_id, org_ids=claim["org_ids"]) as session:
+        kc_rows = (await session.scalars(select(KnowledgeComponent).where(
+            KnowledgeComponent.superseded_by_id.is_(None)).order_by(KnowledgeComponent.created_at))).all()
         vocab = [(str(r.id), r.canonical_name, list(r.aliases or [])) for r in kc_rows]
-        kc_scopes = {str(r.id): str(r.kb_id) for r in kc_rows}
-
-    messages = list(reversed(rows))
-    if not messages:
-        return "no_messages"
-    if not vocab:
-        # 无受控词表 = 无处落脚 (画像外键只认归一化 kc_id, F5-A2), 不调 LLM
-        log.info("reflect_no_vocabulary", session_id=session_id)
-        return "no_vocab"
-
-    history = "\n".join(
-        f"{'学生' if m.role == 'user' else '助教'}: {m.content[:_MAX_MSG_CHARS]}"
-        for m in messages
-        if m.role in ("user", "assistant")
-    )
-    prompt = (
-        _load_prompt("chat_reflect.md")
-        .replace("{{KC_NAMES}}", "\n".join(f"- {name}" for _id, name, _a in vocab))
-        .replace("{{HISTORY}}", history)
-    )
-    result = await gateway.chat(
-        ChatRequest(
-            messages=(ChatMessage(role="user", content=prompt),),
-            tier=Tier.cheap,
-            temperature=0.0,
-            json_mode=True,
-            feature="chat_reflect",
-            tenant_id=str(tenant_id),
-            user_id=str(user_id),
-        )
-    )
-    data = parse_json_object(result.text)
-    insights = data.get("insights") if isinstance(data, dict) else None
-    if not isinstance(insights, list):
-        log.warning("reflect_parse_failed", session_id=session_id)
-        return "parse_failed"
-
-    insight_rows = grounded_insight_rows(insights, vocab, messages,
-                                        extraction_after=extraction_after, kc_scopes=kc_scopes)
-    if not insight_rows:
-        return "no_match"
-
-    from eduagents_api.deps import AuthContext
-
-    auth = AuthContext(user_id=uuid.UUID(str(user_id)), tenant_id=uuid.UUID(str(tenant_id)), role="student", jti="")
+        scopes = {str(r.id): str(r.kb_id) for r in kc_rows}
+    insight_rows, outcome = [], "no_match" if vocab else "no_vocab"
+    if messages and vocab:
+        history = "\n".join(f"学生 [{m.id}]: {m.content}" for m in messages)
+        # Keep full metadata for cross-course ambiguity checks, even when the
+        # bounded model vocabulary cannot list every visible course concept.
+        prompt = (_load_prompt("chat_reflect.md").replace("{{KC_NAMES}}", "\n".join(f"- {name}" for _id, name, _a in vocab[:500]))
+                  .replace("{{HISTORY}}", history))
+        prompt += "\n每条洞察附 source_message_id，取对应学生消息方括号中的真实 ID。不同时间的相同原话是不同来源。"
+        try:
+            async with asyncio.timeout(60):
+                result = await gateway.chat(ChatRequest(messages=(ChatMessage(role="user", content=prompt),),
+                    tier=Tier.cheap, temperature=0.0, json_mode=True, feature="chat_reflect",
+                    tenant_id=str(tenant_id), user_id=str(user_id)))
+            data = parse_json_object(result.text)
+            insights = data.get("insights") if isinstance(data, dict) else None
+            if not isinstance(insights, list):
+                await _fail_reflection(tenant_id, user_id, session_id, claim, "invalid_response")
+                return "parse_failed"
+            # A partially fabricated response is an unsuccessful batch. Do not
+            # advance past valid source messages merely because the matcher
+            # safely dropped unsupported quotes from the model output.
+            ungrounded = any(
+                isinstance(item, dict) and isinstance(item.get("evidence"), str)
+                and item["evidence"].strip() and not any(
+                    item["evidence"].strip() in message.content
+                    and (not item.get("source_message_id")
+                         or str(message.id) == str(item["source_message_id"]))
+                    for message in messages)
+                for item in insights[:_MAX_INSIGHTS]
+            )
+            if ungrounded:
+                await _fail_reflection(tenant_id, user_id, session_id, claim, "ungrounded_response")
+                return "ungrounded_response"
+            insight_rows = grounded_insight_rows(insights, vocab, messages, kc_scopes=scopes)
+        except BaseException as exc:
+            await _fail_reflection(tenant_id, user_id, session_id, claim, type(exc).__name__)
+            if not isinstance(exc, Exception):
+                raise
+            return "model_failed"
+    uid = uuid.UUID(str(user_id))
+    auth = AuthContext(user_id=uid, tenant_id=uuid.UUID(str(tenant_id)), role="student", jti="")
     report = {}
-    async with tenant_session(tenant_id) as session:
-        # A conversation can be deleted while the cheap model is working.
-        owner = await session.get(ChatSession, uuid.UUID(session_id))
-        if owner is None or str(owner.user_id) != str(user_id):
-            return "no_messages"
-        await persist_learner_insights(
-            session, auth, insight_rows, source="chat_reflection", session_id=session_id,
-            memory_revision=memory_revision,
-            report=report,
-        )
-    log.info(
-        "reflect_done",
-        session_id=session_id,
-        insights=report.get("inserted", 0),
-        kcs=[row["kc_name"] for row in insight_rows],
-    )
-    return f"recorded:{report.get('inserted', 0)}"
+    try:
+        async with tenant_session(tenant_id) as session:
+            await lock_memory(session, uid)
+            owner = await session.get(ChatSession, uuid.UUID(str(session_id)))
+            cursor = await session.get(LearnerMemoryCursor, uuid.UUID(str(session_id)))
+            if owner is None or owner.user_id != uid or cursor is None:
+                return "no_messages"
+            if cursor.lease != claim["lease"]:
+                return "stale"
+            policy = await session.get(LearnerMemoryPolicy, uid)
+            pref = await session.get(UserPreference, uid)
+            if (policy.revision if policy else 0) != claim["revision"] or pref and not pref.personalization_enabled:
+                cursor.status, cursor.lease, cursor.lease_until = "pending", None, None
+                cursor.error = "memory_revision_changed"
+                return "recorded:0"
+            # Requery memberships inside the commit transaction before validating
+            # source/course attribution; extraction never supplies its own grant.
+            current_orgs = tuple(str(v) for v in (await session.scalars(select(OrgMember.org_id).where(OrgMember.user_id == uid))).all())
+            if current_orgs:
+                from sqlalchemy import text
+                await session.execute(text("SELECT set_config('app.org_ids', :oids, true)"), {"oids": ",".join(current_orgs)})
+            auth = AuthContext(user_id=uid, tenant_id=uuid.UUID(str(tenant_id)), role="student", jti="", org_ids=current_orgs)
+            await persist_learner_insights(session, auth, insight_rows, source="chat_reflection",
+                session_id=session_id, memory_revision=claim["revision"], report=report)
+            if report.get("stale_revision"):
+                cursor.status, cursor.lease, cursor.lease_until = "pending", None, None
+                cursor.error = "memory_revision_changed"
+                return "recorded:0"
+            cursor.processed_at, cursor.processed_id, cursor.processed_offset = claim["progress"]
+            cursor.status = "done" if (cursor.processed_at, cursor.processed_id) >= (cursor.target_at, cursor.target_id) and not cursor.processed_offset else "pending"
+            cursor.attempts, cursor.error, cursor.lease, cursor.lease_until = 0, None, None, None
+    except Exception as exc:
+        await _fail_reflection(tenant_id, user_id, session_id, claim, type(exc).__name__)
+        raise
+    pool = ctx.get("redis") or ctx.get("arq")
+    if pool is not None:
+        try:
+            await request_reflection(tenant_id, user_id, session_id, pool, extend=False)
+        except Exception as exc:
+            log.warning("memory_extraction_enqueue_failed", error=type(exc).__name__)
+    log.info("reflect_done", session_id=str(session_id), insights=report.get("inserted", 0),
+             rejected=report.get("rejected", 0))
+    return f"recorded:{report.get('inserted', 0)}" if insight_rows else outcome

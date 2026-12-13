@@ -211,6 +211,8 @@ async def run_tutor_turn(
                 ctx, summary, session_id=local_id,
                 observed_at=datetime.fromisoformat(memory_source_at) if memory_source_at else None,
                 memory_revision=(state.get("_memory_context") or {}).get("revision"),
+                source_event_id=f"{local_id}:{payload['request_id']}",
+                kb_id=state.get("kb_id") or None,
             )
         if plan_id and task_id:
             try:

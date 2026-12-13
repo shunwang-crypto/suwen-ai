@@ -36,10 +36,17 @@ from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited, get_redis
 from ..kc_hierarchy import resolve_kc_meta
 from ..learner_memory import insight_payload, lock_memory, revise_memory
+from ..memory_lifecycle import (
+    clear_memory_scope,
+    ensure_managed_scope,
+    retract_source,
+    update_head_for_correction,
+)
 from ..models import (
     ErrorItem,
     KnowledgeComponent,
     LearnerInsight,
+    LearnerMemoryHead,
     MasteryLog,
     MasteryRecord,
 )
@@ -286,10 +293,12 @@ async def list_insights(ctx: AuthContext = Depends(api_rate_limited)):
     async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
         rows = (
             await session.execute(
-                select(LearnerInsight, KnowledgeComponent.canonical_name)
+                select(LearnerInsight, KnowledgeComponent.canonical_name, LearnerMemoryHead.current_id)
                 .outerjoin(
                     KnowledgeComponent, KnowledgeComponent.id == LearnerInsight.kc_id
                 )
+                .outerjoin(LearnerMemoryHead, (LearnerMemoryHead.user_id == LearnerInsight.user_id)
+                           & (LearnerMemoryHead.scope_key == LearnerInsight.scope_key))
                 .where(LearnerInsight.user_id == ctx.user_id)
                 .order_by(LearnerInsight.created_at.desc(), LearnerInsight.id.desc())
                 .limit(_INSIGHTS_LIMIT)
@@ -297,7 +306,8 @@ async def list_insights(ctx: AuthContext = Depends(api_rate_limited)):
         ).all()
     from eduagents_core.education.memory import effective_status, latest_observations
 
-    items = [insight_payload(r, name) for r, name in rows]
+    items = [{**insight_payload(r, name), **({"head_current": current == r.id} if r.scope_key else {})}
+             for r, name, current in rows]
     current_ids = {item["id"] for item in latest_observations(items)}
     for item in items:
         status = effective_status(item, datetime.now(UTC))
@@ -347,22 +357,32 @@ async def patch_insight(
         correction = body.text is not None or body.kind is not None
         if correction and row.kind == "preference_signal":
             raise HTTPException(status_code=422, detail="PREFERENCE_SUGGESTION_NOT_EDITABLE")
-        await revise_memory(session, ctx, rejected_text=row.text,
-                            stop_old_extraction=True)
+        await ensure_managed_scope(session, ctx, row)
+        await retract_source(session, ctx, row)
+        await revise_memory(session, ctx, memory_ids=[row.id])
         if body.suppressed is not None:
             row.suppressed = body.suppressed
         if body.status is not None:
             row.status = body.status
         if correction:
+            row.observed_at = datetime.now(UTC)
+            try:
+                await update_head_for_correction(session, ctx, row)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
             row.text = body.text if body.text is not None else row.text
             row.kind = body.kind if body.kind is not None else row.kind
             row.user_corrected = True
             row.observed_at = datetime.now(UTC)
             row.expires_at = None
+        elif body.status == "active":
+            await update_head_for_correction(session, ctx, row, enforce_capacity=False)
         row.updated_at = datetime.now(UTC)
         row.revision += 1
         row.embedding_key = None
         row.embedding = None
+        row.embedding_status, row.embedding_error, row.embedding_attempts = "pending", None, 0
+        row.embedding_lease, row.embedding_lease_until = None, None
         await session.flush()
         return insight_payload(row)
 
@@ -400,5 +420,36 @@ async def delete_insight(
         row = await session.get(LearnerInsight, insight_id)
         if row is None or row.user_id != ctx.user_id:
             raise HTTPException(status_code=404, detail="INSIGHT_NOT_FOUND")
-        await revise_memory(session, ctx, rejected_text=row.text, stop_old_extraction=True)
+        await ensure_managed_scope(session, ctx, row)
+        await retract_source(session, ctx, row)
+        await revise_memory(session, ctx, memory_ids=[row.id])
         await session.delete(row)
+
+
+@router.delete("/insights", status_code=204)
+async def delete_insights(
+    kb_id: uuid.UUID | None = None, kc_id: uuid.UUID | None = None,
+    ctx: AuthContext = Depends(api_rate_limited),
+):
+    """Forget retained course/concept history or all memories; new events remain legal."""
+    if kb_id and kc_id:
+        raise HTTPException(status_code=422, detail="Choose a course or concept scope")
+    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
+        await lock_memory(session, ctx.user_id)
+        if kc_id and await session.get(KnowledgeComponent, kc_id) is None:
+            if await session.get(LearnerMemoryHead, (ctx.user_id, f"kc:{kc_id}")) is None:
+                raise HTTPException(status_code=404, detail="KC_NOT_FOUND")
+        if kb_id:
+            from ..models import KnowledgeBase
+
+            if await session.get(KnowledgeBase, kb_id) is None:
+                retained = await session.scalar(select(LearnerInsight.id).where(
+                    LearnerInsight.user_id == ctx.user_id, LearnerInsight.kb_id == kb_id).limit(1))
+                if retained is None:
+                    raise HTTPException(status_code=404, detail="KB_NOT_FOUND")
+        # Imported legacy rows gain explicit course metadata before range selection.
+        rows = (await session.scalars(select(LearnerInsight).where(
+            LearnerInsight.user_id == ctx.user_id, LearnerInsight.scope_key.is_(None)))).all()
+        for row in rows:
+            await ensure_managed_scope(session, ctx, row)
+        await clear_memory_scope(session, ctx, kb_id=kb_id, kc_id=kc_id)

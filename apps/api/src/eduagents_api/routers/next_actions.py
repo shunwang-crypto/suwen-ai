@@ -32,7 +32,7 @@ from .. import timectl
 from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited
 from ..learner_memory import insight_payload
-from ..models import KnowledgeBase, KnowledgeComponent, LearnerInsight
+from ..models import KnowledgeBase, KnowledgeComponent, LearnerInsight, LearnerMemoryHead
 from ..plan_adjust import (
     active_plan,
     iter_tasks,
@@ -252,8 +252,10 @@ async def _load_snapshots(
 
         insight_rows = (
             await session.execute(
-                select(LearnerInsight, KnowledgeComponent.canonical_name)
+                select(LearnerInsight, KnowledgeComponent.canonical_name, LearnerMemoryHead.current_id)
                 .outerjoin(KnowledgeComponent, KnowledgeComponent.id == LearnerInsight.kc_id)
+                .outerjoin(LearnerMemoryHead, (LearnerMemoryHead.user_id == LearnerInsight.user_id)
+                           & (LearnerMemoryHead.scope_key == LearnerInsight.scope_key))
                 .where(
                     LearnerInsight.user_id == ctx.user_id,
                 )
@@ -264,7 +266,10 @@ async def _load_snapshots(
         insight = None
         from eduagents_core.education.memory import effective_status, latest_observations
 
-        current = latest_observations([insight_payload(row, name) for row, name in insight_rows])
+        current = latest_observations([
+            {**insight_payload(row, name), **({"head_current": current_id == row.id} if row.scope_key else {})}
+            for row, name, current_id in insight_rows
+        ])
         eligible = [item for item in current if item["kind"] in _RESUME_KINDS and effective_status(item, now_dt) == "active"]
         if eligible:
             chosen = max(eligible, key=lambda item: (item["observed_at"] or item["created_at"], item["id"]))

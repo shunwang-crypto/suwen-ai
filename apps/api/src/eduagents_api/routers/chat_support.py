@@ -55,6 +55,7 @@ _ATTACHMENT_CHUNK_CHARS = 1_600
 _ATTACHMENT_CHUNK_STEP = 1_400
 
 _SAFE_GATEWAY_ERROR_MESSAGES = {
+    "HARNESS_CONTEXT_INVALIDATED": "本次上下文使用的记忆已变更，请恢复任务后重试",
     "HARNESS_TIMEOUT": "AI 任务运行超时，当前进度已保留，请重试",
     "HARNESS_STEP_LIMIT": "资料检索已到上限，请缩小问题范围后重试",
     "HARNESS_PHASE_LIMIT": "任务重试已到上限，请重新发起",
@@ -289,14 +290,10 @@ async def _maybe_enqueue_reflection(request: Request, ctx: AuthContext, session_
         if turns % _REFLECT_EVERY_TURNS:
             return False
         await redis.expire(key, _REFLECT_COUNTER_TTL)
-        # P1-7: _job_id 天然去重 — 同会话同轮次的重复投递被 ARQ 拒绝, 防重复扣费/重复写画像
-        await arq.enqueue_job(
-            "reflect_session",
-            str(ctx.tenant_id),
-            str(ctx.user_id),
-            str(session_id),
-            _job_id=f"reflect:{session_id}:{turns}",
-        )
+        from ..memory_work import request_reflection
+
+        if not await request_reflection(ctx.tenant_id, ctx.user_id, session_id, arq):
+            return False
         log.info("reflection_enqueued", session_id=str(session_id), turns=turns)
         return True
     except Exception:  # noqa: BLE001 — 反思入队失败不影响本轮回答

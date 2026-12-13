@@ -39,28 +39,36 @@ class MemoryTaskStore:
             yield
 
 
-async def refresh_memory_context(deps, record):
-    if deps.memory is None:
+async def refresh_memory_context(deps, record, *, context=None):
+    service = deps.memory or context
+    if service is None or (deps.memory is None and not hasattr(service, "ensure_context")):
         return False
-    current = await deps.memory.snapshot(record.state)
-    previous = record.state.get("_memory_context")
-    changed = current != previous
-    if changed and record.native_archive:
-        # A native archive can contain recalled tool results or compaction
-        # summaries. Start a new archive after a user memory control changes.
+    admission = getattr(service, "ensure_context", None)
+    context = await admission(record.state) if admission is not None else {}
+    current = await deps.memory.snapshot(record.state) if deps.memory is not None else {}
+    previous = record.state.get("_memory_context") or {}
+    # Global policy revision only invalidates stale extraction workers. The
+    # persisted per-session generation decides whether native context changes.
+    changed = bool(context.get("rebuilt")) or (
+        bool(previous) and previous.get("generation") != context.get("generation")
+        and "generation" in previous and "generation" in context
+    )
+    if changed:
         record.native_archive = {}
         record.native_session_id = uuid.uuid4().hex
-    record.state["_memory_context"] = current
+        record.state["_memory_context_rebuild"] = True
+    record.state["_memory_context"] = {**current, **context}
     return changed
 
 
 class AgentTask:
     """Submit one task turn to DSH; domain tools decide which results are valid."""
 
-    def __init__(self, kind, deps, store=None, *, parent_thread_id="", agent_name=""):
+    def __init__(self, kind, deps, store=None, *, parent_thread_id="", agent_name="", inherited_memory_dependencies=None):
         self.kind, self.deps = kind, deps
         self.store = store or MemoryTaskStore()
         self.parent_thread_id, self.agent_name = parent_thread_id, agent_name
+        self.inherited_memory_dependencies = dict(inherited_memory_dependencies or {})
 
     async def run(self, thread_id, payload=None, *, resume=None, emit=None, retry=False):
         from ..education.tools import create_tools
@@ -82,7 +90,8 @@ class AgentTask:
             if any(key in incoming for key in ("_prompt_bundle", "_parent_thread_id", "_agent_name", "_architecture")):
                 raise GatewayError("HARNESS_PROMPT_OVERRIDE_DENIED", "请求不能修改教学提示词版本")
             if any(key in incoming for key in ("_evidence_registry", "_evidence_rankings", "_evidence_scope",
-                                               "_retrieval_queries", "_retrieval_budget")):
+                                               "_retrieval_queries", "_retrieval_budget", "_context_thread_id",
+                                               "_context_generation", "_memory_dependencies", "_memory_context_rebuild")):
                 raise GatewayError("HARNESS_STATE_OVERRIDE_DENIED", "请求不能覆盖授权证据和检索预算")
             old_owner = record.state.get("user_id")
             if old_owner and incoming.get("user_id", old_owner) != old_owner:
@@ -109,8 +118,16 @@ class AgentTask:
                     raise GatewayError("HARNESS_SCOPE_MISMATCH", "同一请求不能改变课程或授权范围")
             messages = incoming.pop("messages", [])
             record.state.update(incoming)
-            if await refresh_memory_context(self.deps, record):
+            record.state["_context_thread_id"] = thread_id
+            if await refresh_memory_context(self.deps, record, context=self.store):
                 duplicate = False
+            emit({"kind": "context", "state": {key: record.state[key] for key in
+                  ("_context_thread_id", "_context_generation", "user_id", "tenant_id")
+                  if key in record.state}})
+            register = getattr(self.deps.memory, "register_dependencies", None)
+            if register is not None and self.inherited_memory_dependencies:
+                await register(record.state, {"memories": [{"id": key, "revision": value}
+                                                          for key, value in self.inherited_memory_dependencies.items()]})
             if duplicate and record.status in {"completed", "cancelled"} and resume is None:
                 return record
             if messages and not duplicate:
@@ -182,6 +199,9 @@ class AgentTask:
                          else self.deps.settings.harness_timeout_seconds),
                 max_calls=self.deps.settings.harness_max_model_calls,
             )
+            check = getattr(run_deps.memory, "check_context", None) or getattr(self.store, "check_context", None)
+            if check is not None:
+                runtime.context_guard = lambda: check(record.state)
             try:
                 if self.kind == "plan" and record.state.get("_architecture") == "guided":
                     await tools.prepare_context()
@@ -226,6 +246,14 @@ class AgentTask:
                 if record.status == "running":
                     raise GatewayError("HARNESS_RESULT_REQUIRED", "AI 未提交经过校验的任务结果")
             except BaseException as exc:
+                if isinstance(exc, GatewayError) and exc.code == "HARNESS_CONTEXT_INVALIDATED":
+                    # A revoked runtime must fail even if an in-memory submit
+                    # already changed its status. Persisted accepted artifacts
+                    # are owned by the newer generation and remain untouched.
+                    if record.status == "running":
+                        record.status = "failed"
+                        record.state.update(failure_code=exc.code, failure_message=exc.message)
+                    raise
                 terminal = record.status in {"completed", "awaiting_confirmation"} or (
                     record.status == "failed" and bool(record.state.get("failure_code"))
                 )

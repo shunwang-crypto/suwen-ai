@@ -20,6 +20,7 @@ from .ingestion import (
     ingest_document,
     reap_stale_ingestion,
 )
+from .memory_work import embed_learner_memory, reconcile_memory_work
 from .purge import purge_tenant
 from .reflection import reflect_session
 from .reports import refresh_learning_report
@@ -73,6 +74,8 @@ class WorkerSettings:
         cleanup_answer_cache,
         run_retrieval_eval_task,
         reflect_session,
+        embed_learner_memory,
+        reconcile_memory_work,
         refresh_learning_report,
         extract_learning_resource,
         recognize_tutor_problem,
@@ -88,6 +91,7 @@ class WorkerSettings:
         reap_stale_tutor_drafts,
     ]
     cron_jobs = [
+        cron(reconcile_memory_work, minute=set(range(60)), name="memory_work_minutely"),
         # 语义缓存 L2 无原生 TTL: 每日凌晨清 7 天前点位 (L1 Redis 自带 24h TTL)
         cron(cleanup_answer_cache, hour=4, minute=30, name="cleanup_answer_cache_daily"),
         # P1-5 outbox: 删除的物理清理消费 (幂等, 毒行不阻塞)

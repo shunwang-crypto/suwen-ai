@@ -6,18 +6,16 @@ import uuid
 from datetime import UTC, datetime
 
 from eduagents_api.db import tenant_session
-from eduagents_api.harness_runtime import PostgresTaskStore
 from eduagents_api.learner_memory import LearnerMemoryService
+from eduagents_api.memory_work import request_reflection
 from eduagents_api.models import (
     ChatMessage,
-    HarnessSession,
     KnowledgeComponent,
     LearnerInsight,
     LearnerMemoryPolicy,
 )
 from eduagents_api.services import persist_learner_insights
 from eduagents_core.gateway.base import ChatResult
-from eduagents_core.harness.task import TaskRecord
 from eduagents_worker.reflection import reflect_session
 from sqlalchemy import select
 
@@ -69,7 +67,7 @@ async def test_correction_revision_obsolescence_and_delete_block_reextraction(cl
     assert corrected.json()["source_message_id"] == item["source_message_id"]
     stale = await client.patch(path, headers=headers, json={"suppressed": True, "expected_revision": 1})
     assert stale.status_code == 409
-    assert await reflect_session({}, user, user, sid, gateway=_FakeGateway()) == "no_match"
+    assert await reflect_session({}, user, user, sid, gateway=_FakeGateway()) == "recorded:0"
     service = LearnerMemoryService()
     state = {"tenant_id": user, "user_id": user}
     memories = (await service.search(state, "导数定义", [], 4))["memories"]
@@ -79,13 +77,14 @@ async def test_correction_revision_obsolescence_and_delete_block_reextraction(cl
     assert (await client.delete(path, headers=headers)).status_code == 204
     async with tenant_session(user) as session:
         policy = await session.get(LearnerMemoryPolicy, uuid.UUID(user))
-        assert policy.extraction_after and len(policy.blocked_fingerprints) == 2
-        assert all(len(value) == 64 for value in policy.blocked_fingerprints)
+        assert policy.extraction_after is None and policy.blocked_fingerprints == []
         report = {}
         await persist_learner_insights(session, _ctx(uuid.UUID(user)), [
-            {"kc_id": kc_id, "kind": "confused", "text": original, "observed_at": datetime.now(UTC)},
+            {"kc_id": kc_id, "kind": "confused", "text": original,
+             "source_message_id": item["source_message_id"],
+             "source_event_id": f"{item['source_message_id']}:0", "observed_at": datetime.now(UTC)},
         ], source="chat_reflection", session_id=sid, report=report)
-        assert report["inserted"] == 0  # The old quote stays blocked even with a new timestamp.
+        assert report["inserted"] == 0  # The deleted source event stays handled; a genuinely new message remains legal.
     assert not (await service.search(state, "导数定义", [], 4))["memories"]
     assert (await client.get("/api/profile/insights", headers=headers)).json()["insights"] == []
 
@@ -96,11 +95,13 @@ async def test_delete_during_reflection_prevents_stale_write(client):
     await reflect_session({}, user, user, sid, gateway=_FakeGateway())
     item = (await client.get("/api/profile/insights", headers=headers)).json()["insights"][0]
     started, release = asyncio.Event(), asyncio.Event()
-    store = PostgresTaskStore(None)
-    thread = f"chat:{user}:{sid}"
-    record = TaskRecord(state={"user_id": user, "_memory_context": {"revision": 0}},
-                        native_archive={"sessions/history": "old-memory"})
-    await store.save(thread, record)
+    # Queue a genuinely new range; an already completed duplicate should never
+    # call the model merely to exercise a race.
+    async with tenant_session(user) as session:
+        source = await session.get(ChatMessage, uuid.UUID(item["source_message_id"]))
+        session.add(ChatMessage(tenant_id=uuid.UUID(user), session_id=uuid.UUID(sid), role="user",
+                               content=source.content, meta_json=source.meta_json))
+    assert await request_reflection(user, user, sid)
 
     class SlowGateway(_FakeGateway):
         async def chat(self, req):
@@ -115,11 +116,8 @@ async def test_delete_during_reflection_prevents_stale_write(client):
     finally:
         release.set()
     assert await asyncio.wait_for(job, timeout=10) == "recorded:0"
-    await store.save(thread, record)  # A late native checkpoint cannot undo deletion.
     async with tenant_session(user) as session:
         assert (await session.scalars(select(LearnerInsight))).all() == []
-        archive = await session.get(HarnessSession, thread)
-        assert archive.native_archive == {}
 
 
 async def test_hybrid_recall_falls_back_and_discards_results_after_concurrent_control_change(client):
@@ -151,7 +149,8 @@ async def test_hybrid_recall_falls_back_and_discards_results_after_concurrent_co
             await release.wait()
             return await super().embed(texts)
 
-    pending = asyncio.create_task(LearnerMemoryService(SlowEmbedder(), semantic_enabled=True).search(state, "导数定义", [], 4))
+    pending = asyncio.create_task(LearnerMemoryService(SlowEmbedder(), semantic_enabled=True,
+        embedding_namespace=Embedder.__qualname__).search(state, "导数定义", [], 4))
     try:
         await asyncio.wait_for(started.wait(), 10)
         assert (await client.post("/api/preferences/personalization", headers=headers, json={"enabled": False})).status_code == 200
@@ -256,15 +255,25 @@ async def test_embeddings_survive_a_new_service_and_only_changed_memory_is_encod
     state = {"tenant_id": user, "user_id": user}
     cold = Embedder()
     result = await LearnerMemoryService(cold, semantic_enabled=True).search(state, "学习观察", [], 4)
-    assert result["retrieval_mode"] == "hybrid"
-    assert len(cold.batch_sizes) == 26 and sum(cold.batch_sizes) == 101
+    assert result["retrieval_mode"] == "lexical"
+    assert cold.batch_sizes == []  # Useful lexical results do not block on cold vector generation.
+    # ARQ precomputation uses this same leased operation; finish the durable
+    # outbox before measuring a fully warm service.
+    async with tenant_session(user) as session:
+        pending_ids = (await session.scalars(select(LearnerInsight.id).where(LearnerInsight.user_id == uid))).all()
     warm = Embedder()
     service = LearnerMemoryService(warm, semantic_enabled=True)
+    for memory_id in pending_ids:
+        await service.precompute_memory(user, user, memory_id)
+    warm.batch_sizes.clear()
     assert (await service.search(state, "复习一下", []))["retrieval_mode"] == "hybrid"
     assert warm.batch_sizes == [1]
 
     insight_id = result["memories"][0]["id"]
     patched = await client.patch(f"/api/profile/insights/{insight_id}", headers=headers, json={"text": "我现在需要看例题"})
     assert patched.status_code == 200
+    # Content updates are encoded by the durable worker, independently of an
+    # unrelated query that already has useful lexical candidates.
+    assert await service.precompute_memory(user, user, insight_id, 2) == "ready"
     await service.search(state, "学习观察", [])
-    assert warm.batch_sizes == [1, 2]
+    assert warm.batch_sizes == [1, 1, 1]

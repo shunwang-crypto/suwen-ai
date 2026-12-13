@@ -102,10 +102,20 @@ class PostgresTaskStore:
         self.child_slots = child_slots
         self._save_locks = weakref.WeakValueDictionary()
 
+    async def ensure_context(self, state):
+        from .memory_context import ensure_context
+
+        return await ensure_context(state)
+
+    async def check_context(self, state):
+        from .memory_context import check_context
+
+        return await check_context(state)
+
     async def load(self, thread_id, *, check_running=False):
         _, user_id, _ = HarnessRuntime.parse_thread_id(thread_id)
         query = text(
-            "SELECT state,status,pending,native_session_id,native_archive FROM harness_sessions "
+            "SELECT state,status,pending,native_session_id,native_archive,context_generation,memory_dependencies,context_invalidated FROM harness_sessions "
             "WHERE thread_id=:id AND user_id=:uid"
         )
         params = {"id": thread_id, "uid": user_id}
@@ -124,6 +134,10 @@ class PostgresTaskStore:
         if not row:
             return TaskRecord()
         state = dict(row["state"])
+        state.update(_context_thread_id=thread_id, _context_generation=row["context_generation"],
+                     _memory_dependencies=dict(row["memory_dependencies"] or {}))
+        if row["context_invalidated"]:
+            state["_memory_context_rebuild"] = True
         if interrupted:
             state["failure_code"] = "HARNESS_INTERRUPTED"
         return TaskRecord(
@@ -147,24 +161,23 @@ class PostgresTaskStore:
             raise ValueError("harness parent owner mismatch")
         async with tenant_session(user_id) as session:
             from .learner_memory import lock_memory
-            from .models import LearnerMemoryPolicy
-
             await lock_memory(session, user_id)
-            policy = await session.get(LearnerMemoryPolicy, uuid.UUID(user_id))
-            memory_context = record.state.get("_memory_context") or {}
-            if policy and memory_context.get("revision", 0) != policy.revision:
-                record.native_archive = {}
-                record.native_session_id = ""
-            await session.execute(
+            outcome = await session.execute(
                 text("""
                 INSERT INTO harness_sessions
-                    (thread_id,tenant_id,user_id,kind,state,status,pending,native_session_id,native_archive,parent_thread_id,agent_name)
-                VALUES (:id,:uid,:uid,:kind,CAST(:state AS jsonb),:status,CAST(:pending AS jsonb),:native_id,CAST(:archive AS jsonb),:parent,:agent_name)
+                    (thread_id,tenant_id,user_id,kind,state,status,pending,native_session_id,native_archive,parent_thread_id,agent_name,
+                     context_generation,memory_dependencies,dependency_tracking,context_invalidated)
+                VALUES (:id,:uid,:uid,:kind,CAST(:state AS jsonb),:status,CAST(:pending AS jsonb),:native_id,CAST(:archive AS jsonb),:parent,:agent_name,
+                        :generation,CAST(:dependencies AS jsonb),:tracking,false)
                 ON CONFLICT (thread_id) DO UPDATE SET state=EXCLUDED.state,status=EXCLUDED.status,
                     pending=EXCLUDED.pending,native_session_id=EXCLUDED.native_session_id,
                     native_archive=EXCLUDED.native_archive,parent_thread_id=EXCLUDED.parent_thread_id,
-                    agent_name=EXCLUDED.agent_name,updated_at=now()
-                WHERE harness_sessions.user_id=EXCLUDED.user_id
+                    agent_name=EXCLUDED.agent_name,updated_at=now(),
+                    memory_dependencies=harness_sessions.memory_dependencies || EXCLUDED.memory_dependencies,
+                    dependency_tracking=harness_sessions.dependency_tracking OR EXCLUDED.dependency_tracking,
+                    context_invalidated=false
+                WHERE harness_sessions.user_id=EXCLUDED.user_id AND harness_sessions.context_generation=EXCLUDED.context_generation
+                RETURNING context_generation
             """),
                 {
                     "id": thread_id,
@@ -179,8 +192,15 @@ class PostgresTaskStore:
                     "archive": json.dumps(record.native_archive),
                     "parent": record.state.get("_parent_thread_id") or None,
                     "agent_name": record.state.get("_agent_name") or "",
+                    "generation": record.state.get("_context_generation", 1),
+                    "dependencies": json.dumps(record.state.get("_memory_dependencies") or {}),
+                    "tracking": "_context_thread_id" in record.state,
                 },
             )
+            if outcome.scalar_one_or_none() is None:
+                from .memory_context import invalidated
+
+                raise invalidated()
 
     @asynccontextmanager
     async def lock(self, thread_id):
@@ -294,14 +314,18 @@ class HarnessRuntime:
                 await self._store.save(thread_id, record)
             return record
 
-    async def stream_chat(self, req, *, thread_id, gateway=None, kb_ids=()):
+    async def stream_chat(self, req, *, thread_id, gateway=None, kb_ids=(), context_state=None):
         async with self._slots, self._store.lock(thread_id):
             record = await self._store.load(thread_id)
             if record.state.get("user_id", req.user_id) != req.user_id:
                 raise ValueError("harness owner mismatch")
             record.state.update(user_id=req.user_id, tenant_id=req.tenant_id,
-                                kb_ids=list(kb_ids))
-            memory_changed = await refresh_memory_context(self.deps, record)
+                                kb_ids=list(kb_ids), _context_thread_id=thread_id)
+            memory_changed = await refresh_memory_context(self.deps, record, context=self._store)
+            if context_state is not None:
+                context_state.update({key: record.state[key] for key in
+                                      ("_context_thread_id", "_context_generation", "user_id", "tenant_id")
+                                      if key in record.state})
             if (
                 record.status == "completed"
                 and not memory_changed
@@ -333,6 +357,9 @@ class HarnessRuntime:
                 timeout=self.settings.harness_timeout_seconds,
                 max_calls=self.settings.harness_max_model_calls,
             ) as runtime:
+                check = getattr(self.deps.memory, "check_context", None) or self._store.check_context
+                if check is not None:
+                    runtime.context_guard = lambda: check(record.state)
                 runtime.configure_chat(
                     req,
                     session_id=record.native_session_id,
@@ -342,6 +369,7 @@ class HarnessRuntime:
                     schemas=memory_tools.schemas,
                     handlers=memory_tools.handlers,
                     extra_policy=f"\n{MEMORY_TOOL_POLICY}" if self.deps.memory else "",
+                    drop_prior_history=bool(record.state.get("_memory_context_rebuild")),
                 )
                 try:
                     async for item in runtime.stream_chat(req):

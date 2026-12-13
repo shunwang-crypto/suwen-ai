@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import update
 
 from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited, get_redis
@@ -163,7 +164,7 @@ async def set_personalization(
     """
     async with tenant_session(ctx.tenant_id) as session:
         await lock_memory(session, ctx.user_id)
-        await revise_memory(session, ctx)
+        await revise_memory(session, ctx, all_memory=True, stop_old_extraction=True)
         row = await session.get(UserPreference, ctx.user_id)
         if row is None:
             row = UserPreference(
@@ -174,6 +175,22 @@ async def set_personalization(
             session.add(row)
         else:
             row.personalization_enabled = body.enabled
+        from ..models import LearnerInsight, LearnerMemoryCursor
+
+        if body.enabled:
+            await session.execute(update(LearnerInsight).where(LearnerInsight.user_id == ctx.user_id,
+                LearnerInsight.embedding_status == "paused", LearnerInsight.status == "active",
+                LearnerInsight.suppressed.is_(False)).values(
+                embedding_status="pending", embedding_error=None, embedding_attempts=0))
+            await session.execute(update(LearnerMemoryCursor).where(LearnerMemoryCursor.user_id == ctx.user_id,
+                LearnerMemoryCursor.status == "paused").values(status="pending", attempts=0, error=None))
+        else:
+            await session.execute(update(LearnerInsight).where(LearnerInsight.user_id == ctx.user_id,
+                LearnerInsight.embedding_status.in_(["pending", "failed", "running"])).values(
+                embedding_status="paused", embedding_error="personalization_disabled",
+                embedding_lease=None, embedding_lease_until=None))
+            await session.execute(update(LearnerMemoryCursor).where(LearnerMemoryCursor.user_id == ctx.user_id,
+                LearnerMemoryCursor.status != "done").values(status="paused", lease=None, lease_until=None))
         await session.flush()
         await session.refresh(row)
         payload = _row_out(row)

@@ -14,11 +14,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
 
 from eduagents_core.logging import get_logger
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from .db import tenant_session
 from .learner_memory import lock_memory
@@ -99,6 +100,8 @@ async def _run(tenant_id: str, uid: uuid.UUID) -> str:
         if policy and policy.extraction_after:
             window_start = max(window_start, policy.extraction_after)
         pref_row = await session.get(UserPreference, uid)
+        if pref_row is not None and not pref_row.personalization_enabled:
+            return "disabled"
         current_style = pref_row.explanation_style if pref_row else None
 
         ratings = (
@@ -162,34 +165,19 @@ async def _run(tenant_id: str, uid: uuid.UUID) -> str:
         if any(r.text == text for r in recent):
             return "cooldown"
 
-        session.add(
-            LearnerInsight(
-                tenant_id=uuid.UUID(tenant_id),
-                user_id=uid,
-                kc_id=None,
-                source="ai_inferred",
-                kind="preference_signal",
-                text=text,
-                session_id=None,
-                observed_at=now,
-                expires_at=now + timedelta(days=90),
-            )
-        )
-        # 上限裁剪: 未删除的 preference_signal 只保留最近 3 条
-        open_rows = (
-            await session.scalars(
-                select(LearnerInsight)
-                .where(
-                    LearnerInsight.user_id == uid,
-                    LearnerInsight.kind == "preference_signal",
-                )
-                .order_by(LearnerInsight.created_at.desc(), LearnerInsight.id.desc())
-            )
-        ).all()
-        for stale in open_rows[_MAX_OPEN_SUGGESTIONS - 1 :]:
-            await session.execute(
-                delete(LearnerInsight).where(LearnerInsight.id == stale.id)
-            )
+        # Source rating identities provide event idempotency even if a prior
+        # suggestion was deleted. Equal text from newer ratings is a new event.
+        from .deps import AuthContext
+        from .services import persist_learner_insights
+
+        source_ids = sorted(str(r.id) for r in ratings if _style_of(r) == target_style)
+        event = hashlib.sha256((target_style + "|" + "|".join(source_ids)).encode()).hexdigest()
+        report = {}
+        await persist_learner_insights(session, AuthContext(user_id=uid, tenant_id=uuid.UUID(tenant_id),
+            role="student", jti=""), [{"kind": "preference_signal", "kc_id": None, "text": text,
+            "source_event_id": "rating:" + event, "observed_at": now}], source="ai_inferred", report=report)
+        if not report["inserted"]:
+            return "cooldown"
         log.info(
             "preference_signal_written",
             user_id=str(uid),

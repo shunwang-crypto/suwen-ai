@@ -218,7 +218,8 @@ Chunk/向量。重试先清理本文档旧向量与 Chunk，并在落库和向�
 - `POST /api/preferences/personalization` `{enabled: bool}` 记忆总开关：关闭后
   `/api/chat` 不再注入画像摘要、`/api/quiz from_weak_points` 与 `weak-points` 预览返回空、
   开场卡不再引用软抑制条目；**豁免清单**：未成年判定、内容审核、掌握度计算永不受此开关
-  影响；关闭不删除任何数据（关闭 ≠ 删除）。切换即失效画像缓存。
+  影响；同时停止自动记忆提取，重新开启只提取之后的新消息，历史记忆仍保留。
+  切换即失效画像缓存，并按 Memory 依赖使相关原生上下文失效。
 - `GET /api/profile/insights` 返回最多 100 条（全部保留记录），含 `session_id`、
   `source_message_id`、`observed_at`、`expires_at`、`updated_at`、`revision`、
   `user_corrected`、`status: active|obsolete`、`suppressed` 与
@@ -228,13 +229,19 @@ Chunk/向量。重试先清理本文档旧向量与 Chunk，并在落库和向�
   一个修改字段。版本不一致返回 `409 MEMORY_REVISION_CONFLICT`，不存在或非本人返回 404。
   纠正内容或类型后 `user_corrected=true`、条目版本递增。偏好建议不能当作学习事实编辑。
   暂停引用保留原文；标记过时保留条目并停用；DELETE 物理删除条目。
-  控制操作同时阻止旧来源重新提取、清除原生记忆工具归档，原聊天记录仍保留。
+  控制操作阻止相应旧来源重新提取，仅使依赖相关记忆的原生上下文失效，原聊天记录仍保留。
+  删除一条历史记忆允许用户从新的来源消息再次提供同样信息，不设置永久文本禁令。
+- `DELETE /api/profile/insights?kb_id=<UUID>` 或 `?kc_id=<UUID>` 清空对应课程/知识点
+  的保留记忆，并阻止此前来源再次提取；两种范围不能同时指定。无过滤参数清空全部记忆。
+  成功返回 204，未来新消息仍可形成记忆；停止未来自动提取使用个性化开关。
 - 普通聊天和课程 Agent 均可调用宿主工具 `search_learning_memories(query?, kc_names?, limit?)`。
   省略查询时使用当前问题。`limit` 为 1–4，返回来源和时间。用户纠正与有原话出处的更新观察
   冲突时，返回 `needs_confirmation` 和 `newer_observation`，由助手向学生确认现状。
   关闭个性化、无证据或无匹配返回空记录。对话观察不能推进 BKT 或影响判分。
 - `GET /api/profile/memory/preview` → `{summary, weak_points, mastered}`：与问答注入同源
   同缓存的结构化学情摘要预览；任务相关的记忆由 Agent 另行检索，不包含在此固定摘要中。
+  运行中撤销使用 `HARNESS_CONTEXT_INVALIDATED` 明确结束旧代际；恢复时新建原生上下文，
+  保留合法业务草案，重新检查来源。已发送 token 无法撤回；旧代际的最终/部分回答不会落库。
 - `GET /api/next-actions` → `{items:[{type,title,reason_code,reason_params,reason,href}]}`：
   今日页唯一决策源（确定性聚合，零 LLM）。**推荐理由走稳定码**：`reason_code` 是后端
   `ReasonCode` 枚举值（snake_case），`reason_params` 只含计数（int）、定性档位枚举词与

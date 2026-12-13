@@ -122,6 +122,36 @@ class HarnessGateway:
         self._workspace = None
         self._chat_overlay = None
         self._chat_seed = ()
+        self.context_guard: Callable[[], Awaitable[None]] | None = None
+
+    async def _check_context(self):
+        if self.context_guard is not None:
+            await self.context_guard()
+
+    async def _guarded_wait(self, awaitable):
+        """Cancel in-flight provider work when its durable generation expires."""
+        if self.context_guard is None:
+            return await awaitable
+
+        async def monitor():
+            while True:
+                await asyncio.sleep(0.1)
+                await self._check_context()
+
+        provider = asyncio.ensure_future(awaitable)
+        fence = asyncio.create_task(monitor())
+        try:
+            done, _pending = await asyncio.wait((provider, fence), return_when=asyncio.FIRST_COMPLETED)
+            if fence in done:
+                await fence
+            result = await provider
+            await self._check_context()
+            return result
+        finally:
+            for task in (provider, fence):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(provider, fence, return_exceptions=True)
 
     def archive(self) -> dict[str, str]:
         """Copy only runtime-owned session files; never credentials or attachments."""
@@ -142,6 +172,7 @@ class HarnessGateway:
 
     async def checkpoint(self):
         if self.native_session_id and self._checkpoint:
+            await self._check_context()
             self.native_archive = self.archive()
             await self._checkpoint(self.native_archive)
 
@@ -280,7 +311,9 @@ class HarnessGateway:
         if name not in self._tools or not isinstance(args, dict):
             raise web.HTTPForbidden()
         try:
-            result = await self._tools[name](args)
+            await self._check_context()
+            result = await self._guarded_wait(self._tools[name](args))
+            await self._check_context()
             await self.checkpoint()
             return web.json_response(result)
         except BaseException as exc:
@@ -298,6 +331,7 @@ class HarnessGateway:
             await response.write((json.dumps(value, ensure_ascii=False) + "\n").encode())
 
         try:
+            await self._check_context()
             self._calls += 1
             if self._calls > self.max_calls:
                 raise GatewayError("HARNESS_STEP_LIMIT", "AI 工具调用已到上限")
@@ -364,7 +398,7 @@ class HarnessGateway:
                 or not self._streaming
                 or not hasattr(self.gateway, "stream_chat")
             ):
-                result = await self.gateway.chat(req)
+                result = await self._guarded_wait(self.gateway.chat(req))
                 if submission:
                     # Ollama may ignore required tool choice. Its JSON-mode output
                     # goes back through DSH's normal dispatch and host validation.
@@ -379,7 +413,12 @@ class HarnessGateway:
                     await emit({"type": "text-delta", "index": 0, "text": text})
             else:
                 result = None
-                async for item in self.gateway.stream_chat(req):
+                iterator = self.gateway.stream_chat(req).__aiter__()
+                while True:
+                    try:
+                        item = await self._guarded_wait(anext(iterator))
+                    except StopAsyncIteration:
+                        break
                     if isinstance(item, StreamDelta):
                         text += item.text
                         await self._tokens.put(item)
@@ -389,6 +428,7 @@ class HarnessGateway:
                 if result is None:
                     raise GatewayError("HARNESS_PROTOCOL_ERROR", "模型缺少最终响应")
             self._results.append(result)
+            await self._check_context()
             await emit({"type": "block-end", "index": 0, "block": {"type": "text", "text": text}})
             if req.tools and result.reasoning_content:
                 await emit({"type": "block-start", "index": 1, "blockType": "reasoning"})
@@ -506,6 +546,7 @@ class HarnessGateway:
         prompt = failed = None
         try:
             async with asyncio.timeout(self.timeout):
+                await self._check_context()
                 await self._start()
                 session_id = self.native_session_id or uuid.uuid4().hex
                 failed = asyncio.create_task(self._failed.wait())
@@ -514,7 +555,7 @@ class HarnessGateway:
                 for repair in (False, True):
                     self._repairing = repair
                     prompt = asyncio.create_task(asyncio.to_thread(self._prompt, session_id, repair=repair))
-                    await asyncio.wait([prompt, failed], return_when=asyncio.FIRST_COMPLETED)
+                    await self._guarded_wait(asyncio.wait([prompt, failed], return_when=asyncio.FIRST_COMPLETED))
                     if self._error:
                         raise self._error
                     text = await prompt
@@ -525,6 +566,7 @@ class HarnessGateway:
             if not self._results:
                 raise GatewayError("HARNESS_PROTOCOL_ERROR", "DSH 未返回模型响应")
             result = replace(self._results[-1], text=text)
+            await self._check_context()
             return result
         except TimeoutError as exc:
             await self.close()
@@ -576,7 +618,7 @@ class HarnessGateway:
         return await self._run(req)
 
     def configure_chat(self, req, *, session_id, archive, checkpoint, context_window,
-                       schemas=(), handlers=None, extra_policy=""):
+                       schemas=(), handlers=None, extra_policy="", drop_prior_history=False):
         self.native_session_id = session_id
         self.native_archive = dict(archive)
         self._checkpoint = checkpoint
@@ -586,7 +628,7 @@ class HarnessGateway:
         self._policy = lambda: "\n".join(m.content for m in req.messages if m.role == "system") + extra_policy
         self._chat_overlay = req.messages[-1]
         self._chat_seed = (
-            tuple(m for m in req.messages[:-1] if m.role != "system") if not archive else ()
+            tuple(m for m in req.messages[:-1] if m.role != "system") if not archive and not drop_prior_history else ()
         )
 
         def text_content(message):
@@ -600,7 +642,7 @@ class HarnessGateway:
                 for m in req.messages[:-1]
                 if m.role != "system"
             ]
-            if not archive
+            if not archive and not drop_prior_history
             else []
         )
         self._native_prompt = json.dumps(

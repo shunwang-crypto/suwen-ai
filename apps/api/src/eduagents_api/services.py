@@ -10,7 +10,7 @@ from typing import Literal
 from eduagents_core.logging import get_logger
 from eduagents_core.mastery.bkt import BktParams, bkt_update
 from fastapi import HTTPException
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import select, text, update
 
 from .budget import CN_TZ
 from .db import tenant_session
@@ -24,7 +24,6 @@ from .models import (
     ErrorItem,
     KnowledgeBase,
     KnowledgeComponent,
-    LearnerInsight,
     LearningEvent,
     MasteryLog,
     MasteryRecord,
@@ -334,7 +333,7 @@ async def write_learning_event(
     return event
 
 INSIGHT_TEXT_MAX = 600  # learner_insights.text 截断上限 (学生原话/误解描述)
-INSIGHTS_KEEP_PER_USER = 100  # 长期记忆每用户保留最近 100 条, 超出删最旧 (P2-1)
+INSIGHTS_KEEP_PER_USER = 100  # 20 explicit corrections + 60 current + 17 history + 3 suggestions
 
 
 async def persist_learner_insights(
@@ -347,98 +346,16 @@ async def persist_learner_insights(
     memory_revision: int | None = None,
     report: dict | None = None,
 ) -> int:
-    """洞察条目入长期记忆表 (P2-1 唯一写入口, G10: 补上"他在什么语境下困惑")。
+    """Commit source-event receipts, current heads and bounded retained history.
 
-    rows: [{"kc_id": str|None, "kind": "confused"|"understood"|"misconception",
-    "text": 学生原话或误解描述}]; text 统一截断 ≤ INSIGHT_TEXT_MAX, 空文本如实丢弃。
-    写入后按 (created_at, id) 倒序裁剪, 每用户只保留最近 INSIGHTS_KEEP_PER_USER 条;
-    返回裁掉的旧行数 (供日志)。
-    同用户写入和控制操作通过事务锁串行化；版本、水位和内容指纹拦截旧来源回写。
-    同批次与保留窗口内相同 (kind, kc_id, text) 去重。可选 report 返回实际插入数
-    和知识点 ID；返回值仍是裁剪数。普通聊天/辅导观察从不写掌握度证据。
+    Text equality never discards a genuine newer source event. Deletion leaves
+    a content-free event receipt and a null head; no historical fallback occurs.
+    Advisory locking, revision checks and admission share this transaction.
     """
-    from datetime import UTC, datetime
+    from .memory_lifecycle import persist_events
 
-    from eduagents_core.education.memory import MEMORY_TTL, fingerprint
-
-    from .learner_memory import lock_memory
-    from .models import LearnerMemoryPolicy
-
-    if report is not None:
-        report.update(inserted=0, kc_ids=[])
-    if not any(str(row.get("text") or "").strip() for row in rows):
-        return 0
-    await lock_memory(session, ctx.user_id)
-    policy = await session.get(LearnerMemoryPolicy, ctx.user_id)
-    if memory_revision is not None and memory_revision != (policy.revision if policy else 0):
-        return 0
-    blocked = set(policy.blocked_fingerprints or []) if policy else set()
-    existing = {
-        (kind, str(kc) if kc else None, text)
-        for kind, kc, text in (
-            await session.execute(
-                select(LearnerInsight.kind, LearnerInsight.kc_id, LearnerInsight.text)
-                .where(
-                    LearnerInsight.user_id == ctx.user_id,
-                    LearnerInsight.source == source,
-                )
-                .order_by(LearnerInsight.created_at.desc(), LearnerInsight.id.desc())
-                .limit(INSIGHTS_KEEP_PER_USER)
-            )
-        ).all()
-    }
-    inserted = 0
-    for row in rows:
-        text_value = str(row.get("text") or "").strip()[:INSIGHT_TEXT_MAX]
-        if not text_value:
-            continue  # 无原话支撑的条目不入库 (与 match_insights 的丢弃口径一致)
-        if fingerprint(text_value) in blocked:
-            continue
-        observed_at = row.get("observed_at")
-        if policy and policy.extraction_after and (
-            observed_at is None or observed_at <= policy.extraction_after
-        ):
-            continue
-        observed_at = observed_at or datetime.now(UTC)
-        kc_id = row.get("kc_id")
-        key = (row["kind"], str(kc_id) if kc_id else None, text_value)
-        if key in existing:
-            continue
-        existing.add(key)
-        session.add(
-            LearnerInsight(
-                tenant_id=ctx.tenant_id,
-                user_id=ctx.user_id,
-                kc_id=uuid.UUID(str(kc_id)) if kc_id else None,
-                source=source,
-                kind=row["kind"],
-                text=text_value,
-                session_id=uuid.UUID(str(session_id)) if session_id else None,
-                source_message_id=uuid.UUID(str(row["source_message_id"])) if row.get("source_message_id") else None,
-                observed_at=observed_at,
-                expires_at=observed_at + MEMORY_TTL,
-            )
-        )
-        inserted += 1
-        if report is not None and kc_id:
-            report["kc_ids"].append(str(kc_id))
-    if report is not None:
-        report["inserted"] = inserted
-    if not inserted:
-        return 0
-    await session.flush()
-    # 超额裁剪: 第 101 条起 (倒序 offset) 删除。同事务批次共享 now(), 以 id 兜底定序。
-    stale_ids = (
-        await session.scalars(
-            select(LearnerInsight.id)
-            .where(LearnerInsight.user_id == ctx.user_id)
-            .order_by(LearnerInsight.created_at.desc(), LearnerInsight.id.desc())
-            .offset(INSIGHTS_KEEP_PER_USER)
-        )
-    ).all()
-    if stale_ids:
-        await session.execute(delete(LearnerInsight).where(LearnerInsight.id.in_(stale_ids)))
-    return len(stale_ids)
+    return await persist_events(session, ctx, rows, source=source, session_id=session_id,
+                                memory_revision=memory_revision, report=report)
 
 
 async def _resolve_kc_ids(
@@ -662,6 +579,9 @@ async def finalize_quiz(ctx: AuthContext, local_id: str, state: dict) -> dict:
 
         gateway_mode = get_settings().gateway_mode
     async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
+        from .memory_context import guard_context_transaction
+
+        await guard_context_transaction(session, state)
         await session.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
             {"key": f"quiz-finalize:{ctx.user_id}:{local_id}"},
@@ -822,6 +742,9 @@ async def finalize_plan(ctx: AuthContext, local_id: str, state: dict) -> dict:
         raise HTTPException(status_code=400, detail="GOAL_ONLY_KB_FORBIDDEN")
 
     async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
+        from .memory_context import guard_context_transaction
+
+        await guard_context_transaction(session, state)
         # Two confirmation requests may arrive from separate tabs. Serialize
         # this learner's lifecycle before replacing the active plan so both
         # transactions cannot race the partial unique index.
@@ -1276,7 +1199,8 @@ def match_misconception_insights(
 
 
 async def apply_tutor_summary(
-    ctx: AuthContext, summary: dict, *, session_id=None, observed_at=None, memory_revision=None
+    ctx: AuthContext, summary: dict, *, session_id=None, observed_at=None, memory_revision=None,
+    source_event_id=None, kb_id=None
 ) -> list[dict]:
     """Persist tutor misconceptions as learner insight only.
 
@@ -1291,10 +1215,15 @@ async def apply_tutor_summary(
     ]
     if not raw_texts:
         return []
+    event = source_event_id or (f"{session_id}:{observed_at.isoformat()}" if session_id and observed_at else None)
+    if not event:
+        return []  # An unidentifiable legacy invocation cannot claim event idempotency.
     report = {}
     async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
         rows = (
             await session.scalars(
+                select(KnowledgeComponent).where(KnowledgeComponent.kb_id == uuid.UUID(str(kb_id)))
+                .order_by(KnowledgeComponent.created_at) if kb_id else
                 select(KnowledgeComponent).order_by(KnowledgeComponent.created_at)
             )
         ).all()
@@ -1306,11 +1235,14 @@ async def apply_tutor_summary(
             ids, _, _ = match_misconception_insights([value], vocab)
             if len(ids) > 1:
                 kc_by_text[i] = None
+        # Native tutor turns pass their stable request identity. No content hash
+        # or fabricated event identity stands in for a real tutor request.
         await persist_learner_insights(
             session,
             ctx,
             [
-                {"kc_id": kc_by_text[i], "kind": "misconception", "text": text, "observed_at": observed_at}
+                {"kc_id": kc_by_text[i], "kind": "misconception", "text": text, "observed_at": observed_at,
+                 "source_event_id": f"{event}:{i}", "kb_id": kb_id}
                 for i, text in enumerate(raw_texts)
             ],
             source="tutor_summary",

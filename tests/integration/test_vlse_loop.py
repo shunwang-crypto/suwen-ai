@@ -581,7 +581,7 @@ async def test_reflect_session_writes_insights_without_mastery(client):
                         {
                             "kc_name": "词表外的量子力学",  # 词表外 -> 丢弃
                             "signal": "confused",
-                            "evidence": "这个也不懂",
+                            "evidence": "泰勒公式我懂了",  # 原话合法，只有 KC 名在词表外
                         },
                     ]
                 }
@@ -593,7 +593,7 @@ async def test_reflect_session_writes_insights_without_mastery(client):
 
     # 洞察抽取 prompt 带上了受控词表与对话原文
     prompt = gateway.prompts("chat_reflect")[0]
-    assert "导数定义" in prompt and "学生:" in prompt
+    assert "导数定义" in prompt and "学生 [" in prompt
 
     async with tenant_session(uid) as s:
         insights = (await s.scalars(select(LearnerInsight))).all()

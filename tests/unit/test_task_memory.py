@@ -71,21 +71,24 @@ def test_memory_patch_rejects_blank_invalid_and_empty_updates():
             InsightPatch(**patch)
 
 
-async def test_reflection_enqueue_uses_distinct_cumulative_round_ids():
+async def test_reflection_enqueue_commits_a_target_every_five_rounds(monkeypatch):
     redis = FakeRedis(decode_responses=True)
-    jobs = []
+    targets = []
 
-    async def enqueue(*args, **kwargs):
-        jobs.append((args, kwargs))
-        return object()
+    async def target(*args, **kwargs):
+        targets.append(args)
+        return True
 
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(redis=redis, arq=SimpleNamespace(enqueue_job=enqueue))))
+    monkeypatch.setattr("eduagents_api.memory_work.request_reflection", target)
+
+    pool = SimpleNamespace()
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(redis=redis, arq=pool)))
     owner = uuid.uuid4()
     ctx = SimpleNamespace(user_id=owner, tenant_id=owner)
     session_id = uuid.uuid4()
     outcomes = [await _maybe_enqueue_reflection(request, ctx, session_id) for _ in range(10)]
     assert sum(outcomes) == 2
-    assert [job[1]["_job_id"] for job in jobs] == [f"reflect:{session_id}:5", f"reflect:{session_id}:10"]
+    assert targets == [(owner, owner, session_id, pool)] * 2
     await redis.aclose()
 
 
@@ -102,7 +105,7 @@ class FakeMemory:
         return {"memories": [{"id": "memory", "text": "原先把导数当成直接代入", "observed_at": "2026-11-20"}]}
 
 
-async def test_native_harness_reads_memory_and_discards_recalled_archive_after_correction():
+async def test_global_extraction_revision_keeps_an_unaffected_native_archive():
     memory, store = FakeMemory(), MemoryTaskStore()
     model = ScriptedModel([
         ("search_learning_memories", {"query": "导数定义"}),
@@ -116,8 +119,8 @@ async def test_native_harness_reads_memory_and_discards_recalled_archive_after_c
     memory.revision += 1
     second_model = ScriptedModel([("submit_answer", {"answer": "使用最新的学习情况。", "source_ids": []}), "finished"])
     second = await AgentTask("qa", deps(second_model, memory=memory), store).run("memory-qa", {**payload, "request_id": "second"})
-    assert second.native_session_id != first.native_session_id
-    assert all("直接代入" not in m.content for m in second_model.requests[0].messages)
+    assert second.native_session_id == first.native_session_id
+    assert any("直接代入" in m.content for m in second_model.requests[0].messages)
 
 
 async def test_memory_tool_cannot_request_another_user_or_unbounded_results():

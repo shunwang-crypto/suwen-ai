@@ -1232,7 +1232,8 @@ class LearnerInsight(Base):
     """历史学习观察，不是掌握度证据。本人可纠正、停用、导出或删除。
 
     对话记忆记录学生原话和来源消息；辅导小结是模型观察，保留会话归因。
-    单条 ≤600 字，每用户 ≤100 条；自动观察 90 天到期，用户纠正优先。
+    单条 ≤600 字；20 用户纠正、60 当前自动观察、17 历史、3 偏好建议。
+    自动观察 90 天到期；当前有效性由持久化 head 决定，删除不回退历史。
     KC 归因不明确时保留空外键，不新建 KC。偏好信号只供本人确认。
     0005 使用 ORM 子集建表，0041 增列迁移需同时兼容从零重放。
     user_id FK CASCADE 支持注销；普通读取受本人租户 FORCE RLS 保护。
@@ -1272,11 +1273,71 @@ class LearnerInsight(Base):
     )
     embedding_key: Mapped[str | None] = mapped_column(String(64), deferred=True, info={"export": False})
     embedding: Mapped[list[float] | None] = mapped_column(ARRAY(REAL), deferred=True, info={"export": False})
+    kb_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    scope_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    event_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    embedding_status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    embedding_error: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    embedding_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    embedding_lease: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    embedding_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = _created_at()
 
 
+class LearnerMemoryHead(Base):
+    """A null current pointer is an invalidation boundary, never a fallback."""
+
+    __tablename__ = "learner_memory_heads"
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_col()
+    scope_key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    current_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("learner_insights.id", ondelete="SET NULL"), nullable=True)
+    observation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("learner_insights.id", ondelete="SET NULL"), nullable=True)
+    observed_at: Mapped[datetime] = _created_at()
+    event_key: Mapped[str] = mapped_column(String(255), default="", server_default="")
+
+
+class LearnerMemoryEvent(Base):
+    """Accepted source event receipt; contains no erased memory plaintext."""
+
+    __tablename__ = "learner_memory_events"
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_col()
+    event_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    observed_at: Mapped[datetime] = _created_at()
+
+
+class LearnerMemoryBoundary(Base):
+    """User/course/concept extraction cutoff; future source events remain legal."""
+
+    __tablename__ = "learner_memory_boundaries"
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_col()
+    scope_key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    extraction_after: Mapped[datetime] = _created_at()
+
+
+class LearnerMemoryCursor(Base):
+    """Durable source range and leased extraction progress per owned session."""
+
+    __tablename__ = "learner_memory_cursors"
+    session_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("chat_sessions.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_col()
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    target_at: Mapped[datetime] = _created_at()
+    target_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    processed_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    processed_offset: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    error: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    lease: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class LearnerMemoryPolicy(Base):
-    """User control watermark. Rejected content is hashed, never copied here."""
+    """Extraction revision; legacy fingerprint storage remains empty after 0044."""
 
     __tablename__ = "learner_memory_policies"
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -1613,4 +1674,22 @@ class HarnessSession(Base):
     native_session_id: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     native_archive: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     pending: Mapped[dict | None] = mapped_column(JSONB)
+    context_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    memory_dependencies: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    dependency_tracking: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="false")
+    context_invalidated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+
+
+class HarnessContextAudit(Base):
+    """Metadata-only revocation receipt; no memory text or archived transcripts."""
+
+    __tablename__ = "harness_context_audits"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_col()
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    thread_id: Mapped[str] = mapped_column(Text, nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    memory_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    created_at: Mapped[datetime] = _created_at()

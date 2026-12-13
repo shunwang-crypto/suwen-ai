@@ -4,7 +4,7 @@
 - apply_tutor_summary -> misconception 文本落库 (命中词表带 kc_id, 词表外带 None);
 - GET /api/profile/insights (join KC 名) + DELETE 本人条目 (用户纠正权);
 - 本人隔离: 他人看不到、删不动 (RLS + user_id 双保险, 404 不泄露存在性);
-- 每用户 100 条上限: 超额裁最旧;
+- 每用户有界容量: 保留用户纠正和当前观察，优先裁低价值历史记录;
 - 导出 (PIPL 可携带权): ZIP 含 learner_insights/user_preferences 两表 JSON。
 
 真实 PG/Redis, stub 网关 (LLM 一律 fake)。注销级联清空已并入
@@ -170,8 +170,9 @@ async def test_tutor_summary_writes_misconceptions(client):
                 "以为洛必达对任何极限都能用",  # 词表外: 原文仍要保留
             ]
         },
+        source_event_id="tutor:summary:fixture",
     )
-    assert [c["kc_id"] for c in changes] == [kc_id]  # BKT 只收词表内
+    assert [c["kc_id"] for c in changes] == [kc_id]  # Only the known concept is attributed; BKT is not updated.
 
     async with tenant_session(uid) as s:
         rows = (
@@ -225,15 +226,15 @@ async def test_insights_capped_at_100_per_user(client):
                 )
             )
 
-    # 唯一写入口再写 1 条 -> 103 条, 裁 3 条最旧, 只留 100
+    # Unique event admission retains current observations before low-value imported history.
     async with tenant_session(uid) as s:
         pruned = await persist_learner_insights(
             s,
             _ctx(uid),
-            [{"kc_id": None, "kind": "misconception", "text": "最新误解"}],
+            [{"kc_id": None, "kind": "misconception", "text": "最新误解", "source_event_id": "cap:new"}],
             source="tutor_summary",
         )
-    assert pruned == 3
+    assert pruned == 85  # At most 17 imported historical rows plus the new current record.
 
     async with tenant_session(uid) as s:
         count = await s.scalar(
@@ -248,14 +249,14 @@ async def test_insights_capped_at_100_per_user(client):
                 )
             ).all()
         )
-    assert count == INSIGHTS_KEEP_PER_USER == 100
+    assert count == 18 and count <= INSIGHTS_KEEP_PER_USER == 100
     assert "最新误解" in texts
     assert {"旧误解-000", "旧误解-001", "旧误解-002"} & texts == set()  # 最旧被裁
 
     # All retained memories are visible/editable.
     r = await client.get("/api/profile/insights", headers=headers)
     items = r.json()["insights"]
-    assert len(items) == 100
+    assert len(items) == 18
     assert items[0]["text"] == "最新误解"  # 倒序: 最新在前
 
 
@@ -273,7 +274,7 @@ async def test_export_includes_memory_tables(client):
     uid = uuid.UUID(user_id)
     _kc_id, _session_id = await _seed_kc_and_chat(uid)
     await apply_tutor_summary(
-        _ctx(uid), {"misconceptions": ["把导数定义当成了普通代入求值"]}
+        _ctx(uid), {"misconceptions": ["把导数定义当成了普通代入求值"]}, source_event_id="tutor:export:fixture"
     )
     async with tenant_session(uid) as s:
         s.add(

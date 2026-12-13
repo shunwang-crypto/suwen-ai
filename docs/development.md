@@ -739,12 +739,83 @@ make eval-memory
 make test-migration TEST=tests/integration/test_migration_0041.py
 ~~~
 
-13 个本地案例覆盖跨会话召回、知识更新、用户纠正、过期、抑制和无证据时返回空。
-这不是 LongMemEval 官方分数，也不能证明真实模型提取或讲解质量；数据库集成测试验证
-本人/课程隔离和后台删除竞态，原生 Harness 测试验证记忆工具与归档失效。
-普通聊天和课程问答共用记忆工具。纠正后的新原话与旧记录冲突时，两条观察一并返回供确认。
-语义召回将已计算的记忆向量按内容、版本和模型配置存入 PostgreSQL。首次使用按批补齐，
-超时时保留已完成批次。候选向量齐备后只计算问题向量。
+### Memory 生命周期和上下文代际（2026-12-13）
+
+原有 13 个案例保留，扩展为 22 个，增加删除当前 Head、裁剪后不复活、新事件同原话、
+课程范围删除及纠正冲突。相同 22 个受控输入，保存的旧实现通过 15/22，当前实现通过
+22/22；正例 Recall@4/MRR 从 0.88889 到 1，正例返回 Precision 从 0.83333 到 1，
+13 个应为空的案例中错误召回从 5 到 0。旧 13 条在修改前全部通过。这些输入含明确的
+Head 边界标注，旧代码忽略该标注；这是项目自己的合成正确性回归，不能推广为真实模型
+质量或生产召回率。[完整配对结果](../eval/results/memory-lifecycle-and-context-20261213.json)
+同时保存首次慢实现及受并发影响的中间性能记录。
+
+实际写入链为聊天 `_maybe_enqueue_reflection → request_reflection` 提交目标范围，再由
+ARQ `reflect_session → persist_learner_insights/persist_events` 核对原话、事件幂等、Head
+和容量。Tutor 使用稳定请求事件经 `apply_tutor_summary` 写入；偏好建议使用相同 admission，
+不成为正式 BKT/FSRS 证据。向量 pending 由 `reconcile_memory_work → embed_learner_memory
+→ precompute_memory/_finish_embedding` 领取 lease、锁外计算并以条目版本写回。
+
+读取链为 `EducationTools.search_learning_memories → LearnerMemoryService.search → 精确
+来源核验 → register_dependencies → 原生 Harness`。控制操作在用户锁内撤销来源及更新
+受影响上下文代际；`HarnessGateway` 在模型/工具边界及等待中检查代际，Checkpoint 通过
+`PostgresTaskStore._save` 条件更新，聊天回答和正式 Plan/Quiz 写入在事务内再次检查。
+使用 SDK/runtime `0.2.2rc2` 公开 Session 接口，不修改原生日志格式或 Compaction 文件。
+
+使用隔离 PostgreSQL 18.4、固定向量 Stub 测得下表。客户端为 WSL2、Intel i7-14650HX、
+12 个可见逻辑 CPU，并发 1；100 条记忆，5 次冷查询，每次冷查询后重复 6 次，共 30 次。
+测试环境使用 NullPool，未采样真实 Embedding 服务或 GPU，延迟不能代表生产连接池。
+
+| 查询阶段 | 旧 P50 / P95 ms | 最终 P50 / P95 ms |
+|---|---:|---:|
+| 冷查询（5） | 63.27 / 90.62 | 43.65 / 55.05 |
+| 冷查询后重复（30） | 37.78 / 59.60 | 50.32 / 113.82 |
+| 全部向量预计算后（30） | 未测 | 47.35 / 70.98 |
+
+旧冷查询每次 26 次 Embedding 调用/101 个文本，最终有词法命中的冷查询为 0；最终未
+预计算的重复查询同样走词法。后台预计算 100 条耗时 4991.71 ms，共 100 次/100 文本，
+其后每次查询计算 1 个 Query 向量。后台成本与查询成本分开，不据此宣称总体模型调用或
+费用更低。生成模型调用为 0，Stub 费用为 0。热查询出现回归，尚未证明整体性能提升。
+第一轮实现的冷 P50/P95 为 150.49/151.25 ms，重复查询为 167.88/320.20 ms；修正了
+每次词法命中仍补算向量的路径。并发 PG 测试期间的中间样本单独标识，不用于最终比较。
+
+复现命令（在仓库根目录，测试创建独立 PG/Redis 资源）：
+
+~~~bash
+export LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib
+PYTHON=/home/shunw/miniforge3/envs/eduagents/bin/python
+git show f9cef24dccf2139a61568cf64b21d4ce6450abe6:packages/core/src/eduagents_core/education/memory.py > /tmp/suwen-memory-before.py
+$PYTHON -m eval.run_memory_eval --baseline-source /tmp/suwen-memory-before.py --output /tmp/suwen-memory-before-extended.json
+$PYTHON -m eval.run_memory_eval --output /tmp/suwen-memory-after-quality.json
+INTEGRATION=1 MEMORY_BENCHMARK_OUTPUT=/tmp/suwen-memory-after-perf.json \
+  $PYTHON -m pytest tests/integration/test_memory_performance.py -q
+EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 $PYTHON -m pytest tests/unit -q
+INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 \
+  $PYTHON -m pytest tests/integration -q
+MIGRATION_TESTS=1 $PYTHON -m pytest tests/integration/test_migration_memory_lifecycle.py \
+  tests/integration/test_migration_0043.py tests/integration/test_migration_0042.py -q
+~~~
+
+旧 22 条基线命令因预期失败用例返回 1；最终质量命令返回 0。全量单测 1045 passed
+（194.22 s）；真实 Milvus 的全量集成 286 passed、24 skipped（244.08 s）。新增真实
+PG+DSH 用例控制检索/生成期间删除、旧 Checkpoint、Compaction、无关会话恢复、正式
+Plan/Quiz 写入和确认恢复；原 Quiz/练习推荐/评分/BKT 的 37 项定向回归也通过。
+首次全量暴露了通用 SSE 将 `context` 元数据误判为结束的问题，修正后全量通过。
+真实 0043→0044→0045 回填/RLS/空 Head 与降级、重新升级及旧 Embedding/协作者迁移
+合并 3 passed（13.37 s）。最后补测暂停/恢复后台工作、原偏好及问答画像回归，26 passed
+（28.60 s）。Ruff、编译、Web lint/TypeScript、文档链接及 diff 检查通过，Alembic 单一 head
+为 0045。
+
+迁移前暂停 API/ARQ 写入，保留按现有数据保留政策处理的数据库备份后执行
+`python -m alembic upgrade head`，核对唯一事件、Head、RLS 和既有草案，再启用新代码。
+本次只对隔离数据库迁移，没有对服务器业务库部署。旧缺失来源无法凭空补建；历史归档
+依赖未知，恢复时保守重建。回滚需先停新 API/ARQ，再 `alembic downgrade 0043` 并恢复
+旧代码；降级保留历史失效状态和合法 State/Pending，清空无法受代际保护的原生 Archive，
+不默认长期备份含已删除记忆的旧归档。
+
+边界包括：TTL 在治理扫描前的既有运行上下文窗口；子 Agent 的依赖传播有实现但尚未做
+独立撤销竞争实验；已发送 token 不能撤回；外部 Embedding/本地线程在客户端取消后可能
+继续物理计算，数据库 lease/CAS 只保证旧结果不会覆盖新版本。模型提取提示词最多列
+500 个可见知识点，真实质量、费用和生产热延迟仍需要独立评测。
 比较前校验候选声明的父版本；调优和留出输入不得重复。真实费用、按任务质量及失败原因
 写入 JSON 报告，桩模型不会生成有效质量分数。质量比较仍需要教师检查实际教学表现。
 

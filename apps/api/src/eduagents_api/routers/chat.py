@@ -6,6 +6,7 @@ import uuid
 from eduagents_core.gateway import (
     ChatMessage as GwMessage,
 )
+from eduagents_core.gateway.base import GatewayError
 from eduagents_core.logging import get_logger
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
@@ -312,6 +313,8 @@ async def chat(
                 event_queue.put_nowait(event)
         except asyncio.CancelledError:
             raise
+        except GatewayError as exc:
+            event_queue.put_nowait({"event": "error", "data": _sse(_safe_gateway_error(exc))})
         except Exception:  # noqa: BLE001 — 后台异常须落日志并通知仍在线的订阅者
             log.exception("chat_background_run_failed", run_id=run_id)
             event_queue.put_nowait(

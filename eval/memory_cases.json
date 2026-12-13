@@ -354,5 +354,322 @@
       }
     ],
     "expected_ids": []
+  },
+  {
+    "id": "deleted_head_blocks_old",
+    "category": "lifecycle",
+    "now": "2026-11-24T04:00:00+00:00",
+    "query": "导数定义",
+    "kc_names": [],
+    "memories": [
+      {
+        "id": "old",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": false
+      }
+    ],
+    "expected_ids": []
+  },
+  {
+    "id": "trimmed_head_blocks_old",
+    "category": "lifecycle",
+    "now": "2026-11-24T04:00:00+00:00",
+    "query": "导数定义",
+    "kc_names": [],
+    "memories": [
+      {
+        "id": "old",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": false
+      }
+    ],
+    "expected_ids": []
+  },
+  {
+    "id": "deleted_correction_blocks_old",
+    "category": "lifecycle",
+    "now": "2026-11-24T04:00:00+00:00",
+    "query": "导数定义",
+    "kc_names": [],
+    "memories": [
+      {
+        "id": "old",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": false,
+        "user_corrected": true
+      }
+    ],
+    "expected_ids": []
+  },
+  {
+    "id": "same_quote_new_event",
+    "category": "event_update",
+    "now": "2026-11-24T04:00:00+00:00",
+    "query": "导数定义",
+    "kc_names": [],
+    "memories": [
+      {
+        "id": "old",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": false,
+        "user_corrected": true
+      },
+      {
+        "id": "fresh",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-fresh",
+        "head_current": true,
+        "observed_at": "2026-11-23T00:00:00+00:00"
+      }
+    ],
+    "expected_ids": [
+      "fresh"
+    ]
+  },
+  {
+    "id": "expired_head_blocks_history",
+    "category": "forgetting",
+    "now": "2026-11-24T04:00:00+00:00",
+    "query": "导数定义",
+    "kc_names": [],
+    "memories": [
+      {
+        "id": "old",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": false
+      },
+      {
+        "id": "head",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": true,
+        "observed_at": "2026-07-20T00:00:00+00:00"
+      }
+    ],
+    "expected_ids": []
+  },
+  {
+    "id": "suppressed_head_blocks_history",
+    "category": "forgetting",
+    "now": "2026-11-24T04:00:00+00:00",
+    "query": "导数定义",
+    "kc_names": [],
+    "memories": [
+      {
+        "id": "old",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": false
+      },
+      {
+        "id": "head",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": true,
+        "suppressed": true
+      }
+    ],
+    "expected_ids": []
+  },
+  {
+    "id": "course_delete_preserves_other",
+    "category": "scope",
+    "now": "2026-11-24T04:00:00+00:00",
+    "query": "导数定义",
+    "kc_names": [],
+    "memories": [
+      {
+        "id": "java",
+        "kc_id": "java-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": false
+      },
+      {
+        "id": "python",
+        "kc_id": "python-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": true
+      }
+    ],
+    "expected_ids": [
+      "python"
+    ]
+  },
+  {
+    "id": "duplicate_id_only_one_result",
+    "category": "idempotency",
+    "now": "2026-11-24T04:00:00+00:00",
+    "query": "导数定义",
+    "kc_names": [],
+    "memories": [
+      {
+        "id": "fresh",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": true
+      },
+      {
+        "id": "fresh",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": true
+      }
+    ],
+    "expected_ids": [
+      "fresh"
+    ]
+  },
+  {
+    "id": "correction_keeps_new_conflict",
+    "category": "conflict",
+    "now": "2026-11-24T04:00:00+00:00",
+    "query": "导数定义",
+    "kc_names": [],
+    "memories": [
+      {
+        "id": "correction",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "understood",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": true,
+        "user_corrected": true,
+        "observed_at": "2026-11-21T00:00:00+00:00"
+      },
+      {
+        "id": "new-observation",
+        "kc_id": "calculus-kc",
+        "kc_name": "导数定义",
+        "aliases": [
+          "导数的定义"
+        ],
+        "kind": "confused",
+        "text": "导数定义里不能直接代入吗",
+        "source": "chat_reflection",
+        "created_at": "2026-11-20T00:00:00+00:00",
+        "source_message_id": "message-old",
+        "head_current": false,
+        "observed_at": "2026-11-23T00:00:00+00:00"
+      }
+    ],
+    "expected_ids": [
+      "correction"
+    ],
+    "expect_confirmation": true
   }
 ]

@@ -124,7 +124,11 @@ async def stream_task_run(
             if retry:
                 options["retry"] = True
             async for ev in runtime.stream_task(kind, thread_id, payload, **options):
-                if ev["kind"] == "token":
+                if ev["kind"] == "context":
+                    # Admission identity is host metadata. Only an end event
+                    # carries a completed task eligible for business writes.
+                    continue
+                elif ev["kind"] == "token":
                     # 图内真流式 token (目前 qa generate 写出; 其余图无 writer 即无此事件)
                     yield {
                         "event": "token",
@@ -188,6 +192,8 @@ async def stream_task_run(
                                     exc.code,
                                     "练习知识点尚未准备好，请稍后重试",
                                 ) from exc
+                            except GatewayError:
+                                raise
                             except Exception as exc:  # noqa: BLE001 - convert DB/UoW failures to SSE code
                                 log.exception("quiz_finalize_failed", kind=kind)
                                 raise QuizFinalizeError(
@@ -205,6 +211,8 @@ async def stream_task_run(
                     elif kind == "plan" and state.get("plan_confirmed"):
                         try:
                             result = await finalize_plan(ctx, local_id, state)
+                        except GatewayError:
+                            raise
                         except HTTPException as exc:
                             if exc.status_code < 500:
                                 raise GatewayError(
