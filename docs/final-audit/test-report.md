@@ -176,3 +176,39 @@ S7请求体补漏：文件内read_upload_capped发生在multipart解析之后；
 - `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-integration TEST='tests/integration/test_final_peripheral.py tests/integration/test_learning_resources.py tests/integration/test_lifecycle.py tests/integration/test_auth_flow.py tests/integration/test_password_reset_flow.py tests/integration/test_stream_auth_fix.py'`退出0，42 passed、32 warnings，33.34s（`/tmp/suwen-final-s7-body-integration.log`）。真实PG/Redis/Milvus/SDK/ARQ，包含上传、导出、权限、认证与流式回归。
 
 没有把全部首轮通过计数加总为独立测试数；新增/补修均只对受影响范围重复验证。
+
+## S7 最终汇总（不加总重复测试）
+
+所有测试于2026-12-14在Asia/Shanghai本地执行，源码交付不包含任何.env/凭据/用户数据/转储/模型记录或运行日志。真实本机PG18.4、Redis7、Milvus3.0.7、pymilvus3.0.4、SDK0.2.2rc2；Python3.12.13；i7-14650HX，WSL2可见12逻辑CPU、约7.6GiB。模型/SMTP/支付仅控制本地网关，不使用真实付费服务。命令记录JSON保留在/tmp/suwen-final-s7-results.json和accepted-results.json；原日志不改写。
+
+| 完整命令（全量统一EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530） | 退出码 | 结果 | 日志 |
+|---|---|---|---|
+| make test-unit（修正失败后重跑） | 0 | 1165 passed、0 failed、0 skipped、5 warnings，269.10s | /tmp/suwen-final-s7-accepted-unit.log |
+| make test-integration（修正失败后重跑） | 0 | 381 passed、0 failed、28 skipped、190 warnings，386.47s | /tmp/suwen-final-s7-accepted-integration.log |
+| make test-migration TEST='tests/integration/test_migration_*.py' | 0 | 28 passed、0 failed，112.38s；显式隔离PG升级/回退 | /tmp/suwen-final-s7-migration.log |
+| make test-web | 0 | Vitest 34 files/196 passed，tsc与ESLint通过；总33.897s | /tmp/suwen-final-s7-web.log |
+| make build-web | 0 | Next.js正式构建通过；13.317s | /tmp/suwen-final-s7-web-build.log |
+| make docs-check lint compile migration-check | 0 | 10文档、Ruff、编译、字号门禁、唯一head0051 | /tmp/suwen-final-s7-accepted-static.log |
+| make eval-memory | 0 | 22/22合成；Hit@4/Recall@4/MRR@4/返回Precision=1，负例误召回0；模型/Embedding调用0 | /tmp/suwen-final-s7-memory-eval.log |
+| make eval-agents-smoke | 0 | 原生SDK控制网关3模式执行完成；29逻辑调用、费用0；不是contract或质量通过 | /tmp/suwen-final-s7-agent-smoke.log |
+| make eval-prompts-smoke | 0 | 318控制网关逻辑调用、费用0；promotion_eligible=false，不更新正式版本 | /tmp/suwen-final-s7-prompt-smoke.log |
+
+28跳过不计通过，主要是显式迁移/性能输出条件未启用；迁移另行28项通过，性能在S3显式设置输出验证。S7后续缓存/ARQ/请求体补修仅按上述31/14、7、62/42项受影响路径验证，不把追加用例混入全量1165/381数字。全量结果覆盖补修前所有原业务路径；后续源码差异与专项证据独立记录。
+
+## 评测与失败样本的实际结论
+
+教材四路检索及真实BGE-M3延迟仍阻塞，未新跑、未复用旧分数冒充新成绩。S3真实Milvus三文档完整qrels结果Recall@2=0.5、nDCG@2=0.6131471927654584；这证明指标/证据管理行为，不证明教材完整Recall。章节Hit与Chunk Recall分开，Recall只在完整qrels计算。
+
+Agent控制样本plan-holdout-prerequisite：direct、single、team均completed=1，但clean=0/contract_passed=0。direct缺NO_VERIFIED_COURSE_CITATION和NO_EXPLICIT_ASSESSABLE_TASK；single另缺DEPENDENCIES_REQUIRED、LEARNING_PHASE_REQUIRED、TASK_KEY_REQUIRED；team仍缺NO_VERIFIED_COURSE_CITATION。judge_status=not_requested，不能把未评分当0真实模型质量或证明Team更好。原消融3模式不含正式默认Guided；Guided工程链路由真实SDK/控制模型回归验证，质量仍待真实评测。
+
+Prompt控制评测promotion_eligible=false，原因holdout_contract_or_quality_violation、holdout_coverage_insufficient、quality_gain_insufficient、real_model_quality_evidence_required；holdout_quality_gain=0，保持正式版本，未自动晋升。运行命令退出0只表示评测完成。
+
+## 有界资源实测
+
+命令：`LD_LIBRARY_PATH=项目env/lib 项目python eval/capture_resource_baseline.py --output /tmp/suwen-final-s7-resource-baseline.json`退出0。基线8ebacebec519b12177ddbe07b312af2c9f6e1021，当前同机；活动容量4、等待4，无预热、5ms控制替代domain task，无PG/真实SDK/付费模型。它是组件微基准，不是实际API压测或生产容量。
+
+稳定24请求（每批4）：旧/当前成功24/24，拒绝0，P50/P95/P99(ms)=5.358/6.456/6.459与5.278/5.385/5.426；接受请求组件QPS702.007/737.139。突发32请求：旧接受32、等待峰值28、拒绝0，P50/P95/P99=52.566/77.050/77.054，接受QPS413.321；当前接受8、等待峰值4、拒绝24（75%预期过载拒绝），P50/P95/P99=36.230/41.919/41.919、接受QPS189.559。由于接受样本不同，不能用延迟降幅声称吞吐提高。
+
+6000事件且无订阅读取的buffer微基准：旧保留6000、Python tracemalloc峰值3,022,360bytes；当前溢出后断开订阅、保留1个75chars终止事件，峰值285,425bytes。生产者继续并保存最终业务结果；不证明跨实例SSE原协程恢复。完整CPU/RAM/连接池/磁盘与真实LLM负载未执行。
+
+bcrypt round12的冷/热局部测量见S6；真实SDK启动/归档5样本见S3，当前总耗时略慢，未声称整体性能提升。

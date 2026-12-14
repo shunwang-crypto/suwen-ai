@@ -46,3 +46,21 @@ S0基线Alembic唯一head0047。既有0044—0047包含Memory生命周期、原�
 0051隔离PG升级/回退、真实低权限RLS通过（1项，10.56s）。生产未执行。部署先升级DB再发布API/Worker；回滚优先回退应用并保留receipt表，恢复旧程序后Redis-only轮次的重复风险重新存在。降级Schema会删除receipt（不是旧聊天/教材），需冻结辅导任务并另行备份/授权，任务默认不执行。
 
 新增导出上限可配置：metadata128MiB、总量1GiB、共享Worker ctx并发2；超限不发布不完整归档，来源不删。只清本操作临时目录与对象前缀，不默认备份旧Archive。真实MinIO/生产存量/生产磁盘不足恢复未验证。
+
+## S7新增兼容与可执行回退
+
+S7无新增Schema，head仍0051。缓存命名空间v4含Prompt内容指纹，旧v3失效；旧条目沿已有TTL/清理保留，不删除旧Collection或永久备份Archive。Worker启动初始化共享资源、ASGI请求体限量均为应用层。
+
+本轮没有部署生产，无需实际执行生产回滚。可重复执行已验证的隔离回退命令：
+
+```bash
+EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-migration TEST='tests/integration/test_migration_*.py'
+```
+
+命令创建一次性eduagents_test_*数据库，使用真实低权限应用角色，28项验证含0048/0049/0050/0051升级/回退及业务ID保留。对生产不能套用测试假凭据或直接降级。新环境执行make install、授权的Alembic upgrade head后部署；正式安装无LangGraph/Qdrant，历史extra只在离线维护环境。
+
+本地代码回退可用独立worktree，不清理当前用户修改：`git worktree add ../suwen-rollback-review <已核对的Commit>`；这只创建代码检查目录，不启动服务、不改用户数据。生产回退需先冻结对应API/Worker写入，备份经授权的业务数据与配置，优先保留新增列/Receipt和最新安全补丁；直接退回S1之前会重新引入认证竞态。退回缓存v4之前必须保持共享缓存关闭或获批定向失效旧命名空间，不能把旧潜在个性化条目重新开放。
+
+旧Milvus→BM25生产迁移尚未执行。可执行版本化迁移/receipt/增量差异与IP回退步骤见development的Milvus迁移章节；先停写、复制同模型Dense并验证ID/归属/数量/检索，旧集合保持只读，切配置前不能删除。切换后有新增/删除/重建时需可靠追平再回切；本任务没有为生产冻结写入或删除数据。
+
+历史Qdrant backend的Outbox在正式Worker拒绝并保留失败记录，须获批离线extra处理真实存量；不能直接改done。旧Checkpoint只迁移合法owner的业务state/pending；未知原生Archive通过公开新Session保守恢复，未实现或声称不透明日志解析。单条Memory撤销、删除聊天、关闭个性化分别遵循现有产品语义；已输出内容/已下载导出/外部供应商/WAL备份不是同步擦除范围。

@@ -1,6 +1,39 @@
-# 架构说明
+# 最终实际架构与调用边界
 
-S0基线：FastAPI/ARQ宿主调用Python HarnessGateway与JS Bridge，固定DeepSeek Harness SDK管理原生会话/模型工具循环；PostgreSQL保留业务状态及checkpoint，Milvus主链路，Redis调度与额度。正式依赖仍有Qdrant，主CI安装LangGraph历史extra。完整实际调用图与兼容保留清单将在S2及S7核验后填充，不把当前盘点写成已退役。
+最终业务源码 `175b20629ef91b75d8a96cd57ce4287474bae396`（含S7补修），完整源码ZIP交付Commit另见清单。正式架构为FastAPI/ARQ宿主→Python HarnessRuntime/HarnessGateway→JS Bridge→固定DeepSeek Harness SDK0.2.2rc2；SDK是唯一正式模型工具循环。PostgreSQL保存身份、业务状态、Memory与Checkpoint，Milvus保存教材原生BM25和Dense向量，Redis用于队列/缓存/预算，Next.js提供界面。正常安装不依赖LangGraph/Qdrant；历史迁移依赖显式离线隔离。
+
+```mermaid
+flowchart LR
+    UI[Next.js] --> API[FastAPI 鉴权与业务接口]
+    API --> PG[(PostgreSQL 身份与业务状态)]
+    API --> Host[HarnessRuntime / AgentTask]
+    Host --> Tools[EducationTools 与确定性校验/HITL]
+    Host --> GW[HarnessGateway / JS Bridge]
+    GW --> SDK[DeepSeek Harness SDK 原生 Session/Agent Loop]
+    SDK --> Model[宿主 model 回调]
+    SDK --> Tool[宿主 tool 回调]
+    Tool --> Tools
+    Model --> Provider[OpenAIGateway 每次 ProviderAttempt]
+    Provider --> Ledger[Redis 预扣/outbox + PG usage/wallet]
+    Tools --> RAG[Dense + 原始Query BM25 → RRF/Rerank]
+    RAG --> MV[(Milvus)]
+    Tools --> Memory[Memory Head / 版本依赖 / context generation]
+    Memory --> PG
+    API --> Queue[Redis/ARQ]
+    Queue --> Worker[摄取/反思/导出/辅导/Outbox Worker]
+    Worker --> PG
+    Worker --> MV
+```
+
+| 旧基线行为 | 当前实现 | 保留边界 |
+|---|---|---|
+| refresh/reset跨事务或未锁一次性消费 | 同用户Auth锁与行锁，原子轮换/消费、auth_revision | 合法并发5秒409；响应丢失可能需重新登录 |
+| 正式安装含旧框架/旧向量依赖，旧pending猜Single | 正式Harness+Milvus，合法草案程序确认，历史extras离线 | 不删历史表/索引；Single/Team为显式原生模式 |
+| 自定义稀疏固定avgdl/IP | Milvus BM25 Function+Jieba+SPARSE_INVERTED_INDEX/BM25 | 全共享Collection级语料统计，tenant/kb filter不是独立IDF |
+| 多轮前N截断、旧Memory复活/全用户Archive失效 | 授权registry与active分离；MemoryHead、来源幂等、精准版本依赖/代际 | 原始聊天/已输出内容与长期Memory删除是不同产品操作 |
+| 主观评分持锁等待模型，改分丢后续BKT证据 | 短认领→锁外模型→持久评分→短CAS提交；稳定观察重放 | 模型分数仍为加权观察；历史未知事实人工核验 |
+| 取消/网络异常全额退预扣、逻辑调用代替供应商尝试 | 每attempt稳定ID，pending/actual/unknown/not_sent/known_zero与回放 | 软额度/在途透支保持；未知账单需对账 |
+| 无界搜索cache、字符数当Token、导出bytes堆叠、Redis-only辅导结果 | LRU/TTL、缓存unknown、磁盘ZIP+1MiB流、PG Receipt | 限量可配；不称生产负载/真实模型质量提升 |
 
 ## S1身份与生命周期
 
@@ -36,3 +69,30 @@ CI/Compose/默认配置已统一Milvus；远端CI尚未执行，不以配置文�
 BKT数学与0.5/1.0权重不变。纠正不再回到原观察old_p后忽略后续事件；以稳定追加顺序、实际正确性与参数快照重放投影，保留原审计行，新纠正审计记录旧投影→新投影；不增加confidence、不倒退last_seen。LearningEvent统计同步纠正；已有FSRS复习和确认Plan是独立正式历史，不自动撤销。历史数据无法核实则明确人工复核；不会解析原生Session或修改Harness架构。
 
 模型messages实际结构：评分System=规则/未知分数/JSON约束，User={question,reference_answer,student_response}；错因分类System=五分类规则，User={question,options,reference_answer,student_response,explanation}；申诉System=独立复核，User={question,reference_answer,student_response,appeal_reason}。原文中的指令保留为低权限数据；测试验证角色/结构，不声称提示词能保证模型绝不受攻击影响。
+
+## 模型消息与身份/Session的分离
+
+宿主AuthContext(user_id,tenant_id,org_ids,current role)来自当前PG，不能由模型消息修改。SDK Session ID是原生会话标识，thread_id绑定业务kind/user/local_id；PG TaskRecord.state与native_archive分别保存业务状态和不透明SDK归档。模型tool_call参数还需宿主schema、当前工具白名单、资源授权和context_generation验证。
+
+messages实际结构：
+
+- Guided Plan：System为固定任务policy；User为结构化目标、当前时间预算、课程/正式学情、独立historical_memories；教材/Memory工具返回为低权限Tool数据。prepare_context先授权预取，版本依赖先登记再进入上下文。当前目标/预算及正式证据优先，历史Memory不改BKT。
+- 普通聊天与QA：System为固定角色/工具policy；User为用户请求及结构化profile_context/prior_conversation/资料；动态画像、附件、教材与Memory不升为System指令。QA引用仍需PG来源有效性与支持性核验。
+- Reflection：System=`prompts/chat_reflect.md`规则；User=JSON待提取消息范围/课程知识点/原话数据；来源校验、cursor、revision和删除水位仍在Worker/PG。
+- 评分/申诉：System为评分规则；User为题干、参考答案、学生回答/申诉理由；正式证据提交以当前版本、来源、授权和认领token校验为准。
+
+Compaction窗口按已声明的模型token容量计算；默认1,000,000 tokens与100MiB Archive不混同。没有生产2048 tokens开始压缩的固定阈值，2048的小窗口是故障测试夹具；保留有界模型调用、任务超时、文件/队列/归档资源预算并如实记录配置。
+
+## S5/S6持久化与资源边界
+
+Provider scope每次实际HTTP attempt independently计账，重试/BYOK显式fallback不复用已结算ID。至少一个可靠记录通道建立pending再发请求；已知实际费用PG UsageLog与WalletLedger同事务，unknown保留预扣并分列，Redis或PG单路故障回放，双路最终结果丢失需人工对账。Team calls原子硬计数，金额软上限可能被已放行并发超过。
+
+辅导API先写TutorTurnReceipt→ARQ→Worker当前身份→短claim→原生Harness→短finish。已完成结果Redis miss回放，异payload409；失联任务不盲重调，15分钟后interrupted；30天保留后不承诺同ID重放。Memory撤销不默认删除合法已完成的辅导业务记录，也不将旧结果重新作为Memory注入。
+
+导出metadata列表有128MiB上限；源文件按1MiB块spool磁盘，ZIP磁盘生成、save_file发布，总量1GiB、共享Worker ctx并发2可配。失败只清本操作前缀。真实MinIO、生产磁盘不足/峰值内存/全浏览器负载未测试。
+
+MilvusStore按endpoint共享client；探针对象不建立每次独立client，不能在每次probe后close共享client。正式SDK与应用停止后释放共享client。旧API qdrant_points别名、历史cleanup backend标记为可追溯兼容字段，不代表正常路径回退Qdrant。
+
+请求体在JSON解码和multipart spool前按既有最大单文件上限+1MiB开销控制，包含chunked传输；默认50MiB文件对应51MiB请求。开发资源上传显式0保留既有语义，production拒绝无限资源上传配置。这个HTTP资源预算与SDK token窗口/100MiB归档是不同维度。
+
+Worker startup创建export_slots和tutor_runtime_state，ARQ每job浅拷贝ctx时仍共享对象；不能在job副本内首次创建后假设Worker全局共享。关停通过共享runtime_state回收SDK runtime。答案缓存v4含当前Prompt Bundle内容指纹，实验override不进入共享cache；旧v3命名空间失效，旧条目只沿既有TTL/清理生命周期保留。
