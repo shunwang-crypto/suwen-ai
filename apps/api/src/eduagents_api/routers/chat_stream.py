@@ -132,7 +132,15 @@ async def _persist_assistant(c: _ChatStreamContext, text: str,
 
 
 async def _cache_write_current(c, state, citations, snapshot):
-    memory = getattr(getattr(c.runtime, "deps", None), "memory", None)
+    from eduagents_core.education.prompts import load_prompt_bundle
+
+    deps = getattr(c.runtime, "deps", None)
+    if getattr(deps, "prompt_bundle", None) is not None:
+        return False  # Experimental policy overrides never share the deployed cache.
+    settings = getattr(c, "settings", None) or c.request.app.state.settings
+    if state.get("_prompt_bundle") != load_prompt_bundle(settings.education_prompt_version).identity:
+        return False
+    memory = getattr(deps, "memory", None)
     if state.get("_memory_dependencies") or state.get("profile_summary") or state.get("memory_used"):
         return False
     if memory is not None:
@@ -171,6 +179,7 @@ async def _event_stream(c: _ChatStreamContext):
             cacheable = not minor and bool(kb_ids) and chat_mode == "fast" and _cache_admissible(
                 kb_ids, history, cache, cache_embedder, profile
             )
+            cacheable = cacheable and getattr(getattr(runtime, "deps", None), "prompt_bundle", None) is None
             memory_context = None
             memory = getattr(getattr(runtime, "deps", None), "memory", None)
             if cacheable and memory is not None:

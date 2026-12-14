@@ -162,3 +162,10 @@ bcrypt真实rounds12，单进程并发1，每路1次预热、5样本；旧同步
 S7 ARQ资源边界追加核验：源码检查固定ARQ的`ctx = {**self.ctx, **job_ctx}`说明job外层字典被复制。Worker startup创建共享export_slots与tutor_runtime_state，job副本保留同一对象引用；避免每job独立限流器和无法在Worker shutdown回收的辅导runtime。
 
 `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-integration TEST='tests/integration/test_final_peripheral.py tests/integration/test_tutor_async.py'`退出0，7 passed、6 warnings，9.23s，`/tmp/suwen-final-s7-arq-regression.log`。真实ARQ+真实Redis+asyncio.Event验证两job共用容量1、共享runtime_state身份及完成数2；含真实PG Receipt/导出回归。该新增用例在全量重跑收集之后加入，单独计数，不把它算入381个全量通过。
+
+S7旧缓存与Prompt策略隔离补修：旧kb-source-review-v3命名空间不能证明生成期曾复核Memory，因此新非stub空间升级v4并包含Prompt Bundle内容sha256。正式模型/工具policy覆盖不能沿用旧缓存；实验override禁共享，写前校验任务实际pin的bundle。旧缓存只按既有TTL/清理生命周期保留，未删除历史集合。
+
+- `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-unit TEST='tests/unit/test_final_resources.py tests/unit/test_answer_cache.py'`：退出0，31 passed，54.86s，`/tmp/suwen-final-s7-cache-policy-unit.log`；真实Milvus L2与受控策略/Memory变更。
+- `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-integration TEST='tests/integration/test_vlse_loop.py tests/integration/test_final_peripheral.py'`：退出0，14 passed、10 warnings，19.89s，`/tmp/suwen-final-s7-cache-policy-integration.log`；真实PG/Redis/SDK/ARQ。
+
+以上补修后只重跑受影响路径，不把其计数混入已执行全量回归。

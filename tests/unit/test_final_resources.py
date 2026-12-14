@@ -129,8 +129,23 @@ async def test_cache_write_rechecks_context_and_grants(monkeypatch, change):
     async def grants(*args, **kwargs):
         return change != "grant"
     monkeypatch.setattr(stream, "cache_sources_current", grants)
-    c = SimpleNamespace(ctx=SimpleNamespace(user_id="user", tenant_id="user"),
+    c = SimpleNamespace(settings=Settings(_env_file=None), ctx=SimpleNamespace(user_id="user", tenant_id="user"),
         runtime=SimpleNamespace(deps=SimpleNamespace(memory=SimpleNamespace(snapshot=memory_snapshot))),
         kb_ids=["kb"], kb_versions={"kb": 1}, owner_ids=["user"])
     state = {"_memory_dependencies": {"id": 1}} if change == "dependency" else {"profile_summary": "data"} if change == "profile" else {}
+    from eduagents_core.education.prompts import load_prompt_bundle
+    state["_prompt_bundle"] = load_prompt_bundle(c.settings.education_prompt_version).identity
     assert await _cache_write_current(c, state, [], snapshot) == (change == "unchanged")
+
+
+def test_cache_space_fences_old_and_changed_policies(monkeypatch):
+    import hashlib
+
+    import eduagents_core.cache.answer_cache as cache
+
+    settings = Settings(_env_file=None, embedding_mode="live")
+    old = hashlib.sha256(f"kb-source-review-v3:{settings.embedding_mode}:{settings.embedding_model}:{settings.embedding_dim}:{settings.standard_model}".encode()).hexdigest()[:16]
+    first = cache.AnswerCache(settings)._space
+    assert first != old
+    monkeypatch.setattr(cache, "load_prompt_bundle", lambda _: SimpleNamespace(identity={"sha256":"changed-policy"}))
+    assert cache.AnswerCache(settings)._space != first

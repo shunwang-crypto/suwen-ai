@@ -28,6 +28,7 @@ from typing import Any
 from weakref import WeakValueDictionary
 
 from ..config import Settings
+from ..education.prompts import load_prompt_bundle
 from ..embedding.base import EmbeddingProvider
 from ..logging import get_logger
 from ..vectorstore.base import VectorPoint
@@ -99,7 +100,8 @@ class AnswerCache:
         self._s = settings
         self._redis = redis
         self._space = settings.embedding_mode if settings.embedding_mode == "stub" else hashlib.sha256(
-            f"kb-source-review-v3:{settings.embedding_mode}:{settings.embedding_model}:"
+            f"kb-source-review-v4:{load_prompt_bundle(settings.education_prompt_version).identity['sha256']}:"
+            f"{settings.embedding_mode}:{settings.embedding_model}:"
             f"{settings.embedding_dim}:{settings.standard_model}".encode()
         ).hexdigest()[:16]
         self._dim = settings.embedding_dim
