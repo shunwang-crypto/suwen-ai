@@ -66,3 +66,26 @@ S2最后补充：全新`/tmp/suwen-final-s2-clean-env`由Python 3.12.13创建，
 - `INTEGRATION=1 MIGRATION_TESTS=1 LEGACY_TESTS=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 python -m pytest tests/legacy/test_qdrant_milvus_migration.py -q`退出0，1 passed，7.31秒；保留源索引、复制ID/归属/检索/删除隔离；日志offline-vector.log。
 
 上述补充日志完整路径统一为`/tmp/suwen-final-s2-<名称>`。Pytest最新环境的fixture scope弃用warning在执行前出现，记录保留。原审查的正式依赖遗漏已由fresh安装验证，未修改用户共享环境中的已有旧包。
+
+
+## S3 既有整改验收（不重构）
+
+命令使用项目Python、LD_LIBRARY_PATH=项目env/lib；集成INTEGRATION=1和显式Milvus URI；迁移额外MIGRATION_TESTS=1。本阶段没有业务代码改动、没有新迁移。S2的新环境11项真实Milvus与计划确认回归复用证据，不重复重构。
+
+| 实际pytest参数 / 评测命令 | 退出码 / 结果 | 日志 |
+|---|---|---|
+| `tests/unit/test_task_memory.py tests/unit/test_plan_memory_prefetch.py tests/unit/test_plan_memory_scope.py tests/unit/test_reflection.py tests/unit/test_evidence_management.py tests/unit/test_local_evidence_budget.py tests/unit/test_qrels_eval.py tests/unit/test_retrieval_service.py tests/unit/test_chunking.py tests/unit/test_document_recognition.py tests/unit/test_cleanup_outbox.py tests/unit/test_cleanup_progress.py tests/unit/test_task_stream_buffer.py tests/unit/test_runtime_resources.py tests/unit/test_dsh_runtime.py -q` | 0；155 passed，26.87秒 | /tmp/suwen-final-s3-unit.log |
+| `tests/integration/test_task_memory.py tests/integration/test_memory_lifecycle.py tests/integration/test_memory_async.py tests/integration/test_memory_context.py tests/integration/test_memory_performance.py tests/integration/test_plan_memory_prefetch.py tests/integration/test_evidence_registry.py tests/integration/test_document_consistency.py tests/integration/test_pdf_recognition_ingestion.py tests/integration/test_cleanup_outbox.py tests/integration/test_harness_recovery.py -q` | 0；76 passed、1 skipped、10 warnings，116.19秒；跳过项是未设置输出的性能用例 | /tmp/suwen-final-s3-integration.log |
+| `MEMORY_BENCHMARK_OUTPUT=/tmp/suwen-final-s3-memory-performance.json python -m pytest tests/integration/test_memory_performance.py -q`（同样集成与Milvus环境） | 0；1 passed，15.15秒 | /tmp/suwen-final-s3-memory-performance.log |
+| `tests/integration/test_migration_memory_lifecycle.py tests/integration/test_migration_document_publication.py tests/integration/test_migration_0041.py tests/integration/test_migration_0042.py -q` | 0；4 passed，25.40秒；隔离PG升级/回退/历史兼容 | /tmp/suwen-final-s3-migrations.log |
+| `python -m eval.run_memory_eval --output /tmp/suwen-final-s3-memory-eval.json` | 0；22/22合成用例，Hit@4/Recall@4/MRR@4/返回Precision均1.0，负例误召回0，0模型/Embedding调用 | /tmp/suwen-final-s3-memory-eval.log |
+| `python -m eval.run_evidence_regression --uri http://127.0.0.1:19530 --output /tmp/suwen-final-s3-evidence-eval.json` | 0；真实Milvus3.0.7、3文档完整qrels，活动容量1，新证据可进入/旧合法ID可引用；Recall@2=0.5，nDCG@2=0.6131471927654584；1控制核验调用、费用0 | /tmp/suwen-final-s3-evidence-eval.log |
+| `python -m eval.capture_harness_resource_baseline --samples 5 --output /tmp/suwen-final-s3-harness-performance.json` | 0；真实SDK与控制模型，小样本前后运行/工具撤销/失败记录 | /tmp/suwen-final-s3-harness-performance.log |
+
+100条合成Memory、真实PG、并发1：5次冷查询P50/P95=50.956/70.356ms；每次冷查询后6次重复，共30次温查询=50.986/68.769ms；全部向量预计算后30次=44.098/54.256ms。后台100次固定向量调用耗时4777.959ms；模型调用/费用0。此测量包含零延迟固定Embedding与DB/服务开销，不代表真实语义质量和生产模型耗时；温查询可能仍含有界补算。平台WSL2 Linux6.6.87.2 x86_64/glibc2.35；硬件补充见最终S7。
+
+SDK比较基线8ebacebec519b12177ddbe07b312af2c9f6e1021，固定SDK0.2.2rc2，单进程并发1，每实现先丢弃1次预热、5个样本。启动P50/P95：旧413.181/461.577ms，当前454.225/462.057ms；总耗时旧952.975/997.856ms，当前1006.166/1022.222ms。当前小样本略慢，不能证明吞吐/延迟改善。旧工具集合被撤销仍执行read_step，当前拒绝HARNESS_TOOL_DENIED且0工具执行；旧归档超限覆盖PROVIDER_OFFLINE，当前保留原provider错误。各样本归档字节/文件/checkpoint次数/字节及模型次数保留JSON；未测DB WAL与大规模归档。
+
+教材15题完整同口径四路检索/顺序并发BGE-M3对比：本轮阻塞。题目文件在仓库，但完整冻结教材语料/receipt不在仓库；dl12 qrels明确complete=false、仅部分相关原文标注。没有读取原应用库/旧用户向量，不把旧eval/results当新成绩，不把三文档或固定向量测试当教材/真实模型质量。完整Recall不可计算；章节Hit与完整Chunk Recall区分。没有发现需要本阶段重新修改的P0。
+
+S3实测环境补充：CPU Intel Core i7-14650HX，环境可见12个逻辑CPU，MemTotal 7,984,324kB（WSL可见内存）；上述小样本同机执行，不代表部署服务器硬件。

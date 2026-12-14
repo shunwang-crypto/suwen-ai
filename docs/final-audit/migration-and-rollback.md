@@ -18,3 +18,8 @@ S0基线Alembic唯一head0047。既有0044—0047包含Memory生命周期、原�
 旧计划已有合法pending使用程序确认发布，保留Prompt Bundle与草案；未知旧原生归档重建公开新Session，保留业务state。Single为显式实验，Team为显式可选；正常不根据archive/pending猜测Single。已完成计划不重新激活，重复确认/保存失败重试保留零模型调用。
 
 旧向量迁移仅离线工具可读取Qdrant，正式修复/漂移/诊断使用Milvus并要求显式只读目标；正常入口禁用全量purge和Qdrant reembed。旧Milvus→新BM25仍使用版本化新集合、同模型Dense复用和冻结写入方案（见development）；生产尚未执行，旧索引保留。回滚需停写入，恢复原应用Commit及配置，验证切换期间新增/删除/重建差异并追平；禁止只改backend却忽略数据差异。回到旧Qdrant程序必须显式回退代码版本，当前正式版本不接受旧backend。
+
+
+## S3：既有迁移验收
+
+隔离临时PG执行0041/0042、Memory生命周期与Document发布代际的4项迁移升级/回退测试通过，不改写旧迁移。原生Memory依赖与context_generation历史归档采用保守重建；合法待确认业务state、Plan ID和Prompt Bundle保留，已输出聊天不承诺物理抹除。原Milvus→新BM25迁移/当前数据回滚、答案缓存不误迁移已在S2真实Milvus新环境通过；生产仍未执行。全教材质量复测缺完整冻结输入，不能据此授权退役旧索引。
