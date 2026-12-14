@@ -2,10 +2,24 @@
 
 本文涵盖环境搭建、模型配置、测试和评测复现。首次使用可从 [README 快速开始](../README.md#快速开始)进入。
 
+## 当前工作环境：统一使用服务器
+
+2026-12-14 已将当前工作环境统一到 `cpu1`（4 核 ARM、约 24 GiB 内存）。
+PostgreSQL 18、Redis 8、Milvus 3.0.7、BGE-M3、API、ARQ Worker 和 Web 均在服务器运行；
+本机旧服务及专用数据卷已清理。当前只保留一个有效应用账号，服务器设置
+`REGISTRATION_MODE=closed`。部署、数据核验、清理结果和已知边界见
+[服务器迁移实录](final-audit/server-migration-20261214.md)。
+
+Windows 终端执行 `ssh -N -T suwen-tunnel` 后，浏览器访问 `http://localhost:13000`。
+隧道目前已启动；关闭终端或重启电脑后重新执行即可。日常代码调试可用 VS Code
+Remote-SSH 连接 `cpu1`；服务维护目录为 `/home/ubuntu/suwen-ai-app/current`。
+本机 `.env` 已改为服务器转发地址，后面的本地依赖启动示例用于其他隔离开发环境，
+本工作环境无需重新启动本机 PostgreSQL、Redis 或 Milvus。
+
 ## 环境
 
 - Linux 或 WSL、Python 3.12、Node.js 22、npm、GNU Make 和 `flock`
-- PostgreSQL 18、Redis 7、Milvus 3.0.7。旧 Qdrant 索引仅可作为离线迁移源，正式 API/Worker 不连接旧后端。
+- PostgreSQL 18、Redis 8、Milvus 3.0.7。旧 Qdrant 索引仅可作为离线迁移源，正式 API/Worker 不连接旧后端。
 - DeepSeek Harness SDK `0.2.2rc2`。对应平台的 Python wheel 包含运行时
 - 文件存储默认使用本地目录，可按配置接入 MinIO
 
