@@ -462,3 +462,39 @@ async def test_shared_budget_reservation_is_persisted_before_the_provider_call()
     with pytest.raises(GatewayError, match="TEST_FAILURE"):
         await gateway.chat(ChatRequest(messages=()))
     assert state["team_budget"]["calls"] == saved[-1]["calls"] == 1
+
+
+async def test_team_cost_is_soft_inflight_and_persisted_while_calls_are_bounded():
+    from eduagents_core.gateway import BudgetExceeded, ChatRequest, ChatResult
+    from eduagents_core.harness.collaboration import TeamBudgetGateway
+
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = 0
+    class Model:
+        async def chat(self, request):
+            nonlocal calls
+            calls += 1
+            identity = str(calls)
+            if calls == 2:
+                started.set()
+            await release.wait()
+            return ChatResult("done", "controlled", "standard", 2, 1, 0.04, 0, "live",
+                provider_attempts=({"id":identity,"status":"actual","invoked":True,"cost_cny":0.04,"prompt_tokens":2,"completion_tokens":1},))
+    state = {}
+    settings = dependencies(TeamModel(), agent_collaboration_max_calls=3, agent_collaboration_max_cost_cny=0.05).settings
+    gateway = TeamBudgetGateway(Model(), state, settings)
+    tasks = [asyncio.create_task(gateway.chat(ChatRequest(messages=()))) for _ in range(2)]
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        assert state["team_budget"]["inflight"] == 2
+        release.set()
+        await asyncio.gather(*tasks)
+        assert state["team_budget"]["cost_cny"] == pytest.approx(0.08)  # Soft cost limit can be crossed in flight.
+        assert state["team_budget"]["provider_attempts"] == 2 and state["team_budget"]["tokens"] == 6
+        restored = TeamBudgetGateway(Model(), state, settings)
+        with pytest.raises(BudgetExceeded):
+            await restored.chat(ChatRequest(messages=()))
+        assert state["team_budget"]["inflight"] == 0 and calls == 2
+    finally:
+        release.set()
+        await asyncio.gather(*tasks, return_exceptions=True)

@@ -15,7 +15,7 @@
 | S2 | 已完成 | 正式新环境49项SDK/Milvus、17项PG回归；24项阶段回归；18项诊断；7项离线兼容；静态检查通过 |
 | S3 | 已完成 | 155单元、76集成、4迁移、22合成Memory及真实Milvus完整qrels通过；教材全量同口径评测阻塞 |
 | S4 | 已完成 | 84项学习回归、141项单元、13项迁移/竞态、25项缓存恢复、11项ID回归、3项Web通过；0049仅隔离PG验证 |
-| S5 | 未开始 | 网关与计费 |
+| S5 | 已完成 | 120项回归、32项集成、10项真实本地Provider/PG/Redis；补查47项回归与静态通过 |
 | S6 | 未开始 | 资源与外围 |
 | S7 | 未开始 | 最终回归、学习链路与源码ZIP |
 
@@ -40,9 +40,9 @@
 | D02 | `A/grading.py:12–56` JSON 分数范围验证已存在，但评分规则、题干、答案、学生回答拼成单个 user 消息。`services.py:1482–1488` LLM 分数用于正式证据。 | 评分/分类/申诉规则System与原文User分离；非法、未知分数不写错误证据 | 已修复且验证 | grade_short、classify_error_cause、appeal_score parse_grade和版本复核 | test_grading、feedback_appeal、assessment_submissions及Web pending | S4提交；控制模型只验证结构/边界；模型分数仍为0.5权重观察，不是教师权威 |
 | D03 | `A/assessment_submissions.py:23–30` 无幂等键时生成随机 UUID；`services.py:1467–1471` 跳过未知/重复题 ID。已有按键锁和 fingerprint（45–81）。 | 重复与未知question_id原先静默忽略，已原子422；正式客户端保留稳定key，真实新轮允许新key | 已修复且验证 | INVALID_QUESTION_SET、明确部分提交/缺题字段；保留旧提交及客户端key语义 | test_final_learning、test_metacognition_flow、assessment_submissions | S4提交；无key无法识别网络重放，按新的作答处理 |
 | D04 | `A/services.py:1097–1156` 已用 learner/KC advisory lock、证据去重和行锁维护 BKT；不是没有幂等。多证据事务跨多个 KC 的全局锁顺序、申诉后的证据重算、课程 KC 合并与历史作答归属需核查。 | 复现纠正丢后续证据；现以稳定event_order/结果/参数重放投影，整事务KC统一锁序 | 已修复且验证 | MasteryLog event_order/is_correct/params_json；correct_mastery_evidence、LearningEvent纠正；last_seen单调 | 真实PG后续/同一事务时间/迟到证据、反馈申诉及BKT/FSRS回归 | S4提交；历史未知顺序/判定需人工；确认Plan和已有FSRS历史不自动撤销 |
-| D05 | `A/wallet.py:424–442,462–472` 钱包预检只查余额是否大于零，异常 fail-open；`A/usage.py:19–23` 明确允许负余额。`A/budget.py:73–103` Lua 比较当前消费与上限而非消费+预扣；定额预扣不是真实最大费用。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| D06 | `C/gateway/mixin_live_calls.py:308–318` 取消/异常会退预扣；`A/budget.py:143–158,342–374` 有 pending/usage_unknown 以及 Redis 用量回放。`mixin_live_calls.py:1087–1104` settle 失败日志后仍尝试 sink。网络超时/断流可能已被供应商计费，Redis 与 PG 双失败也可能留下不确定结算。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| D07 | `C/harness/collaboration.py:28–61` TeamBudgetGateway 只在调用前检查已消费 cost 并增加 calls，cost 在返回后累加；并行子 Agent 可同时通过金额检查，预算可能超出。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
+| D05 | `A/wallet.py:424–442,462–472` 钱包预检只查余额是否大于零，异常 fail-open；`A/usage.py:19–23` 明确允许负余额。`A/budget.py:73–103` Lua 比较当前消费与上限而非消费+预扣；定额预扣不是真实最大费用。 | 保留软额度：在途可透支，后续请求停止；故障时需至少一个可靠费用记录通道 | 已修复且验证 | 当前角色实时授权；重试不绕过预算拒绝 | test_final_billing并发余额/Redis与PG故障、wallet/budget回归 | S5；不声称硬金额上界 |
+| D06 | `C/gateway/mixin_live_calls.py:308–318` 取消/异常会退预扣；`A/budget.py:143–158,342–374` 有 pending/usage_unknown 以及 Redis 用量回放。`mixin_live_calls.py:1087–1104` settle 失败日志后仍尝试 sink。网络超时/断流可能已被供应商计费，Redis 与 PG 双失败也可能留下不确定结算。 | 本地Provider复现取消全额退款；每个真实attempt独立ID，pending/actual/unknown/not_sent/known_zero | 已修复且验证 | ProviderAttempt、Redis/PG双通道及回放；未知费用保留预扣，已知费用幂等扣账 | 真实本地Provider+PG/Redis10项，重复回放/成功响应丢失/注销 | S5；双通道同时丢失完成结果时需人工对账，不保证供应商exactly-once |
+| D07 | `C/harness/collaboration.py:28–61` TeamBudgetGateway 只在调用前检查已消费 cost 并增加 calls，cost 在返回后累加；并行子 Agent 可同时通过金额检查，预算可能超出。 | calls为原子硬计数，金额为原软额度；在途可超出、恢复保留计数，重试token/cost分项 | 已修复且验证 | TeamBudgetGateway记录attempt/unknown/inflight并处理取消；配置calls从1起 | agent_collaboration、final_billing与预算回归 | S5；可选Team，金额不冒称硬约束 |
 | E01 | `C/tools/web_search.py:33,50–77` 搜索 fallback cache 普通 dict，TTL 只用于读取时判断，没有容量/过期回收。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
 | E02 | `A/routers/chat_stream.py:151–157,574–595` 缓存入口已排除画像、已有启用 Memory、多轮、未成年人等；缓存写入使用入口 cacheable 和 `completion_tokens=len(answer)`。`C/cache/answer_cache.py:107–151` key 包含模型部分指纹、kb_version，填充锁仅进程内。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
 | E03 | `W/export.py:255–287` 原始文件 bytes 先累积到 source_files，再 BytesIO 构造整个 ZIP。`A/uploads.py:23–40` 有分块限量但最终仍全量 bytes；限量可控不等于峰值内存可忽略。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
@@ -71,7 +71,7 @@
 | E07 | `A/ratelimit.py` 用户 token bucket；每实例并发不等于全局模型配额。 | 进程/等待/供应商门控已存在，拒绝超限与取消回收验证通过 | 已完成无需改 | 保留既有实现，只有测试/记录 | test_runtime_resources及S1边界、S3 dsh_runtime | 4220450；分布式公平/全局硬配额/5000并发无规模证据，延期；不宣称生产吞吐 |
 | E08 | `W/cleanup_outbox.py:208–584` 已有 SKIP LOCKED、租约、心跳、claim token、退避与进度。 | SKIP LOCKED/租约/心跳/claim token/退避/进度已存在，旧claim不能最终标记 | 已完成无需改 | 保留既有实现，只有测试/记录 | test_cleanup_outbox与test_cleanup_progress单元/真实PG | 4220450；claim UUID不构成外部系统单调fencing；幂等删除最终一致 |
 | F01 | `A/registration_invites.py`, `email_verification.py`, `captcha.py`, `emailer.py`, `routers/auth.py` 注册/邮件/邀请码/找回密码 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| F02 | `A/model_credentials.py`, `routers/settings.py`, `C/gateway/openai_gateway.py:_resolve_credential` | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
+| F02 | `A/model_credentials.py`, `routers/settings.py`, `C/gateway/openai_gateway.py:_resolve_credential` | 当前BYOK AAD/用户隔离、固定地址、显式平台fallback与attempt标记 | 已完成无需改 | 保留授权契约，S5按真实attempt结算 | model_credentials/byok/provider与integration回归 | 密钥轮换仍需离线重加密，无自动key ring |
 | F03 | `A/routers/kb.py`, `A/kb_kc_graph.py`, `A/kc_hierarchy.py`, `W/kc_bootstrap.py`, `C/kc/*` | 稳定KC ID/课程隔离/DAG/重建已存在；评分发布重新校验当前课程KC | 已完成无需改 | 保留KC架构，复用规范化与当前授权验证 | unit KC/bootstrap/kb_kc_graph/quiz_kc_scope；integration quiz_kc_loop/kb_kc_graph_endpoint | S4提交；没有增加KC合并新功能，未知历史节点保留引用边界 |
 | F04 | `A/plan_concepts.py`, `plan_adjust.py`, `routers/plans.py` | goal_only/course_bound、稳定任务ID/先修锁/版本调整/完成任务约束已有 | 已完成无需改 | 保留plan_concepts/plan_adjust，评分pending不完成任务 | plan_concepts_endpoint、plan_reinforcement_evidence、S2 publication | S4提交；纠正后的未来推荐使用新证据，不自动重排确认Plan |
 | F05 | `A/routers/resources.py`, `W/resources.py`, `A/routers/assessments.py`, `ocr_confidence.py` | OCR/资料核验、题目编辑与历史作答限制、跨资源隔离已有 | 已完成无需改 | 保留ResourceQuestion/Assessment业务核验契约，不新增识题或评分框架 | learning_resources、error_imports、resource相关既有集成 | S4提交；真实OCR/模型质量未重测；未核验数据不作正式证据 |

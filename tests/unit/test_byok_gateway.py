@@ -92,7 +92,7 @@ async def test_user_text_uses_request_scoped_key_and_skips_platform_budget(monke
     assert result.cost_cny == 0
     assert _Client.calls == ["user-key"]
     assert guard.prechecks == []
-    assert guard.settles == 1
+    assert guard.settles == 0  # User-owned attempts do not settle platform budget.
     assert events[0].credential_source == "user"
     assert events[0].platform_billed_cost_cny == 0
 

@@ -6,6 +6,7 @@ from dataclasses import replace
 from time import perf_counter
 from urllib.parse import urlparse
 
+import httpx
 from openai import (
     AsyncOpenAI,
 )
@@ -136,13 +137,26 @@ class OpenAIGateway(
     # ---------- public API ----------
 
     async def chat(self, req: ChatRequest) -> ChatResult:
+        from .accounting import ProviderScope
         from .provider_quota import get_model_admission
 
+        req = replace(req, _provider_scope=ProviderScope())
         try:
             async with get_model_admission(self._s).slot(), asyncio.timeout(self._s.gateway_request_timeout_seconds):
-                return await self._chat_request(req)
+                result = await self._chat_request(req)
+                if req._provider_scope.fatal_error is not None:
+                    raise req._provider_scope.fatal_error
+                return result
         except TimeoutError as exc:
-            raise GatewayError("UPSTREAM_TIMEOUT", "模型请求超时，请稍后重试") from exc
+            error = GatewayError("UPSTREAM_TIMEOUT", "模型请求超时，请稍后重试")
+            error.provider_attempts = req._provider_scope.summary()
+            raise error from exc
+        except BaseException as exc:
+            if req._provider_scope.fatal_error is not None and exc is not req._provider_scope.fatal_error:
+                req._provider_scope.fatal_error.provider_attempts = req._provider_scope.summary()
+                raise req._provider_scope.fatal_error from exc
+            exc.provider_attempts = req._provider_scope.summary()
+            raise
 
     async def _chat_request(self, req: ChatRequest) -> ChatResult:
         visual_request = self._is_visual_request(req)
@@ -222,8 +236,10 @@ class OpenAIGateway(
         return result
 
     async def stream_chat(self, req: ChatRequest) -> AsyncIterator[StreamDelta | ChatResult]:
+        from .accounting import ProviderScope
         from .provider_quota import get_model_admission
 
+        req = replace(req, _provider_scope=ProviderScope())
         try:
             async with get_model_admission(self._s).slot():
                 loop = asyncio.get_running_loop()
@@ -242,6 +258,8 @@ class OpenAIGateway(
                                 item = await anext(inner)
                         except StopAsyncIteration:
                             break
+                        if req._provider_scope.fatal_error is not None:
+                            raise req._provider_scope.fatal_error
                         yield item
                 except BaseException as exc:
                     primary_error = exc
@@ -254,7 +272,15 @@ class OpenAIGateway(
                             raise
                         log.error("gateway_stream_cleanup_failed", error_type=type(cleanup).__name__)
         except TimeoutError as exc:
-            raise GatewayError("UPSTREAM_TIMEOUT", "模型请求超时，请稍后重试") from exc
+            error = GatewayError("UPSTREAM_TIMEOUT", "模型请求超时，请稍后重试")
+            error.provider_attempts = req._provider_scope.summary()
+            raise error from exc
+        except BaseException as exc:
+            if req._provider_scope.fatal_error is not None and exc is not req._provider_scope.fatal_error:
+                req._provider_scope.fatal_error.provider_attempts = req._provider_scope.summary()
+                raise req._provider_scope.fatal_error from exc
+            exc.provider_attempts = req._provider_scope.summary()
+            raise
 
     async def _stream_request(self, req: ChatRequest) -> AsyncIterator[StreamDelta | ChatResult]:
         visual_request = self._is_visual_request(req)
@@ -393,6 +419,11 @@ class OpenAIGateway(
         except Exception:  # noqa: BLE001 — 预算预检故障不阻断业务, 只记日志
             log.exception("budget_precheck_failed_open")
             return req, None
+        if reserved_tier is not None:
+            from .accounting import ProviderScope
+            if req._provider_scope is None:
+                req = replace(req, _provider_scope=ProviderScope())
+            req._provider_scope.tickets.append(reserved_tier)
         if verdict == "cheap" and apply_soft_downgrade:
             cap = self._s.budget_cheap_max_tokens
             max_tokens = min(req.max_tokens, cap) if req.max_tokens else cap
@@ -407,7 +438,11 @@ class OpenAIGateway(
         return req, reserved_tier
 
     async def _refund_reservation(self, req: ChatRequest, reserved_tier: BudgetReservation | str | None) -> None:
-        """调用彻底失败时返还 precheck 的预扣额 (settle 收到零成本事件即整额返还)。"""
+        """Refund an unused precheck only; physical attempts own their settlement."""
+        from .accounting import ticket_key
+
+        if req._provider_scope and ticket_key(reserved_tier) in req._provider_scope.handled_tickets:
+            return
         if self._guard is None or reserved_tier is None:
             return
         refund_event = UsageEvent(
@@ -429,11 +464,19 @@ class OpenAIGateway(
         except Exception:  # noqa: BLE001 — 返还失败只记日志 (方向是多扣, 安全侧)
             log.exception("budget_refund_failed")
 
+    @staticmethod
+    def _local_http_client(base_url):
+        host = urlparse(base_url).hostname
+        if host in {"localhost", "127.0.0.1", "::1"}:
+            return {"http_client": httpx.AsyncClient(trust_env=False)}
+        return {}
+
     def _client(self, tier: Tier) -> AsyncOpenAI:
         if tier not in self._clients:
             cfg = self._s.tier(tier.value)
             self._clients[tier] = AsyncOpenAI(
                 api_key=cfg.api_key or "missing-key",
+                **self._local_http_client(cfg.base_url),
                 base_url=cfg.base_url,
                 timeout=self._s.gateway_timeout_seconds,
                 max_retries=0,  # retries are ours (tenacity), not the SDK's
@@ -445,6 +488,7 @@ class OpenAIGateway(
         if candidate.id not in self._candidate_clients:
             self._candidate_clients[candidate.id] = AsyncOpenAI(
                 api_key=candidate.api_key or "missing-key",
+                **self._local_http_client(candidate.base_url),
                 base_url=candidate.base_url,
                 timeout=self._s.gateway_timeout_seconds,
                 max_retries=0,
@@ -455,6 +499,7 @@ class OpenAIGateway(
         """Create a request-scoped client; never cache plaintext user keys."""
         return AsyncOpenAI(
             api_key=credential.api_key,
+            **self._local_http_client(credential.base_url),
             base_url=credential.base_url,
             timeout=self._s.gateway_timeout_seconds,
             max_retries=0,

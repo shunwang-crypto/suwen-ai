@@ -212,7 +212,7 @@ class Settings(BaseSettings):
     agent_collaboration_enabled: bool = True
     agent_collaboration_max_agents: int = Field(default=8, ge=3)
     agent_collaboration_max_parallel: int = Field(default=3, ge=1)
-    agent_collaboration_max_calls: int = Field(default=96, ge=12)
+    agent_collaboration_max_calls: int = Field(default=96, ge=1)
     agent_collaboration_max_cost_cny: float = Field(default=3.0, gt=0)
     agent_collaboration_max_revisions: int = Field(default=2, ge=0)
     agent_collaboration_timeout_seconds: float = Field(default=360.0, gt=0)

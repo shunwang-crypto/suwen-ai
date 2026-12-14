@@ -171,6 +171,9 @@ async def test_visual_json_activities_meter_transcription_and_structuring_indepe
     )
     for activity in ("activity-1", "activity-2"):
         await gateway.chat(replace(visual_request, billing_reference=activity))
+    pending = [event for event in events if event.usage_status == "pending"]
+    events = [event for event in events if event.usage_status == "actual"]
+    assert {event.settlement_id for event in pending} == {event.settlement_id for event in events}
     assert len(FakeProvider.calls) == len(events) == 4
     assert len({event.billing_reference for event in events}) == 4
     assert all(event.request_id == "request-1" for event in events)

@@ -239,7 +239,7 @@ def test_budget_exceeded_becomes_429_with_retry_after():
 class _FakeStreamClient:
     """伪 AsyncOpenAI: 产出 N 个 delta chunk 的流 (无 usage 帧, 模拟中断前形态)。"""
 
-    def __init__(self, deltas: list[str]):
+    def __init__(self, deltas: list[str], final_usage=None):
         from types import SimpleNamespace
 
         async def create(**kwargs):
@@ -249,6 +249,9 @@ class _FakeStreamClient:
                         usage=None,
                         choices=[SimpleNamespace(delta=SimpleNamespace(content=d))],
                     )
+
+                if final_usage is not None:
+                    yield SimpleNamespace(usage=final_usage, choices=[])
 
             return gen()
 
@@ -288,15 +291,21 @@ async def test_stream_client_disconnect_still_settles_usage(tmp_path, monkeypatc
     assert [d.text for d in got] == ["泰勒", "公式"]
     await stream.aclose()  # 客户端断开 -> GeneratorExit 进生成器
 
+    assert len(events) == 2  # Prepared attempt and unknown final usage.
+    assert events[0].usage_status == "pending"
+    assert events[0].settlement_id == events[1].settlement_id
+    events = events[1:]
     assert len(events) == 1  # 部分消耗照样结算, 不再漏计费
     e = events[0]
-    assert e.mode == "live"
+    assert e.mode == "usage_unknown"
     assert e.feature == "qa_generate"
-    assert e.prompt_tokens > 0 and e.completion_tokens > 0  # 估算 token
-    assert e.cost_cny > 0
+    assert e.prompt_tokens == e.completion_tokens == 0  # No final usage frame.
+    assert e.cost_cny == 0 and e.usage_status == "unknown"
 
 
 async def test_stream_full_consumption_settles_exactly_once(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
     from eduagents_core.gateway import ChatMessage, ChatRequest, UsageEvent
     from eduagents_core.gateway.openai_gateway import OpenAIGateway
 
@@ -312,7 +321,7 @@ async def test_stream_full_consumption_settles_exactly_once(tmp_path, monkeypatc
         standard_api_key="fake-key",
     )
     gw = OpenAIGateway(settings, usage_sink=sink)
-    monkeypatch.setattr(gw, "_client", lambda tier: _FakeStreamClient(["完整", "回答"]))
+    monkeypatch.setattr(gw, "_client", lambda tier: _FakeStreamClient(["完整", "回答"], SimpleNamespace(prompt_tokens=2, completion_tokens=1)))
     req = ChatRequest(
         messages=(ChatMessage(role="user", content="什么是泰勒公式?"),),
         tier=Tier.standard,
@@ -321,6 +330,10 @@ async def test_stream_full_consumption_settles_exactly_once(tmp_path, monkeypatc
     )
     items = [item async for item in gw.stream_chat(req)]
     assert items[-1].text == "完整回答"
+    assert len(events) == 2
+    assert events[0].usage_status == "pending"
+    assert events[0].settlement_id == events[1].settlement_id
+    events = events[1:]
     assert len(events) == 1  # 正常跑完只结算一次, finally 不重复结算
 
 
@@ -338,3 +351,37 @@ def test_new_error_codes_have_chinese_envelope():
         body = resp.json()
         assert body["code"] == code
         assert body["message"] != code  # 不再显示英文裸码
+
+
+async def test_retry_attempt_cannot_bypass_budget_denial():
+    from types import SimpleNamespace
+
+    from eduagents_core.gateway import ChatMessage, ChatRequest
+    from eduagents_core.gateway.accounting import ProviderScope
+    from eduagents_core.gateway.provider_calls import ProviderCallsMixin
+
+    denied = BudgetExceeded()
+
+    class Guard:
+        async def reserve(self, *args):
+            raise denied
+
+    class Gateway(ProviderCallsMixin):
+        _s = Settings(_env_file=None)
+        _guard = Guard()
+        _sink = None
+
+    called = False
+
+    async def create(**kwargs):
+        nonlocal called
+        called = True
+
+    gateway = Gateway()
+    request = ChatRequest((ChatMessage("user", "data"),), _provider_scope=ProviderScope())
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with pytest.raises(BudgetExceeded):
+        await gateway._provider_completion(client, billing_request=request, billing_config=gateway._s.tier("standard"),
+            model="test", messages=[{"role": "user", "content": "data"}], max_tokens=16)
+    assert not called
+    assert request._provider_scope.fatal_error is denied

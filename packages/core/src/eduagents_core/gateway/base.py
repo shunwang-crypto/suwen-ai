@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal, Protocol
 
@@ -98,6 +98,7 @@ class ChatRequest:
     billing_reference: str = ""
     # Optional decoder constraint for local models that support structured outputs.
     response_schema: dict[str, Any] | None = None
+    _provider_scope: Any = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -150,6 +151,10 @@ class ChatResult:
     tool_calls: tuple[dict[str, Any], ...] = ()
     reasoning_content: str | None = None
 
+    provider_attempts: tuple[dict, ...] = ()
+    usage_status: str = "legacy"
+    token_count_kind: str = "legacy"
+
 
 @dataclass
 class StreamDelta:
@@ -179,6 +184,8 @@ class UsageEvent:
     billing_reference: str = ""
 
     settlement_id: str = ""
+    usage_status: str = "legacy"
+    provider_attempt_number: int = 0
 
 
 UsageSink = Callable[[UsageEvent], Awaitable[bool | None]]

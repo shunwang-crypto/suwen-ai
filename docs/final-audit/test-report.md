@@ -112,3 +112,18 @@ Web：apps/web中`npm run test:unit -- components/quiz/__tests__/pending-grading
 开发中失败保留：first-regression.log 13 passed/2 failed（旧并发相同结果断言、旧事务失败全删断言），已用事务外等待保留原并发重放契约，证据失败改为保留pending与缓存评分并检验模型调用1次；full-regression.log 80 passed/1 failed（旧元认知测试静默接受重复题），改为422零写入后验证合法单题/用户隔离；final-races.log 12 passed/3 failed（一次误把断言补充放进公共登录helper），已按当前Git版本恢复helper、仅改对应测试，重跑15项及完整84项通过。Ruff的一次unused variable、一次zip strict、一次import排序已纠正。未删除测试或放宽权限。
 
 既有S0/S1/S2/S3基线保持可追踪。本阶段不宣称评分质量、学习收益或生产性能提高；代价是主观评分多次短PG事务换取锁释放与可恢复提交。已缓存评分的证据失败恢复0额外模型调用；PG评分缓存写失败/供应商未知响应仍可能重复调用，S5继续核查费用。旧题目无历史快照、旧BKT顺序/结果无法核实、已复习FSRS与确认Plan如何人工撤销是明确保留边界。
+
+## S5 网关与费用
+
+项目Python3.12.13、真实一次性PG18.4/Redis、本地aiohttp Provider；控制模型、0真实支付/SMTP/供应商费用。
+
+- `python -m pytest` 预算、钱包、路由、BYOK、成本与Team阶段单元回归：退出0，120 passed、5 warnings，59.71秒；`/tmp/suwen-final-s5-unit-stage-accepted.log`。
+- `INTEGRATION=1 python -m pytest tests/integration/test_billing_flow.py tests/integration/test_model_credentials_flow.py tests/integration/test_agent_collaboration.py -q`：退出0，32 passed、7 warnings，40.27秒；`/tmp/suwen-final-s5-integration-accepted.log`。
+- `INTEGRATION=1 MIGRATION_TESTS=1 python -m pytest tests/integration/test_final_billing.py tests/integration/test_migration_0050.py -q`：退出0，10 passed，9.76秒；`/tmp/suwen-final-s5-billing-accepted.log`。真实HTTP传输覆盖取消未知费用、重试、PG失败/响应丢失、Redis结算失败、双并发透支、注销与0050升级/回退。
+- `make docs-check lint compile migration-check`：退出0，head0050；`/tmp/suwen-final-s5-static.log`。
+
+修改前取消后的预扣从20降为0，真实复现1 failed（`/tmp/suwen-final-s5-reproduction.log`）。过程中旧Stub未提供usage导致已知/未知断言不匹配、provider传输连接受本机代理影响、旧钱包过期身份期望及Team流式结算断言已分别调整为明确的真实/未知状态与本地受控传输；开发日志保留在s5-first-regression/unit/wallet/team-stream等文件，不删除测试。
+
+新链路：ChatRequest→OpenAIGateway请求scope→每次ProviderCallsMixin→ProviderAttempt(pending稳定ID)→真实HTTP→actual/unknown→Redis结算/outbox与PG UsageLog/WalletLedger事务→故障回放。未知不当作0真实费用，返回费用/Token统计区分实际与估计。calls为任务硬计数，金额维持产品软额度；不声称任意故障Exactly-once。
+
+S5续接核验：`make test-unit TEST="tests/unit/test_cost_safety.py tests/unit/test_agent_collaboration.py tests/unit/test_byok_gateway.py tests/unit/test_provider_routing.py"`退出0，47 passed、3 warnings，52.47秒（handoff-regression.log）。新增真实Provider边界拒绝重试预算绕过，Provider未被调用。`make docs-check lint compile migration-check`退出0（handoff-static.log）。

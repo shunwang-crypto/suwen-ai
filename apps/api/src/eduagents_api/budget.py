@@ -21,7 +21,7 @@ settle 按实际成本与预扣差额结算 (delta 可负 = 返还); 调用失�
   now_fn 仅供测试注入固定时间, 生产不注入。
 
 admin 豁免 (100%~150% 区间): 默认经 users.role 查询 (plain_session, 非 RLS 表) +
-进程内 5 分钟缓存; 只在全局越限时才触发查询, 正常路径零 DB 开销。
+每次读取当前状态，无授权缓存; 只在全局越限时才触发查询, 正常路径零 DB 开销。
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ import uuid as _uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from time import monotonic
 from zoneinfo import ZoneInfo
 
 from eduagents_core.config import Settings
@@ -116,6 +115,7 @@ _MARK_UNKNOWN_LUA = """
 if redis.call('HGET', KEYS[1], 'status') == 'reserved' then
   redis.call('HSET', KEYS[1], 'status', 'usage_unknown')
   redis.call('ZADD', KEYS[3], ARGV[1], KEYS[1])
+  if KEYS[4] and ARGV[2] ~= '' then redis.call('HSET', KEYS[4], ARGV[3], ARGV[2]) end
 end
 redis.call('ZREM', KEYS[2], KEYS[1])
 """
@@ -146,8 +146,49 @@ async def replay_budget_usage(ctx):
 
     redis = ctx["redis"]
     now = int(datetime.now(UTC).timestamp())
-    for key in await redis.zrangebyscore(_PENDING_CALLS, "-inf", now - 3600, start=0, num=100):
-        await redis.eval(_MARK_UNKNOWN_LUA, 3, key, _PENDING_CALLS, _UNKNOWN_CALLS, now)
+    # Repair Redis settlement from the PG fact when Redis failed after a
+    # provider success. Active calls remain untouched; stale unknowns retain
+    # their prehold and durable outbox metadata.
+    from sqlalchemy import select
+
+    from .db import tenant_session
+    from .models import UsageLog
+
+    settings = ctx.get("settings")
+    guard = RedisBudgetGuard(redis, settings or Settings())
+    for key in await redis.zrange(_PENDING_CALLS, 0, 99):
+        raw = await redis.hget(key, "event")
+        if raw:
+            event = UsageEvent(**json.loads(raw))
+            try:
+                async with tenant_session(event.tenant_id) as session:
+                    row = await session.scalar(select(UsageLog).where(UsageLog.id == _uuid.UUID(event.settlement_id)))
+                    known = row is not None and row.usage_status in {"actual", "not_sent", "known_zero"}
+                    uncertain = row is not None and row.usage_status == "unknown"
+                    if known or uncertain:
+                        event.mode, event.usage_status = row.mode, row.usage_status
+                        event.prompt_tokens, event.completion_tokens = row.prompt_tokens, row.completion_tokens
+                        event.cost_cny, event.platform_billed_cost_cny = row.cost_cny, row.platform_billed_cost_cny
+                if known or uncertain:
+                    day, tier = await redis.hmget(key, "day", "tier")
+                    def decoded(value):
+                        return value.decode() if isinstance(value, bytes) else value
+                    ticket = BudgetReservation(event.settlement_id, decoded(day), decoded(tier))
+                    if known:
+                        await guard.settle(event, ticket)
+                    else:
+                        await guard.mark_unknown(event, ticket)
+                    continue
+            except Exception as exc:  # noqa: BLE001 - keep pending reconciliation observable
+                log.error("budget_pg_reconciliation_failed", error_type=type(exc).__name__)
+        score = await redis.zscore(_PENDING_CALLS, key)
+        if score is not None and score <= now - 3600:
+            if raw:
+                event.mode, event.usage_status = "usage_unknown", "unknown"
+                await redis.eval(_MARK_UNKNOWN_LUA, 4, key, _PENDING_CALLS, _UNKNOWN_CALLS, _USAGE_OUTBOX,
+                                 now, json.dumps(asdict(event)), event.settlement_id)
+            else:
+                await redis.eval(_MARK_UNKNOWN_LUA, 3, key, _PENDING_CALLS, _UNKNOWN_CALLS, now)
     cursor = 0
     while True:
         cursor, rows = await redis.hscan(_USAGE_OUTBOX, cursor=cursor, count=50)
@@ -195,19 +236,11 @@ async def purge_budget_calls(redis, tenant_id: str) -> None:
             return
 
 
-# admin 角色进程内缓存: user_id -> (记录时刻 monotonic, is_admin)
-_ADMIN_CACHE: dict[str, tuple[float, bool]] = {}
-_ADMIN_CACHE_TTL = 300.0
-
-
 async def _lookup_is_admin(user_id: str) -> bool:
     """users.role == 'admin' 查询 (users 非 RLS 表, plain_session)。
 
     查询失败按非 admin 处理 (拒绝方向, 安全侧)。仅在全局预算越限时被调用。
     """
-    cached = _ADMIN_CACHE.get(user_id)
-    if cached is not None and monotonic() - cached[0] < _ADMIN_CACHE_TTL:
-        return cached[1]
     is_admin = False
     try:
         from sqlalchemy import select
@@ -216,13 +249,10 @@ async def _lookup_is_admin(user_id: str) -> bool:
         from .models import User
 
         async with plain_session() as session:
-            role = await session.scalar(
-                select(User.role).where(User.id == _uuid.UUID(user_id))
-            )
-        is_admin = role == "admin"
+            row = (await session.execute(select(User.role, User.status).where(User.id == _uuid.UUID(user_id)))).one_or_none()
+        is_admin = row is not None and row.role == "admin" and row.status == "active"
     except Exception:  # noqa: BLE001 — 查不到/DB 抖动一律按非 admin (拒绝方向安全)
         log.exception("budget_admin_lookup_failed")
-    _ADMIN_CACHE[user_id] = (monotonic(), is_admin)
     return is_admin
 
 
@@ -361,7 +391,7 @@ class RedisBudgetGuard:
         delta = actual_micro - reserved_micro
         if ticket:
             payload = ""
-            if event.mode != "error" and event.tenant_id and event.user_id:
+            if (event.mode != "error" or event.usage_status != "legacy") and event.tenant_id and event.user_id:
                 event.settlement_id = ticket.id
                 payload = json.dumps(asdict(event))
             await self._redis.eval(
@@ -392,6 +422,25 @@ class RedisBudgetGuard:
         pipe.incrbyfloat(gkey, delta)
         pipe.expire(gkey, KEY_TTL_SECONDS)
         await pipe.execute()
+
+    async def note_attempt(self, event, ticket):
+        if not isinstance(ticket, BudgetReservation):
+            return False
+        payload = json.dumps(asdict(event))
+        return bool(await self._redis.eval("""
+            if redis.call('HGET', KEYS[1], 'status') ~= 'reserved' then return 0 end
+            redis.call('HSET', KEYS[1], 'event', ARGV[1]); return 1
+            """, 1, f"budget:call:{ticket.id}", payload))
+
+    async def mark_unknown(self, event, ticket):
+        if not isinstance(ticket, BudgetReservation):
+            return
+        await self._redis.eval(_MARK_UNKNOWN_LUA, 4, f"budget:call:{ticket.id}", _PENDING_CALLS,
+            _UNKNOWN_CALLS, _USAGE_OUTBOX, int(datetime.now(UTC).timestamp()), json.dumps(asdict(event)), ticket.id)
+
+    async def ack_usage(self, event):
+        if event.settlement_id:
+            await self._redis.hdel(_USAGE_OUTBOX, event.settlement_id)
 
 
 def create_budget_guard(redis, settings: Settings) -> RedisBudgetGuard:

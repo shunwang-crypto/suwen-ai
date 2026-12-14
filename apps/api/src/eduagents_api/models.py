@@ -1268,6 +1268,8 @@ class UsageLog(Base):
     cost_cny: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="live")
+    usage_status: Mapped[str] = mapped_column(String(16), nullable=False, default="legacy", server_default="legacy")
+    provider_attempt_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # Explicit audit split: user-owned provider cost is never a platform
     # wallet charge; platform fallback/vision remain platform-billed.
     credential_source: Mapped[str] = mapped_column(

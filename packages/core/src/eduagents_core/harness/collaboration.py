@@ -15,6 +15,9 @@ import uuid
 from dataclasses import replace
 
 from ..gateway.base import BudgetExceeded, ChatResult, GatewayError
+from ..logging import get_logger
+
+log = get_logger("agent_collaboration")
 
 ROLES = {"researcher", "planner", "reviewer"}
 CONFIRMED_PLAN_NAME = "confirmed-plan"
@@ -30,6 +33,9 @@ class TeamBudgetGateway:
         self.gateway, self.settings = gateway, settings
         self.checkpoint = checkpoint
         self.budget = state.setdefault("team_budget", {"calls": 0, "cost_cny": 0.0, "tokens": 0})
+        self.budget.setdefault("provider_attempts", 0)
+        self.budget.setdefault("unknown_attempts", 0)
+        self.budget["inflight"] = 0  # Old processes do not resume their in-flight calls.
         self.lock = asyncio.Lock()
 
     async def reserve(self):
@@ -37,28 +43,60 @@ class TeamBudgetGateway:
             if self.budget["calls"] >= self.settings.agent_collaboration_max_calls or self.budget["cost_cny"] >= self.settings.agent_collaboration_max_cost_cny:
                 raise BudgetExceeded("本次协作任务的模型预算已用完")
             self.budget["calls"] += 1
+            self.budget["inflight"] += 1
             if self.checkpoint is not None:
-                await self.checkpoint()
+                try:
+                    await self.checkpoint()
+                except BaseException:
+                    self.budget["inflight"] -= 1
+                    raise
 
     async def account(self, result):
         async with self.lock:
-            self.budget["cost_cny"] += result.cost_cny
-            self.budget["tokens"] += result.prompt_tokens + result.completion_tokens
+            attempts = getattr(result, "provider_attempts", ())
+            self.budget["provider_attempts"] += sum(item.get("invoked", True) for item in attempts)
+            self.budget["unknown_attempts"] += sum(item["status"] == "unknown" for item in attempts)
+            self.budget["cost_cny"] += sum(item["cost_cny"] for item in attempts) if attempts else result.cost_cny
+            self.budget["tokens"] += sum(item["prompt_tokens"] + item["completion_tokens"] for item in attempts) if attempts else result.prompt_tokens + result.completion_tokens
             if self.checkpoint is not None:
                 await self.checkpoint()
 
     async def chat(self, request):
         await self.reserve()
-        result = await self.gateway.chat(request)
-        await self.account(result)
-        return result
+        accounted = False
+        try:
+            result = await self.gateway.chat(request)
+            accounted = True
+            await self.account(result)
+            return result
+        except BaseException as exc:
+            if not accounted and getattr(exc, "provider_attempts", ()):
+                try:
+                    await self.account(ChatResult("", "", "", 0, 0, 0, 0, "error", provider_attempts=exc.provider_attempts))
+                except Exception as secondary:  # noqa: BLE001 - keep primary provider/cancellation error
+                    log.error("team_error_account_failed", error_type=type(secondary).__name__)
+            raise
+        finally:
+            self.budget["inflight"] = max(0, self.budget["inflight"]-1)
 
     async def stream_chat(self, request):
         await self.reserve()
-        async for result in self.gateway.stream_chat(request):
-            if isinstance(result, ChatResult):
-                await self.account(result)
-            yield result
+        accounted = False
+        try:
+            async for result in self.gateway.stream_chat(request):
+                if isinstance(result, ChatResult):
+                    accounted = True
+                    await self.account(result)
+                yield result
+        except BaseException as exc:
+            if not accounted and getattr(exc, "provider_attempts", ()):
+                try:
+                    await self.account(ChatResult("", "", "", 0, 0, 0, 0, "error", provider_attempts=exc.provider_attempts))
+                except Exception as secondary:  # noqa: BLE001 - preserve primary error
+                    log.error("team_error_account_failed", error_type=type(secondary).__name__)
+            raise
+        finally:
+            self.budget["inflight"] = max(0, self.budget["inflight"]-1)
 
 
 class AgentCollaboration:

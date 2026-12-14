@@ -178,6 +178,7 @@ class GatewayLiveCallsMixin:
             with attempt:
                 await self._faults.apply(candidate.id, candidate.base_url)
                 resp = await self._provider_completion(self._candidate_client(candidate),
+                    billing_request=req, billing_config=candidate, provider=candidate.provider, free=candidate.free,
                     **self._completion_kwargs(req, TierConfig(model=candidate.model), candidate)
                 )
         usage = resp.usage
@@ -221,6 +222,7 @@ class GatewayLiveCallsMixin:
             with attempt:
                 await self._faults.apply(candidate.id, candidate.base_url)
                 stream = await self._provider_completion(self._candidate_client(candidate),
+                    billing_request=req, billing_config=candidate, provider=candidate.provider, free=candidate.free,
                     stream=True,
                     stream_options={"include_usage": True},
                     **self._completion_kwargs(req, TierConfig(model=candidate.model), candidate),
@@ -235,7 +237,7 @@ class GatewayLiveCallsMixin:
         ):
             with attempt:
                 await self._faults.apply(tier.value, cfg.base_url)
-                return await self._provider_completion(self._client(tier), stream=True,
+                return await self._provider_completion(self._client(tier), billing_request=req, billing_config=cfg, stream=True,
                     stream_options={"include_usage": True}, **self._completion_kwargs(req, cfg))
 
     @staticmethod
@@ -599,6 +601,7 @@ class GatewayLiveCallsMixin:
                 # _RETRYABLE 里的 APIConnectionError -> 重试→熔断→降级链完整可演示。
                 await self._faults.apply(tier.value, cfg.base_url)
                 resp = await self._provider_completion(self._client(tier),
+                    billing_request=req, billing_config=cfg,
                     **self._completion_kwargs(req, cfg)
                 )
         usage = resp.usage
@@ -650,6 +653,7 @@ class GatewayLiveCallsMixin:
                 with attempt:
                     await self._faults.apply(tier.value, credential.base_url)
                     resp = await self._provider_completion(client,
+                        billing_request=req, billing_config=cfg, credential_source="user", provider=credential.provider,
                         **self._completion_kwargs(req, cfg)
                     )
             usage = resp.usage
@@ -801,6 +805,7 @@ class GatewayLiveCallsMixin:
                     with attempt:
                         await self._faults.apply(req.tier.value, credential.base_url)
                         stream = await self._provider_completion(client,
+                        billing_request=req, billing_config=cfg, credential_source="user", provider=credential.provider,
                             stream=True,
                             stream_options={"include_usage": True},
                             **self._completion_kwargs(req, cfg),
@@ -1098,6 +1103,15 @@ class GatewayLiveCallsMixin:
         reserved_tier: BudgetReservation | str | None = None,
         billing_reference: str | None = None,
     ) -> None:
+        if req._provider_scope and req._provider_scope.attempts:
+            attempts = req._provider_scope.summary()
+            result.provider_attempts = attempts
+            result.usage_status = "unknown" if any(item["status"] == "unknown" for item in attempts) else attempts[-1]["status"]
+            result.token_count_kind = "actual" if attempts[-1]["status"] == "actual" else "estimated" if result.prompt_tokens or result.completion_tokens else "unknown"
+            result.cost_cny = sum(item["cost_cny"] for item in attempts)
+            result.platform_billed_cost_cny = result.cost_cny
+            observe_generation(self._s, req, result)
+            return  # Each physical attempt already has its own durable settlement.
         event = UsageEvent(
             request_id=req.request_id,
             tenant_id=req.tenant_id,

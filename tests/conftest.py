@@ -61,6 +61,9 @@ if _test_milvus_uri:
     os.environ["MILVUS_TOKEN"] = os.getenv("EDUAGENTS_TEST_MILVUS_TOKEN", "")
 os.environ["QDRANT_LOCAL_PATH"] = os.path.join(_tmp_root, "qdrant")
 os.environ["LOCAL_STORAGE_DIR"] = os.path.join(_tmp_root, "objects")
+os.environ["GATEWAY_CASSETTE_DIR"] = os.path.join(_tmp_root, "cassettes")
+for _trace_key in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST"):
+    os.environ[_trace_key] = ""
 
 sys.path.insert(0, os.path.dirname(__file__))
 

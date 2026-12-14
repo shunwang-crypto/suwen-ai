@@ -149,6 +149,9 @@ def observe_generation(settings: Settings, req: ChatRequest, result: ChatResult)
         metadata = {
             "feature": req.feature,
             "mode": result.mode,
+            "usage_status": result.usage_status,
+            "token_count_kind": result.token_count_kind,
+            "provider_attempts": list(result.provider_attempts),
             "requested_tier": req.tier.value,
             "used_tier": result.tier,
             "route": result.route,

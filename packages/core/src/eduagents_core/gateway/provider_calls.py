@@ -6,6 +6,7 @@ import time
 
 from ..logging import get_logger
 from ..runtime_resources import metrics
+from .accounting import ProviderAttempt, failure_status
 from .base import GatewayError
 from .capacity import declared_model_limits, validate_completion
 from .provider_quota import get_provider_limiter, settle_provider_reservation
@@ -20,9 +21,10 @@ async def _settle(reservation, usage=None):
 
 
 class MeteredStream:
-    def __init__(self, stream, reservation, started):
+    def __init__(self, stream, reservation, started, accounting=None):
         self.stream, self.reservation, self.started = stream, reservation, started
         self.iterator = stream.__aiter__()
+        self.accounting = accounting
         self.usage = None
         self.closed = False
         self.touched = time.perf_counter()
@@ -68,6 +70,8 @@ class MeteredStream:
             if close is not None:
                 await close()
         finally:
+            if self.accounting is not None:
+                await self.accounting.finish("actual" if self.usage is not None else "unknown", self.usage)
             await _settle(self.reservation, self.usage)
             metrics.observe("provider_latency", (time.perf_counter() - self.started) * 1000)
             if self.usage:
@@ -78,7 +82,10 @@ class MeteredStream:
 
 
 class ProviderCallsMixin:
-    async def _provider_completion(self, client, **kwargs):
+    async def _provider_completion(self, client, *, billing_request=None, billing_config=None,
+                                   credential_source="platform", provider="platform", free=False, **kwargs):
+        if billing_request is not None and billing_request._provider_scope and billing_request._provider_scope.fatal_error:
+            raise billing_request._provider_scope.fatal_error
         estimated_input = validate_completion(self._s, kwargs)
         limiter = get_provider_limiter()
         if self._s.provider_rate_limits and limiter is None:
@@ -93,8 +100,15 @@ class ProviderCallsMixin:
             api_key=str(getattr(client, "api_key", "")), model=kwargs.get("model", ""),
             input_tokens=estimated_input, max_output_tokens=output_budget) if limiter else None
         started = time.perf_counter()
-        metrics.increment("provider_requests")
+        accounting = None
+        if billing_request is not None and billing_request._provider_scope is not None:
+            accounting = ProviderAttempt(self, billing_request, billing_config, model=kwargs.get("model", ""),
+                source=credential_source, provider=provider, free=free)
         try:
+            if accounting is not None:
+                await accounting.begin()
+                accounting.sent = True
+            metrics.increment("provider_requests")
             response = await client.chat.completions.create(**kwargs)
         except BaseException as exc:
             if getattr(exc, "status_code", None) == 429:
@@ -105,12 +119,16 @@ class ProviderCallsMixin:
                     except Exception:
                         log.exception("provider_cooldown_failed")
             metrics.increment("provider_failed")
+            if accounting is not None:
+                await accounting.finish(failure_status(exc, accounting.sent))
             await _settle(reservation)
             metrics.observe("provider_latency", (time.perf_counter() - started) * 1000)
             raise
         if kwargs.get("stream"):
-            return MeteredStream(response, reservation, started)
+            return MeteredStream(response, reservation, started, accounting)
         usage = getattr(response, "usage", None)
+        if accounting is not None:
+            await accounting.finish("actual" if usage is not None else "unknown", usage)
         await _settle(reservation, usage)
         metrics.increment("provider_success")
         if usage:

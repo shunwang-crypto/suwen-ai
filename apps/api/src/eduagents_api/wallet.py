@@ -474,6 +474,15 @@ class WalletBudgetGuard:
     async def settle(self, event: UsageEvent, reserved_tier: str | None = None) -> None:
         await self._inner.settle(event, reserved_tier)
 
+    async def note_attempt(self, event, ticket):
+        return await self._inner.note_attempt(event, ticket)
+
+    async def mark_unknown(self, event, ticket):
+        return await self._inner.mark_unknown(event, ticket)
+
+    async def ack_usage(self, event):
+        return await self._inner.ack_usage(event)
+
 
 def get_wallet_service() -> WalletService:
     """按当前 Settings 构造 (无进程级缓存: 测试 cache_clear 后立即生效, 构造成本可忽略)。"""
