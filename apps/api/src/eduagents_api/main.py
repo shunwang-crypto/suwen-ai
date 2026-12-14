@@ -68,6 +68,8 @@ log = get_logger("app")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    if settings.vector_store_backend != "milvus":
+        raise RuntimeError("API requires Milvus; legacy vector tools must run offline")
     # 修正#2: prod 弱/默认 JWT secret 启动即炸, 不给"忘了改"留活路
     assert_production_secrets(settings)
     # 公开注册必须能真正投递邮箱验证码；否则启动失败，不得静默切换到开发替身。

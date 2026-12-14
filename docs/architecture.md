@@ -200,11 +200,11 @@ flowchart LR
 时抛出 `RetrievalError`；Sparse 开关关闭后仍只执行原 Dense 链路。RRF、Rerank、权限过滤和四阶段
 debug 列表保持原设计。`retrieval_parallel=False` 保留顺序执行以便配对测量。
 
-Qdrant 仅保留旧索引兼容，历史 TF 近似封装在其后端和回滚/评测工具中，Milvus 主链路不调用该编码器。
+Qdrant 仅保留离线迁移/历史评测兼容，正式依赖不包含该客户端；历史 TF 近似封装在隔离工具中，Milvus 主链路不调用该编码器。
 答案语义缓存使用独立 Dense-only Collection，迁移时可用 `MILVUS_ANSWER_CACHE_COLLECTION` 固定旧名称。
 
 见[容器部署步骤](development.md#依赖服务)启动 PostgreSQL、Redis 和 Milvus。API、Worker 和
-Web 各自运行。对象存储可按 `.env` 使用 MinIO 或文件系统。已有 Qdrant 部署可以继续连接旧索引并逐步迁移。
+Web 各自运行。对象存储可按 `.env` 使用 MinIO 或文件系统。旧 Qdrant 部署须冻结写入并完成离线复制后切换 Milvus；正式 API/Worker 显式拒绝旧后端。
 
 教育 Agent 使用 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 原生
 Python SDK 和运行时，固定版本 `0.2.2rc2`。DSH 拥有模型与工具循环、会话日志、恢复和
@@ -486,3 +486,12 @@ Next 不转发 incoming query，深链参数会丢失；需要查库才能确定
 | 班级任务、批量阅卷、成绩管理 | 计划中 | 需要班级与教师工作流数据模型 |
 
 接口和实体细节分别见 [API 契约](api-contract.md)与[数据模型](data-model.md)。
+
+
+## 历史入口与正式入口（S2）
+
+正式计划默认 Guided；显式 Single 保留作消融实验，Team 保留作可选协作，三者均使用原生 SDK。没有 `_architecture` 的合法历史待确认草案由宿主校验并直接发布，保留 Prompt Bundle，恢复不调用模型；未知旧原生归档用公开接口创建新 Session，保留业务 state。历史团队草案仍要求团队审查。
+
+`legacy-migration` 与 `legacy-vector` extras、`scripts/legacy/` 以及 `tests/legacy/` 仅用于已批准离线迁移。正常会话删除/账号注销使用静态 SQL 按合法 UUID 和 thread 前缀清理实际存在的旧表，无旧运行器导入；缺表与部分旧表均可处理，未知归属保留，`checkpoint_migrations` 不删除。Retention 在旧表存在时继续执行已有留存政策，不创建旧表。
+
+模型工具循环由固定 SDK `0.2.2rc2` 执行；Python 业务提交、HITL、权限和账本不构成第二套模型循环。正式主 CI 在 unit/integration 前启动独立 Milvus，迁移测试强制隔离 PG，不安装历史 extras。`qdrant_points` 等对外对账字段暂时作为旧客户端别名保留，其数据来自 Milvus，不代表旧后端可用。

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 
-import httpx
 from eduagents_core.logging import get_logger
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
@@ -61,22 +60,8 @@ async def _check_redis(request: Request) -> str:
         return f"error: {type(exc).__name__}"
 
 
-async def _check_qdrant(request: Request) -> str:
-    settings = request.app.state.settings
-    if settings.qdrant_local_path:
-        return "ok"  # 本地嵌入模式: 无服务端依赖
-    try:
-        async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT) as client:
-            resp = await client.get(f"{settings.qdrant_url.rstrip('/')}/healthz")
-        return "ok" if resp.status_code == 200 else f"error: HTTP {resp.status_code}"
-    except Exception as exc:  # noqa: BLE001
-        return f"error: {type(exc).__name__}"
-
-
 async def _check_vector_store(request: Request) -> str:
     settings = request.app.state.settings
-    if settings.vector_store_backend == "qdrant":
-        return await _check_qdrant(request)
     try:
         from eduagents_core.vectorstore.milvus_store import MilvusStore
 

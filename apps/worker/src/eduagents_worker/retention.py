@@ -3,7 +3,7 @@
 本地数据留存任务：
 - usage_log        > 180 天删 (可还原个人每日用量画像, 不长留);
 - mastery_log      > 730 天删 (学情审计流水, 保留 2 年);
-- checkpoints 三表 > 30 天删 (LangGraph 检查点, JSONB 明文含问答原文,
+- 旧 checkpoints 三表存在时 > 30 天删 (离线迁移前遗留检查点, JSONB 明文含问答原文,
   按 checkpoint->>'ts' 判龄; blobs/writes 无时间列, 随 thread 整体孤儿化后清);
 - feedback         closed 且 > 90 天删 (工单闭环后不留个人内容)。
 
@@ -154,6 +154,12 @@ async def purge_retention(ctx: dict, dry_run: bool = False) -> dict:
             try:
                 async with engine.begin() as conn:
                     await conn.execute(text("SELECT set_config('app.internal_cleanup', 'true', true)"))
+                    if name in {"checkpoints", "checkpoint_writes", "checkpoint_blobs"}:
+                        required = [name] if name == "checkpoints" else [name, "checkpoints"]
+                        present = [await conn.scalar(text("SELECT to_regclass(:table)"), {"table": f"public.{table}"}) for table in required]
+                        if not all(present):
+                            results[name] = 0
+                            continue
                     if dry_run:
                         n = int(await conn.scalar(text(count_sql), params) or 0)
                     else:

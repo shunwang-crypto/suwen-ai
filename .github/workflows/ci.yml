@@ -32,6 +32,9 @@ jobs:
       PY_ENV: ${{ github.workspace }}/.venv
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
+      EDUAGENTS_TEST_MILVUS_URI: http://127.0.0.1:19531
+      MILVUS_PORT: '19531'
+      MILVUS_MEMORY_LIMIT: 2560m
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -49,23 +52,17 @@ jobs:
           make install
       - name: Static checks
         run: make docs-check lint compile migration-check
+      - name: Start isolated Milvus
+        run: docker compose -p suwen-ci-vector -f compose.milvus.yml up -d --wait --wait-timeout 120
       - name: Unit tests
         run: make test-unit
       - name: Integration tests
         run: make test-integration
       - name: Migration regressions
-        run: |
-          "$PY_ENV/bin/python" -m pip install -e 'packages/core[legacy-migration]'
-          make test-migration TEST='tests/integration/test_migration_*.py'
-      - name: Milvus regressions
-        env:
-          MILVUS_PORT: '19531'
-          MILVUS_MEMORY_LIMIT: 2560m
-          EDUAGENTS_TEST_MILVUS_URI: http://127.0.0.1:19531
-        run: |
-          trap 'docker compose -p suwen-ci-vector -f compose.milvus.yml down --volumes' EXIT
-          docker compose -p suwen-ci-vector -f compose.milvus.yml up -d --wait --wait-timeout 120
-          make test-integration TEST='tests/unit/test_milvus_store.py tests/integration/test_org_kb.py tests/integration/test_lifecycle.py::test_doc_delete_bumps_kb_version_and_kills_cache tests/integration/test_lifecycle.py::test_account_deletion_wipes_all_tables'
+        run: make test-migration TEST='tests/integration/test_migration_*.py'
+      - name: Stop isolated Milvus
+        if: always()
+        run: docker compose -p suwen-ci-vector -f compose.milvus.yml down --volumes
 
   web:
     runs-on: ubuntu-latest

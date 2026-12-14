@@ -5,7 +5,7 @@
   TTL 24h。tier/completion_tokens 是在 payload 规格之上补充的字段: 命中时主线写
   usage_log(mode='cache', cost_cny=0, cached_tokens=completion_tokens, tier=原 tier),
   ops 面板按 tier 输出单价聚合估算"缓存节省"。
-- L2 语义: Qdrant 独立 collection "answer_cache" (dense only, dim=settings.embedding_dim),
+- L2 语义: Milvus 独立答案 collection (dense only, dim=settings.embedding_dim),
   payload = L1 value + query 原文 + tenant_id/kb_id/kb_version + at_ts (unix 秒, 供清理)。
   查询: 同租户同库同版本 filter + 余弦 ≥0.95, 命中后数字/否定词正则复核, 不一致拒用。
   kb_version 进 filter -> 重新摄取后旧缓存天然失效, 无需主动删。
@@ -21,23 +21,16 @@ import json
 import re
 import unicodedata
 import uuid
-import warnings
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from weakref import WeakValueDictionary
 
-from qdrant_client import models
-
 from ..config import Settings
 from ..embedding.base import EmbeddingProvider
 from ..logging import get_logger
 from ..vectorstore.base import VectorPoint
-
-# 复用 chunks 库的进程级 client 单例: 本地嵌入模式同一路径只允许一个客户端 (文件锁),
-# answer_cache collection 必须与 eduagents_chunks 共享同一个 client。
-from ..vectorstore.qdrant_store import _get_client
 
 log = get_logger("answer_cache")
 
@@ -109,29 +102,16 @@ class AnswerCache:
             f"{settings.embedding_dim}:{settings.standard_model}".encode()
         ).hexdigest()[:16]
         self._dim = settings.embedding_dim
-        self._local = bool(settings.qdrant_local_path)
-        self._milvus = None
-        self._client = None
-        if settings.vector_store_backend == "milvus":
-            from ..vectorstore.milvus_store import MilvusStore
-
-            self._milvus = MilvusStore(settings, answer_cache=True)
-        else:
-            self._client = _get_client(settings)
+        if settings.vector_store_backend != "milvus":
+            raise ValueError("Application answer caching requires Milvus; old Qdrant collections stay offline")
+        from ..vectorstore.milvus_store import MilvusStore
+        self._milvus = MilvusStore(settings, answer_cache=True)
         self._ready = False
         self._fills: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def close(self) -> None:
-        """关闭共享 client (与 QdrantStore 共用, 只应在进程退出/测试清理时调用)。"""
-        if self._milvus is not None:
-            self._milvus.close()
-            return
-        from ..vectorstore.qdrant_store import _client_cache
-
-        for key, value in list(_client_cache.items()):
-            if value is self._client:
-                _client_cache.pop(key, None)
-        self._client.close()
+        """Close the shared Milvus connection at shutdown, after owned work finishes."""
+        self._milvus.close()
 
     # ---------- keys ----------
 
@@ -155,42 +135,8 @@ class AnswerCache:
     async def ensure_ready(self) -> None:
         if self._ready:
             return
-        if self._milvus is not None:
-            await self._milvus.ensure_ready()
-        else:
-            await asyncio.to_thread(self._ensure_ready_sync)
+        await self._milvus.ensure_ready()
         self._ready = True
-
-    def _ensure_ready_sync(self) -> None:
-        if not self._client.collection_exists(COLLECTION):
-            self._client.create_collection(
-                COLLECTION,
-                vectors_config={
-                    "dense": models.VectorParams(
-                        size=self._dim, distance=models.Distance.COSINE
-                    )
-                },
-            )
-        tenant_schema: models.PayloadSchemaType | models.KeywordIndexParams
-        if self._local:
-            # 本地嵌入模式 payload 索引是 no-op (UserWarning), 与 qdrant_store 同策略
-            tenant_schema = models.PayloadSchemaType.KEYWORD
-        else:
-            tenant_schema = models.KeywordIndexParams(
-                type=models.KeywordIndexType.KEYWORD, is_tenant=True
-            )
-        with warnings.catch_warnings():
-            if self._local:
-                warnings.simplefilter("ignore", UserWarning)
-            for field_name, schema in (
-                ("tenant_id", tenant_schema),
-                ("kb_id", models.PayloadSchemaType.KEYWORD),
-                ("kb_version", models.PayloadSchemaType.INTEGER),
-                ("at_ts", models.PayloadSchemaType.FLOAT),
-            ):
-                self._client.create_payload_index(
-                    COLLECTION, field_name, field_schema=schema
-                )
 
     # ---------- read ----------
 
@@ -252,23 +198,10 @@ class AnswerCache:
         # L2 语义命中: 同租户同库同版本 filter + 余弦阈值 + 数字/否定词复核
         [vector] = await embedder.embed([normalize_query(query)])
         await self.ensure_ready()
-        if self._milvus is not None:
-            points = await self._milvus.search_dense(
-                tenant_id, kb_id, vector, 3,
-                payload_equals={"kb_version": kb_version, "cache_space": self._space},
-            )
-        else:
-            response = await asyncio.to_thread(
-                self._client.query_points,
-                COLLECTION,
-                query=vector,
-                using="dense",
-                query_filter=self._scope_filter(tenant_id, kb_id, kb_version),
-                limit=3,
-                with_payload=True,
-                score_threshold=SCORE_THRESHOLD,
-            )
-            points = response.points
+        points = await self._milvus.search_dense(
+            tenant_id, kb_id, vector, 3,
+            payload_equals={"kb_version": kb_version, "cache_space": self._space},
+        )
         for point in points:
             if point.score < SCORE_THRESHOLD:
                 continue
@@ -351,11 +284,7 @@ class AnswerCache:
             "kb_version": kb_version,
             "at_ts": at.timestamp(),
         }
-        if self._milvus is not None:
-            await self._milvus.upsert([VectorPoint(point_id, vector, {}, payload)])
-        else:
-            point = models.PointStruct(id=point_id, vector={"dense": vector}, payload=payload)
-            await asyncio.to_thread(self._client.upsert, COLLECTION, points=[point], wait=True)
+        await self._milvus.upsert([VectorPoint(point_id, vector, payload=payload)])
 
     # ---------- cleanup ----------
 
@@ -367,63 +296,14 @@ class AnswerCache:
         kb_version 自增让 L1 键与 L2 filter 同时落空。
         """
         tenant_id, kb_id = str(tenant_id), str(kb_id)
-        if self._milvus is not None:
-            await self._milvus.delete_by_kb(tenant_id, kb_id)
-        else:
-            await asyncio.to_thread(self._delete_scope, tenant_id, kb_id)
+        await self._milvus.delete_by_kb(tenant_id, kb_id)
 
     async def delete_by_tenant(self, tenant_id: str) -> None:
-        if self._milvus is not None:
-            await self._milvus.delete_by_tenant(tenant_id)
-        else:
-            await asyncio.to_thread(self._delete_scope, tenant_id)
-
-    def _delete_scope(self, tenant_id: str, kb_id: str | None = None) -> None:
-        if not self._client.collection_exists(COLLECTION):
-            return
-        conditions = [models.FieldCondition(key="tenant_id", match=models.MatchValue(value=tenant_id))]
-        if kb_id is not None:
-            conditions.append(models.FieldCondition(key="kb_id", match=models.MatchValue(value=kb_id)))
-        self._client.delete(
-            COLLECTION,
-            points_selector=models.FilterSelector(filter=models.Filter(must=conditions)),
-            wait=True,
-        )
+        await self._milvus.delete_by_tenant(tenant_id)
 
     async def cleanup_older_than(self, cutoff: datetime) -> int:
         """删除 at 早于 cutoff 的 L2 点位, 返回删除数量 (L1 有 24h TTL 自净)。"""
-        if self._milvus is not None:
-            return await self._milvus.delete_older_than(cutoff.timestamp())
-        return await asyncio.to_thread(self._cleanup_sync, cutoff.timestamp())
-
-    def _cleanup_sync(self, cutoff_ts: float) -> int:
-        if not self._client.collection_exists(COLLECTION):
-            return 0
-        stale = models.Filter(
-            must=[models.FieldCondition(key="at_ts", range=models.Range(lt=cutoff_ts))]
-        )
-        count = self._client.count(COLLECTION, count_filter=stale, exact=True).count
-        if count:
-            self._client.delete(
-                COLLECTION,
-                points_selector=models.FilterSelector(filter=stale),
-                wait=True,
-            )
-        return int(count)
-
-    def _scope_filter(self, tenant_id: str, kb_id: str, kb_version: int) -> models.Filter:
-        return models.Filter(
-            must=[
-                models.FieldCondition(
-                    key="tenant_id", match=models.MatchValue(value=tenant_id)
-                ),
-                models.FieldCondition(key="kb_id", match=models.MatchValue(value=kb_id)),
-                models.FieldCondition(key="cache_space", match=models.MatchValue(value=self._space)),
-                models.FieldCondition(
-                    key="kb_version", match=models.MatchValue(value=kb_version)
-                ),
-            ]
-        )
+        return await self._milvus.delete_older_than(cutoff.timestamp())
 
 
 async def cleanup_answer_cache(ctx: dict) -> int:

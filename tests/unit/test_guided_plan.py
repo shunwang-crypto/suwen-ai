@@ -263,7 +263,7 @@ async def test_native_default_draft_and_edited_confirmation_use_trusted_resource
     assert _iter_days(confirmed.state["plan"])[0]["tasks"][0]["title"] == "编辑起点题标题"
 
 
-async def test_native_legacy_checkpoint_still_uses_original_publish_tool():
+async def test_native_legacy_checkpoint_is_confirmed_without_old_tool_execution():
     store = MemoryTaskStore()
     original = ScriptedModel(
         [
@@ -287,7 +287,7 @@ async def test_native_legacy_checkpoint_still_uses_original_publish_tool():
     assert first.status == "awaiting_confirmation"
     del first.state["_architecture"]
     await store.save(thread, first)
-    upgraded = ScriptedModel([("publish_plan", {}), "finished"])
+    upgraded = ScriptedModel([])
     new_settings = settings.model_copy(update={"plan_generation_mode": "guided"})
     confirmed = await AgentTask("plan", EducationDeps(new_settings, upgraded), store).run(
         thread,
@@ -297,6 +297,8 @@ async def test_native_legacy_checkpoint_still_uses_original_publish_tool():
         confirmed.status == "completed"
         and "step_key" not in _iter_days(confirmed.state["plan"])[0]["tasks"][0]
     )
+    assert confirmed.state["_architecture"] == "guided" and confirmed.state["_legacy_plan_delivery"]
+    assert not upgraded.requests
 
 
 async def test_local_model_prose_gets_schema_repair_and_normal_tool_validation():

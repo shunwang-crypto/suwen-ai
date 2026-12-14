@@ -10,7 +10,7 @@
 |---|---|---|
 | S0 | 已完成 | 静态检查退出0；1116 passed、12 skipped；文档检查器5测试通过；基线无失败 |
 | S1 | 已完成 | 23项认证/生命周期、57项边界、34项出网/生产、38项外围、1项迁移、4项Web通过；详见test-report |
-| S2 | 未开始 | 历史架构及正式依赖 |
+| S2 | 已完成 | 正式新环境49项SDK/Milvus、17项PG回归；24项阶段回归；18项诊断；7项离线兼容；静态检查通过 |
 | S3 | 未开始 | 已有整改验收 |
 | S4 | 未开始 | 学习闭环 |
 | S5 | 未开始 | 网关与计费 |
@@ -23,11 +23,11 @@
 
 | ID | 原问题 / 检查范围 | 最新证据与状态说明 | 状态 | 实际修改 | 测试 | Commit / 剩余边界 |
 |---|---|---|---|---|---|---|
-| H01 | `packages/core/pyproject.toml:33` legacy-migration 包含 LangGraph；`.github/workflows/ci.yml:58` 安装该 extra；`scripts/migrate_legacy_harness.py:54` 导入 AsyncPostgresSaver；`A/routers/chat_sessions.py:125+`、`W/purge.py`、`W/retention.py`、`scripts/purge_runtime_data.py` 存在旧检查点清理；`tests/integration/test_migration_0039.py` 使用旧框架；`docs/development.md` 有迁移说明。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| H02 | `C/harness/task.py:121–131` 在缺少 _architecture 时依据旧 archive/pending 选择 single；`C/config.py:170` 正式默认 guided；`tests/unit/test_guided_plan.py:266` 有 legacy checkpoint 兼容测试；旧 `submit_plan_draft` / `publish_plan` 与 Guided `submit_learning_activities` 并存。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| H03 | `C/config.py:445` 默认 Qdrant；`C/vectorstore/qdrant_store.py`、`vectorstore/__init__.py`、依赖及 `scripts/reembed_ollama.py`、`repair_missing_vectors.py`、`diagnose_pending_cleanup.py`、`purge_runtime_data.py`、`migrate_qdrant_to_milvus.py` 保留旧后端。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| H04 | 原生接入存在宿主业务层与 SDK 两层，不能仅通过文件名识别重复执行器。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| H05 | 全仓仍可能有过期注释、配置别名、脚本、历史文档、测试与依赖；本项为审查任务，不是全部已确认死代码。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
+| H01 | `packages/core/pyproject.toml:33` legacy-migration 包含 LangGraph；`.github/workflows/ci.yml:58` 安装该 extra；`scripts/migrate_legacy_harness.py:54` 导入 AsyncPostgresSaver；`A/routers/chat_sessions.py:125+`、`W/purge.py`、`W/retention.py`、`scripts/purge_runtime_data.py` 存在旧检查点清理；`tests/integration/test_migration_0039.py` 使用旧框架；`docs/development.md` 有迁移说明。 | 正式API/Worker/主CI不安装或导入LangGraph；旧迁移与测试隔离，静态SQL支持缺表/部分旧表 | 已修复且验证 | 历史extras/scripts/tests隔离；定向清理helper/Retention | 真实PG清理、旧归档/RLS迁移6项、新环境17项 | S2提交；旧库真实存量未读取，不删旧表；离线迁移需冻结并获授权 |
+| H02 | `C/harness/task.py:121–131` 在缺少 _architecture 时依据旧 archive/pending 选择 single；`C/config.py:170` 正式默认 guided；`tests/unit/test_guided_plan.py:266` 有 legacy checkpoint 兼容测试；旧 `submit_plan_draft` / `publish_plan` 与 Guided `submit_learning_activities` 并存。 | 默认Guided；旧合法pending由程序确认发布，Prompt Bundle保留，无隐式Single猜测 | 已修复且验证 | AgentTask.run历史草案分支；未知旧archive新Session | 37项计划/SDK与24项PG回归；旧确认零模型调用 | S2提交；Single仍为显式原生SDK实验；Team显式启用且保留审查 |
+| H03 | `C/config.py:445` 默认 Qdrant；`C/vectorstore/qdrant_store.py`、`vectorstore/__init__.py`、依赖及 `scripts/reembed_ollama.py`、`repair_missing_vectors.py`、`diagnose_pending_cleanup.py`、`purge_runtime_data.py`、`migrate_qdrant_to_milvus.py` 保留旧后端。 | 正式factory/cache/readiness/运维均使用Milvus；没有Qdrant fallback | 已修复且验证 | qdrant-client移至legacy-vector；正式repair/drift/diagnostic；cache移除旧分支 | 14项真实cache、49项新环境含11项原生BM25、1项离线Qdrant→Milvus | S2提交；生产数据未迁移/删除；旧索引保留，完整语料评测见S3/S7 |
+| H04 | 原生接入存在宿主业务层与 SDK 两层，不能仅通过文件名识别重复执行器。 | Python→Bridge→固定SDK为唯一正式模型工具循环；业务HITL/校验/状态保留 | 已修复且验证 | 验证已有原生架构；仅删除隐式旧计划执行入口 | 新环境49项包含chat/qa/plan/quiz/tutor/恢复；协作真实SDK回归 | S2提交；控制模型证明运行机制，不能证明真实模型质量 |
+| H05 | 全仓仍可能有过期注释、配置别名、脚本、历史文档、测试与依赖；本项为审查任务，不是全部已确认死代码。 | CI/Compose/config模板/运维/README及维护文档与正式Harness+Milvus对应 | 已修复且验证 | 清理失效后端注释；旧命令只提供离线兼容，bulk操作正式入口拒绝 | 新环境静态/Ruff/compile/docs/pip check、依赖拦截及定向回归 | S2提交；API qdrant_points与旧分页参数保留别名；每个兼容点见architecture |
 | A01 | `A/routers/auth.py:405–437`：refresh 查询旧令牌未加行锁，撤销旧令牌和 `_issue_refresh()`（130–142）的新令牌插入分属两事务。并发刷新可能各自看到未撤销状态；中途失败可能没有新令牌；重放全家撤销与新令牌发放存在交错。 | 认证轮换已复现双后继；同用户Auth锁+旧token行锁，同事务消费/签发；五秒竞争409，窗口外重放持久撤销。 | 已修复且验证 | auth_lifecycle.py；routers/auth.py；Web同源锁与auth epoch。 | test_final_security.py与auth/password回归23 passed；Web4 passed。 | S1提交；响应丢失不能凭旧明文取回后继；无新cookie时需重新登录。 |
 | A02 | `A/routers/auth.py:566–583`：reset token 查询未锁定，检查未使用后更新密码/used_at；一次性令牌可能在并发中被两次接受。`A/deps.py:121–140` 仅检查 jti 黑名单、账号状态和成员关系，旧 access token 不因单纯吊销 refresh token 自动失效。 | reset并发重复消费及旧access仍有效已复现；当前User状态/角色/auth_revision是权威。 | 已修复且验证 | 新0048；reset同用户锁原子消费；封禁递增代际，解封需重新登录。 | 23项认证/生命周期及57项边界通过；0048迁移1 passed。 | S1提交；合法已接受业务状态保留；已发出的输出不可撤回；不声称删除全部会话历史。 |
 | A03 | `A/routers/orgs.py:197–203,219–235`：删除/退出先统计 admin 数量，再删除成员，未见 org 级互斥。同一机构两名管理员同时退出/被删除可能失去最后管理员。`A/deps.py:58–91` 成员缓存先读 PG 后写 Redis，撤销与旧读回填可能交错。 | 真实PG证明原成员变更忽略Org行锁；旧Redis成员快照可重新授权。 | 已修复且验证 | Org行锁内重核成员/admin数；组织创建/加入/退出/删除与账号注销同锁顺序；授权读PG。 | test_final_security两管理员/Redis缓存；57项边界通过。 | S1提交；允许最后一名成员退出留空机构；有其他成员时最后admin不可退出/注销。 |

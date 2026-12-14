@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 开发用 PostgreSQL、Redis 和可选的旧 Qdrant 服务
+# 开发用 PostgreSQL、Redis 和Milvus 服务
 # 幂等: 重复执行只会确保服务在运行
 set -euo pipefail
 
@@ -23,25 +23,10 @@ if ! "$ENV_BIN/psql" -U edu -h 127.0.0.1 -p 5432 -lqt 2>/dev/null | cut -d'|' -f
   "$ENV_BIN/createdb" -U edu -h 127.0.0.1 -p 5432 eduagents
 fi
 
-# ---------- Qdrant (musl 静态二进制服务端, 解除本地模式单进程限制 D11) ----------
-QDRANT_BIN="$DATA_ROOT/qdrant-server/qdrant"
-vector_backend="$("$ENV_BIN/python" -c 'from eduagents_core.config import get_settings; print(get_settings().vector_store_backend)' 2>/dev/null || printf 'qdrant')"
-if [ -x "$QDRANT_BIN" ] && [ "$vector_backend" = "qdrant" ]; then
-  if ! curl -s --max-time 2 http://127.0.0.1:6333/healthz >/dev/null 2>&1; then
-    echo "[dev-infra] starting qdrant server ..."
-    mkdir -p "$DATA_ROOT/qdrant-server/storage"
-    (
-      cd "$DATA_ROOT/qdrant-server"
-      nohup ./qdrant >"$DATA_ROOT/qdrant.log" 2>&1 </dev/null &
-      disown
-    )
-    for _ in $(seq 1 20); do
-      curl -s --max-time 1 http://127.0.0.1:6333/healthz >/dev/null 2>&1 && break
-      sleep 0.5
-    done
-  fi
-  curl -s --max-time 2 http://127.0.0.1:6333/healthz >/dev/null || echo "[dev-infra] 警告: qdrant 未就绪"
-fi
+# ---------- Milvus ----------
+# Separate persistent Compose project; never silently choose another backend.
+"$ENV_BIN/python" -c 'from eduagents_core.config import get_settings; assert get_settings().vector_store_backend == "milvus", "Normal services require Milvus"'
+docker compose -f compose.milvus.yml up -d --wait --wait-timeout 120
 
 # ---------- Redis ----------
 # conda-forge 无 aarch64 redis 构建, 改用系统 redis (apt 安装)。

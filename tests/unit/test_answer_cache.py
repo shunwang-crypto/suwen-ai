@@ -1,4 +1,4 @@
-"""AnswerCache 单测 — L1 fakeredis + L2 Qdrant 本地嵌入模式 (零服务依赖)。
+"""AnswerCache — fake Redis and explicit disposable real Milvus collections.
 
 覆盖: L1 精确命中(不触发向量化)/归一化等价, L2 语义命中, 0.95 阈值,
 数字(阿拉伯+中文)不一致拒用, 否定词不一致拒用, kb_version 失效, 租户隔离,
@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import math
+import os
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -22,6 +24,7 @@ from eduagents_core.config import Settings
 from fakeredis import FakeAsyncRedis
 
 DIM = 4
+URI = os.getenv("EDUAGENTS_TEST_MILVUS_URI")
 TENANT = "tenant-a"
 KB = "kb-1"
 
@@ -83,12 +86,19 @@ async def redis():
 
 @pytest.fixture
 async def cache(tmp_path, redis):
+    if not URI:
+        pytest.skip("explicit real Milvus endpoint required for L2 cache tests")
     settings = Settings(
-        _env_file=None, qdrant_local_path=str(tmp_path / "qdrant"), embedding_dim=DIM
+        _env_file=None, vector_store_backend="milvus", milvus_uri=URI,
+        milvus_collection=f"cache_unit_{uuid.uuid4().hex}", embedding_dim=DIM
     )
     c = AnswerCache(settings, redis=redis)
-    yield c
-    c.close()
+    try:
+        yield c
+    finally:
+        if await c._milvus.collection_exists():
+            await c._milvus.drop_collection()
+        c.close()
 
 
 async def _put(cache: AnswerCache, query: str, *, kb_version: int = 1, **kwargs) -> None:
@@ -206,9 +216,12 @@ async def test_tenant_isolation(cache):
 
 
 async def test_cleanup_deletes_only_stale_points(tmp_path):
+    if not URI:
+        pytest.skip("explicit real Milvus endpoint required for L2 cache tests")
     # 无 L1 (redis=None), 纯 L2: 8 天前的点被清, 新点保留
     settings = Settings(
-        _env_file=None, qdrant_local_path=str(tmp_path / "qdrant"), embedding_dim=DIM
+        _env_file=None, vector_store_backend="milvus", milvus_uri=URI,
+        milvus_collection=f"cache_unit_{uuid.uuid4().hex}", embedding_dim=DIM
     )
     cache = AnswerCache(settings, redis=None)
     try:
@@ -228,6 +241,8 @@ async def test_cleanup_deletes_only_stale_points(tmp_path):
         # 幂等: 再清一次无点可删
         assert await cache.cleanup_older_than(now - timedelta(days=7)) == 0
     finally:
+        if await cache._milvus.collection_exists():
+            await cache._milvus.drop_collection()
         cache.close()
 
 

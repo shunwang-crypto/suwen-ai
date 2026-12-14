@@ -171,13 +171,33 @@ class AgentTask:
                 record.state.update(_parent_thread_id=self.parent_thread_id, _agent_name=self.agent_name)
             from ..education.prompts import pin_prompt_bundle
             bundle = pin_prompt_bundle(record, self.deps.settings, self.deps.prompt_bundle)
+            legacy_plan = self.kind == "plan" and record.state.get("_architecture") in {None, "single"} and (
+                record.pending is not None or record.state.get("plan_confirmed")) and bool(record.state.get("plan")) and not record.state.get("team_tasks")
+            if legacy_plan and resume is not None and self.deps.settings.plan_generation_mode != "single":
+                from ..education.plan import PlanTools
+
+                # An existing artifact is confirmed deterministically. Do not
+                # infer an old model execution mode from opaque archive bytes.
+                tools = PlanTools(self.deps, record, emit)
+                decision = dict(resume) if isinstance(resume, dict) else {}
+                if decision.get("approved") is True and "plan" not in decision:
+                    decision["plan"] = record.state["plan"]
+                tools.confirm(decision)
+                if record.state.get("plan_confirmed"):
+                    await tools.publish({})
+                record.state.update(_architecture="guided", _legacy_plan_delivery=True)
+                await self.store.save(thread_id, record)
+                return record
             if self.kind == "plan" and "_architecture" not in record.state:
                 architecture = self.deps.settings.plan_generation_mode
                 if record.state.get("team_tasks"):
                     architecture = "team"
-                elif record.native_archive or record.pending is not None:
-                    architecture = "single"
-                elif architecture == "team" and (
+                elif record.native_archive:
+                    # Unknown old context is rebuilt with a public new session;
+                    # legal business state and the pinned prompt remain intact.
+                    record.native_archive = {}
+                    record.native_session_id = uuid.uuid4().hex
+                if architecture == "team" and (
                     not self.deps.settings.agent_collaboration_enabled or bundle.team_policies is None
                 ):
                     raise GatewayError("AGENT_COLLABORATION_UNAVAILABLE", "团队计划需要启用协作并使用包含角色策略的提示词")

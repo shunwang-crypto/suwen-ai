@@ -122,20 +122,13 @@ async def delete_session(
         ).all()
         await session.execute(delete(ChatSession).where(ChatSession.id == session_id))
         # P0-4 (checkpoint 绑定): qa thread_id = "qa:{uid}:{sid}:{turn}", 删会话
-        # 同事务按前缀清 LangGraph 三表, 明文问答不残留。表由 checkpointer.setup()
-        # 建 (不在 Alembic), 环境未启用图运行时可能不存在 — to_regclass 先探。
-        await session.execute(text("DELETE FROM harness_sessions WHERE thread_id LIKE :pat OR thread_id=:native"),
-                              {"pat": f"qa:{ctx.user_id}:{session_id}:%", "native": f"chat:{ctx.user_id}:{session_id}"})
-        has_ckpt = await session.scalar(
-            text("SELECT to_regclass('public.checkpoints') IS NOT NULL")
-        )
-        if has_ckpt:
-            pattern = f"qa:{ctx.user_id}:{session_id}:%"
-            for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
-                await session.execute(
-                    text(f"DELETE FROM {table} WHERE thread_id LIKE :pat"),  # noqa: S608 — 表名白名单常量
-                    {"pat": pattern},
-                )
+        # Native sessions and classified historical rows share the same owner
+        # scope. Old SQL privacy cleanup never executes an old agent runtime.
+        await session.execute(text("DELETE FROM harness_sessions WHERE thread_id LIKE :pat OR thread_id=:native OR thread_id=:qa"),
+                              {"pat": f"qa:{ctx.user_id}:{session_id}:%", "native": f"chat:{ctx.user_id}:{session_id}",
+                               "qa": f"qa:{ctx.user_id}:{session_id}"})
+        from ..legacy_cleanup import cleanup_legacy_checkpoints
+        await cleanup_legacy_checkpoints(session, ctx.user_id, session_id=session_id)
     for attachment_id in attachment_ids:
         await request.app.state.storage.delete_prefix(
             f"{ctx.tenant_id}/chat-attachments/{attachment_id}"

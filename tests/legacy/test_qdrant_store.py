@@ -5,11 +5,16 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 
 import pytest
 from eduagents_core.config import Settings
 from eduagents_core.vectorstore.base import VectorPoint
+
+if os.getenv("LEGACY_TESTS") != "1":
+    pytest.skip("Explicit offline compatibility tests only", allow_module_level=True)
+pytest.importorskip("qdrant_client", reason="offline legacy-vector extra required")
 from eduagents_core.vectorstore.qdrant_store import QdrantStore
 
 DIM = 8

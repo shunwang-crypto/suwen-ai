@@ -1,7 +1,7 @@
 """Bounded vector-audit scheduling and aggregate Redis summary.
 
 The worker is the only writer.  The API readiness path only reads the small
-summary and never performs a full Qdrant/PG scan.  No point IDs, tenant IDs,
+summary and never performs a full Milvus/PG scan.  No point IDs, tenant IDs,
 payloads, vectors, or document text are stored in this cache.
 """
 

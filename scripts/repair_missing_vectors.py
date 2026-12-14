@@ -27,13 +27,14 @@ from eduagents_api.vector_reconcile import reconcile_vectors
 from eduagents_core.config import get_settings
 from eduagents_core.vectorstore.base import VectorPoint
 from eduagents_core.vectorstore.milvus_store import MilvusStore
-from eduagents_core.vectorstore.qdrant_store import QdrantStore
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 
 def _store(settings):
-    return MilvusStore(settings) if settings.vector_store_backend == "milvus" else QdrantStore(settings)
+    if settings.vector_store_backend != "milvus":
+        raise RepairContractError("Normal repairs require Milvus; migrate historical indexes offline")
+    return MilvusStore(settings)
 
 
 _DEFAULT_MAX_POINTS = 100
@@ -506,10 +507,8 @@ async def execute_plan(
     if not plan.candidates:
         return 0
     from eduagents_core.embedding.providers import create_embedder
-    from eduagents_core.embedding.sparse import Bm25SparseEncoder
 
     embedder = create_embedder(settings)
-    sparse_encoder = Bm25SparseEncoder() if settings.vector_store_backend == "qdrant" else None
     store = _store(settings)
     semaphore = asyncio.Semaphore(concurrency)
     dense_by_id: dict[str, list[float]] = {}
@@ -524,7 +523,7 @@ async def execute_plan(
             points: list[VectorPoint] = []
             for index, candidate in enumerate(batch):
                 dense_vector = [float(value) for value in dense[index]]
-                sparse_vector = sparse_encoder.encode_document(texts[index]) if sparse_encoder else None
+                sparse_vector = None  # Milvus generates BM25 from VectorPoint retrieval_text.
                 dense_by_id[candidate.chunk_id] = dense_vector
                 sparse_by_id[candidate.chunk_id] = sparse_vector
                 points.append(_point(candidate, dense_vector, sparse_vector))
@@ -648,7 +647,11 @@ def _validate_target(args: argparse.Namespace) -> None:
         or database_host in {"127.0.0.1", "localhost", "::1"}
     ):
         raise RepairContractError("database endpoint is missing or local dev")
-    vector_uri = getattr(args, "milvus_uri", None) or args.qdrant_url
+    if args.qdrant_url:
+        raise RepairContractError("Qdrant repairs are retired; use the Milvus endpoint")
+    if not args.milvus_collection:
+        raise RepairContractError("explicit Milvus collection is required")
+    vector_uri = args.milvus_uri
     qdrant = urlparse(vector_uri or "")
     qdrant_host = (qdrant.hostname or "").lower().rstrip(".")
     if (
@@ -657,7 +660,7 @@ def _validate_target(args: argparse.Namespace) -> None:
         or not qdrant_host
         or qdrant_host in {"127.0.0.1", "localhost", "::1"}
     ):
-        backend = "milvus" if getattr(args, "milvus_uri", None) else "qdrant"
+        backend = "milvus"
         raise RepairContractError(f"{backend} endpoint is missing or local dev")
 
 
@@ -667,7 +670,7 @@ async def _build_plan(args: argparse.Namespace) -> tuple[RepairPlan, Any]:
     get_settings.cache_clear()
     settings = get_settings().model_copy(
         update={"database_url": args.database_url, "qdrant_url": args.qdrant_url,
-                "qdrant_local_path": "", "vector_store_backend": "milvus" if getattr(args, "milvus_uri", None) else "qdrant"}
+                "qdrant_local_path": "", "vector_store_backend": "milvus"}
     )
     if getattr(args, "milvus_uri", None):
         if not args.milvus_collection:
@@ -735,7 +738,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--target-id", required=True)
     parser.add_argument("--environment", choices=("prod", "staging"), required=True)
     parser.add_argument("--database-url", default=os.getenv("READONLY_DATABASE_URL"))
-    parser.add_argument("--qdrant-url", default=os.getenv("READONLY_QDRANT_URL"))
+    parser.add_argument("--qdrant-url", default=None, help="retired flag: normal repairs require --milvus-uri")
     parser.add_argument("--milvus-uri", default=os.getenv("READONLY_MILVUS_URI"))
     parser.add_argument("--milvus-collection", default=os.getenv("READONLY_MILVUS_COLLECTION"))
     parser.add_argument("--admin-tenant", default="00000000-0000-0000-0000-000000000000")
@@ -744,9 +747,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-points", type=int, default=_DEFAULT_MAX_POINTS)
     parser.add_argument("--batch-size", type=int, default=_DEFAULT_BATCH_SIZE)
     parser.add_argument("--concurrency", type=int, default=1)
-    parser.add_argument("--qdrant-page-size", type=int, default=100)
-    parser.add_argument("--qdrant-max-pages", type=int, default=1000)
-    parser.add_argument("--qdrant-max-points", type=int, default=1_000_000)
+    parser.add_argument("--scan-page-size", "--qdrant-page-size", dest="qdrant_page_size", type=int, default=100)
+    parser.add_argument("--scan-max-pages", "--qdrant-max-pages", dest="qdrant_max_pages", type=int, default=1000)
+    parser.add_argument("--scan-max-points", "--qdrant-max-points", dest="qdrant_max_points", type=int, default=1_000_000)
     parser.add_argument("--embedding-price-per-million-tokens", type=float)
     parser.add_argument("--max-cost-cny", type=float)
     parser.add_argument(

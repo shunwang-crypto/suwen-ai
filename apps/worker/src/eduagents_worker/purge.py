@@ -19,9 +19,6 @@ from eduagents_core.logging import get_logger
 
 log = get_logger("purge")
 
-_CHECKPOINT_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes")
-
-
 async def purge_tenant(
     ctx: dict,
     tenant_id: str,
@@ -90,16 +87,8 @@ async def purge_tenant(
         async with tenant_session(tenant_id) as session:
             await session.execute(text("DELETE FROM harness_sessions WHERE tenant_id = :tid"), {"tid": tenant_id})
         async with plain_session() as session:
-            for table in _CHECKPOINT_TABLES:
-                exists = await session.scalar(
-                    text("SELECT to_regclass(:name)"), {"name": f"public.{table}"}
-                )
-                if exists is None:
-                    continue
-                await session.execute(
-                    text(f"DELETE FROM {table} WHERE thread_id LIKE :pat"),  # noqa: S608 — 表名白名单
-                    {"pat": f"%:{tenant_id}:%"},
-                )
+            from eduagents_api.legacy_cleanup import cleanup_legacy_checkpoints
+            await cleanup_legacy_checkpoints(session, tenant_id)
 
     await run_cleanup_step(progress, "checkpoint", _purge_checkpoints)
 

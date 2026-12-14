@@ -106,8 +106,8 @@ def _isolated_services():
 
     The fixture refuses production mode, creates a unique database owned by
     the migration role, and tears down only the exact database/container it
-    created. Qdrant and object storage are already local paths from the root
-    test conftest.
+    created. Object storage and vector collection names are private to this run.
+    Milvus requires an explicit test URI from the root test conftest.
     """
     if os.environ.get("INTEGRATION") != "1":
         yield
@@ -155,11 +155,11 @@ def _isolated_services():
 
         asyncio.run(dispose_engine())
         try:
-            from eduagents_core.vectorstore.qdrant_store import _client_cache
-
-            for client in list(_client_cache.values()):
-                client.close()
-            _client_cache.clear()
+            legacy = sys.modules.get("eduagents_core.vectorstore.qdrant_store")
+            if legacy is not None:
+                for legacy_client in list(legacy._client_cache.values()):
+                    legacy_client.close()
+                legacy._client_cache.clear()
         except Exception:  # noqa: BLE001 - cleanup must not hide the test result
             pass
         if redis_container:

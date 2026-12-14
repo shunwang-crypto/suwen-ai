@@ -490,7 +490,7 @@ class Settings(BaseSettings):
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
 
     # --- vector store (M2) ---
-    # Qdrant remains available only for legacy compatibility.
+    # Qdrant settings are accepted only by explicit offline compatibility tools.
     vector_store_backend: Literal["qdrant", "milvus"] = "milvus"
     milvus_uri: str = "http://127.0.0.1:19530"
     milvus_token: str = ""

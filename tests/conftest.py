@@ -44,13 +44,18 @@ os.environ["EDUCATION_PROMPT_VERSION"] = "edu-v1"
 for _smtp_key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_REPLY_TO"):
     os.environ[_smtp_key] = ""
 
-# 集成测试的向量库/对象存储走独立临时目录 (Qdrant 本地模式 + LocalStorage)
+# The primary tests use only explicit Milvus endpoints and private collection
+# names. Offline legacy tests can still use the temporary Qdrant directory.
 _tmp_root = tempfile.mkdtemp(prefix="eduagents-test-")
 TEST_RESOURCE_ROOT = _tmp_root
-_test_milvus_uri = os.getenv("EDUAGENTS_TEST_MILVUS_URI") if os.getenv("INTEGRATION") == "1" else None
-os.environ["VECTOR_STORE_BACKEND"] = "milvus" if _test_milvus_uri else "qdrant"
+_test_milvus_uri = os.getenv("EDUAGENTS_TEST_MILVUS_URI")
+os.environ["VECTOR_STORE_BACKEND"] = "milvus"
+_test_milvus_collection = f"eduagents_test_{uuid4().hex}"
+os.environ["MILVUS_URI"] = _test_milvus_uri or "http://127.0.0.1:1"
+os.environ["MILVUS_COLLECTION"] = _test_milvus_collection
+os.environ["MILVUS_ANSWER_CACHE_COLLECTION"] = ""
+os.environ["QDRANT_COLLECTION"] = f"eduagents_test_retired_{uuid4().hex}"
 if _test_milvus_uri:
-    _test_milvus_collection = f"eduagents_test_{uuid4().hex}"
     os.environ["MILVUS_URI"] = _test_milvus_uri
     os.environ["MILVUS_COLLECTION"] = _test_milvus_collection
     os.environ["MILVUS_TOKEN"] = os.getenv("EDUAGENTS_TEST_MILVUS_TOKEN", "")

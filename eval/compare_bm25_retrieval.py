@@ -22,7 +22,6 @@ from eduagents_core.embedding.sparse import Bm25SparseEncoder
 from eduagents_core.retrieval.service import RetrievalService
 from eduagents_core.vectorstore.base import SearchHit
 from eduagents_core.vectorstore.milvus_store import MilvusStore
-from qdrant_client import QdrantClient, models
 
 from scripts.migrate_milvus_bm25 import copy_frozen, create_legacy
 
@@ -64,6 +63,10 @@ def percentile(values, q):
 
 
 def prepare(args, receipt, settings):
+    try:
+        from qdrant_client import QdrantClient, models
+    except ImportError as exc:
+        raise RuntimeError("Offline Qdrant preparation requires core[legacy-vector]") from exc
     source = QdrantClient(args.qdrant_uri)
     target = MilvusStore(settings)
     client = target._client

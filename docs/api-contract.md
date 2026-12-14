@@ -61,7 +61,7 @@ HMAC 摘要，最多错误 5 次、10 分钟过期、成功后单次消费。注
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | /api/health/live | 进程存活探针 `{status: "ok"}`；不探依赖，失败处理由重启/编排器负责 |
-| GET | /api/health/ready | 就绪探针返回 `status`、`gateway_mode`、`checks`、`vector_audit`。向量检查项为 `milvus` 或 `qdrant`，PG、Redis 或向量库不可用时返回 503 |
+| GET | /api/health/ready | 就绪探针返回 `status`、`gateway_mode`、`checks`、`vector_audit`。正式向量检查项为 `milvus`，PG、Redis 或向量库不可用时返回 503 |
 | GET | /api/health | 旧兼容路径，OpenAPI 标为 deprecated 并返回 `Deprecation: true` 与 successor `Link`；只检查 PG/Redis。仓库调用已切换，外部 monitor 仍需观察期确认后再移除兼容 |
 | GET | /api/docs | OpenAPI 文档 |
 

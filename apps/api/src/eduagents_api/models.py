@@ -90,7 +90,7 @@ class Org(Base):
     """机构 (企业后台共享知识库的所有者主体, Wave3)。
 
     id 直接作为机构库的 owner_id 落在 knowledge_bases.tenant_id 上 (owner_type='org'),
-    因此 documents/chunks/Qdrant payload 的 tenant_id 传播链一行不改。
+    因此 documents/chunks/Milvus payload 的 tenant_id 传播链一行不改。
     """
 
     __tablename__ = "orgs"

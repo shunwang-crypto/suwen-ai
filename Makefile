@@ -1,7 +1,7 @@
 PY_ENV ?= $(HOME)/miniforge3/envs/eduagents
 PY := $(PY_ENV)/bin/python
 PIP := $(PY_ENV)/bin/pip
-# conda libstdc++ 优先 (pymupdf/qdrant ABI 冲突, 见 tests/conftest.py 注释)
+# conda libstdc++ 优先 (pymupdf ABI 冲突, 见 tests/conftest.py 注释)
 export LD_LIBRARY_PATH := $(PY_ENV)/lib
 
 # Serialize checks across terminals and across independent make invocations.
@@ -21,7 +21,7 @@ install: env-check
 install-memory: env-check
 	$(PIP) install -e 'packages/core[memory-local]'
 
-dev-infra:     ## 启动 PostgreSQL、Redis 和已配置的旧 Qdrant 服务
+dev-infra:     ## 启动 PostgreSQL、Redis 和Milvus 服务
 	bash scripts/dev_infra.sh
 
 migrate: env-check
@@ -36,7 +36,7 @@ migration-check: env-check
 
 test-migration: env-check
 	@test -n "$(TEST)" || { echo "ERROR: pass TEST=tests/integration/test_migration_xxxx.py" >&2; exit 1; }
-	MIGRATION_TESTS=1 $(CHECK) $(PY) -m pytest $(TEST) -q
+	INTEGRATION=1 MIGRATION_TESTS=1 $(CHECK) $(PY) -m pytest $(TEST) -q
 
 api: env-check           ## 本机开发运行 API
 	$(PY) -m uvicorn eduagents_api.main:app --reload --port 8000
@@ -54,7 +54,7 @@ compile: env-check
 test-unit: env-check
 	$(CHECK) $(PY) -m pytest $(or $(TEST),tests/unit) -q
 
-test-integration: env-check  ## 创建一次性 PG/Redis/Qdrant 测试资源后运行集成测试
+test-integration: env-check  ## 创建一次性 PG/Redis/Milvus 测试资源后运行集成测试
 	INTEGRATION=1 $(CHECK) $(PY) -m pytest $(or $(TEST),tests/integration) -q
 
 test-integration-isolated: test-integration
@@ -93,3 +93,10 @@ eval-memory: env-check  ## 合成记忆回归；零付费模型，零应用历�
 
 eval-agents-smoke: env-check  ## 原生单 Agent/团队运行路径；开发桩不证明质量
 	AGENT_COLLABORATION_MAX_PARALLEL=1 $(CHECK) $(PY) eval/run_agent_ablation.py --smoke --case-id plan-holdout-prerequisite --repetitions 1 --output /tmp/eduagents-agent-smoke.json
+
+# Explicit offline compatibility; excluded from normal installation and CI.
+install-legacy: env-check
+	$(PIP) install -e 'packages/core[legacy-migration,legacy-vector]'
+
+test-legacy: env-check
+	INTEGRATION=1 MIGRATION_TESTS=1 LEGACY_TESTS=1 $(CHECK) $(PY) -m pytest tests/legacy -q

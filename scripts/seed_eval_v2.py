@@ -3,10 +3,10 @@
 
 幂等: 账号/知识库复用; 文档按 (filename, content_hash) 判断 ——
 - 同名同哈希且 ready: 跳过;
-- 同名不同哈希 (语料重新生成过): 删旧 (PG chunks + Qdrant 点位) 再重新摄取,
+- 同名不同哈希 (语料重新生成过): 删旧 (PG chunks + Milvus 点位) 再重新摄取,
   保证向量库里没有旧版本残留污染评估。
 
-用法 (cwd = 仓库根, 需 PG/Redis/Qdrant 在跑):
+用法 (cwd = 仓库根, 需 PG/Redis/Milvus 在跑):
     python scripts/seed_eval_v2.py
 输出 tenant_id / kb_id, 供 eval/run_retrieval_eval.py 使用。
 """

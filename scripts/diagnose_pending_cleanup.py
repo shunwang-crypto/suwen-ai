@@ -4,14 +4,14 @@
 This command is intentionally an inspection tool, not a worker launcher.  It
 uses a dedicated ``READONLY_DATABASE_URL`` by default, sets every PostgreSQL
 transaction read-only, and only performs metadata/count operations against
-Qdrant, object storage, Redis, and checkpoint tables.  It never exposes a
+Vector, object storage, Redis, and checkpoint tables.  It never exposes a
 payload, object key, point vector, document body, or raw row ID.
 
 Production/staging invocation requires an explicit target label and explicit
 read-only service endpoints, for example::
 
     READONLY_DATABASE_URL='postgresql+asyncpg://...' \
-    READONLY_QDRANT_URL='https://...' \
+    READONLY_MILVUS_URI='https://...' \
     READONLY_REDIS_URL='rediss://...' \
     READONLY_CLEANUP_LOG_FILE='/var/log/eduagents/worker.ndjson' \
     READONLY_STORAGE_BACKEND=minio \
@@ -42,7 +42,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from eduagents_core.config import get_settings
-from eduagents_core.vectorstore.qdrant_store import QdrantStore
+from eduagents_core.vectorstore.milvus_store import MilvusStore
 from eduagents_worker.cleanup_outbox import CleanupPayloadError, validate_cleanup_payload
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
@@ -52,15 +52,15 @@ _STUCK_AGE_SECONDS = 2 * 60
 _ALERT_ATTEMPTS = 5
 _DEFAULT_PAGE_SIZE = 100
 _DEFAULT_MAX_ROWS = 10_000
-_DEFAULT_MAX_QDRANT_POINTS = 1_000_000
+_DEFAULT_MAX_VECTOR_POINTS = 1_000_000
 _DEFAULT_MAX_OBJECTS = 100_000
 _DEFAULT_MAX_REDIS_KEYS = 100_000
 _DEFAULT_MAX_LOG_BYTES = 16 * 1024 * 1024
 _DEFAULT_MAX_LOG_LINES = 100_000
 _MAX_PAGE_SIZE = 10_000
 _MAX_MAX_ROWS = 1_000_000
-_MAX_QDRANT_PAGE_SIZE = 1_000
-_MAX_QDRANT_MAX_PAGES = 1_000
+_MAX_VECTOR_PAGE_SIZE = 1_000
+_MAX_VECTOR_MAX_PAGES = 1_000
 _MAX_TIMEOUT_SECONDS = 300.0
 _ALLOWED_LOG_EVENTS = frozenset(
     {
@@ -75,7 +75,7 @@ _ALLOWED_LOG_EVENTS = frozenset(
 )
 _ALLOWED_PROGRESS_PHASES = frozenset({"executing", "retry_wait", "completed"})
 _ALLOWED_PROGRESS_COMPONENTS = frozenset(
-    {"qdrant", "storage", "redis", "checkpoint"}
+    {"vector", "qdrant", "storage", "redis", "checkpoint"}
 )
 
 
@@ -106,7 +106,7 @@ class PendingRow:
 @dataclass(frozen=True, slots=True)
 class ExternalSnapshot:
     available: bool = True
-    qdrant_points: int | None = None
+    vector_points: int | None = None
     object_objects: int | None = None
     redis_keys: int | None = None
     checkpoint_rows: int | None = None
@@ -115,7 +115,7 @@ class ExternalSnapshot:
     @property
     def residual_types(self) -> list[str]:
         fields = (
-            ("qdrant", self.qdrant_points),
+            ("vector", self.vector_points),
             ("storage", self.object_objects),
             ("redis", self.redis_keys),
             ("checkpoint", self.checkpoint_rows),
@@ -124,7 +124,7 @@ class ExternalSnapshot:
 
 
 @dataclass
-class QdrantIndex:
+class VectorIndex:
     available: bool = True
     error_code: str | None = None
     malformed_points: int = 0
@@ -204,20 +204,20 @@ def _canonical_uuid(value: object) -> str | None:
         return None
 
 
-def _qdrant_ref_value(ref: object, name: str) -> object | None:
+def _vector_ref_value(ref: object, name: str) -> object | None:
     if isinstance(ref, Mapping):
         return ref.get(name)
     return getattr(ref, name, None)
 
 
-def _normalise_qdrant_ref(
+def _normalise_vector_ref(
     ref: object, *, require_doc_id: bool
 ) -> tuple[str, str, str] | None:
     """Return only canonical ownership IDs; malformed refs never enter counts."""
-    point_id = _canonical_uuid(_qdrant_ref_value(ref, "point_id"))
-    tenant_id = _canonical_uuid(_qdrant_ref_value(ref, "tenant_id"))
-    kb_id = _canonical_uuid(_qdrant_ref_value(ref, "kb_id"))
-    doc_id = _canonical_uuid(_qdrant_ref_value(ref, "doc_id"))
+    point_id = _canonical_uuid(_vector_ref_value(ref, "point_id"))
+    tenant_id = _canonical_uuid(_vector_ref_value(ref, "tenant_id"))
+    kb_id = _canonical_uuid(_vector_ref_value(ref, "kb_id"))
+    doc_id = _canonical_uuid(_vector_ref_value(ref, "doc_id"))
     if point_id is None or tenant_id is None or kb_id is None:
         return None
     if require_doc_id and doc_id is None:
@@ -472,10 +472,10 @@ def _residue_state(snapshot: ExternalSnapshot, kind: str) -> str:
     if kind == "object_prefix":
         dimensions = [snapshot.object_objects or 0]
     elif kind in {"doc", "kb"}:
-        dimensions = [snapshot.qdrant_points or 0, snapshot.object_objects or 0]
+        dimensions = [snapshot.vector_points or 0, snapshot.object_objects or 0]
     elif kind == "tenant":
         dimensions = [
-            snapshot.qdrant_points or 0,
+            snapshot.vector_points or 0,
             snapshot.object_objects or 0,
             snapshot.redis_keys or 0,
             snapshot.checkpoint_rows or 0,
@@ -503,9 +503,9 @@ def _root_cause(
         return state
     residual = snapshot.residual_types
     if residual == ["storage"]:
-        return "qdrant_already_cleaned_storage_residual"
-    if residual == ["qdrant"]:
-        return "storage_already_cleaned_qdrant_residual"
+        return "vector_already_cleaned_storage_residual"
+    if residual == ["vector"]:
+        return "storage_already_cleaned_vector_residual"
     if "redis" in residual or "checkpoint" in residual:
         return "redis_or_checkpoint_residual"
     if row.last_error_code:
@@ -529,44 +529,46 @@ def _external_error_code(prefix: str, exc: BaseException) -> str:
     return f"{prefix}_READ_FAILED"
 
 
-def _qdrant_error_code(exc: BaseException) -> str:
+def _vector_error_code(exc: BaseException) -> str:
     if isinstance(exc, InspectionLimitError):
-        return "QDRANT_SCAN_LIMIT"
+        return "VECTOR_SCAN_LIMIT"
     message = str(exc).casefold()
     if "point scan point limit exceeded" in message or "point scan page limit exceeded" in message:
-        return "QDRANT_SCAN_LIMIT"
+        return "VECTOR_SCAN_LIMIT"
     if "repeated offset" in message:
-        return "QDRANT_PAGINATION_ERROR"
-    return _external_error_code("QDRANT", exc)
+        return "VECTOR_PAGINATION_ERROR"
+    return _external_error_code("VECTOR", exc)
 
 
-async def _scan_qdrant(
+async def _scan_vector(
     settings,
     *,
     page_size: int,
     max_pages: int,
     max_points: int,
     timeout_seconds: float = 10.0,
-) -> QdrantIndex:
-    index = QdrantIndex()
+) -> VectorIndex:
+    index = VectorIndex()
     if (
         page_size <= 0
-        or page_size > _MAX_QDRANT_PAGE_SIZE
+        or page_size > _MAX_VECTOR_PAGE_SIZE
         or max_pages <= 0
-        or max_pages > _MAX_QDRANT_MAX_PAGES
+        or max_pages > _MAX_VECTOR_MAX_PAGES
         or max_points <= 0
-        or max_points > _DEFAULT_MAX_QDRANT_POINTS
+        or max_points > _DEFAULT_MAX_VECTOR_POINTS
     ):
         index.available = False
-        index.error_code = "QDRANT_SCAN_LIMIT"
+        index.error_code = "VECTOR_SCAN_LIMIT"
         return index
     store = None
     try:
-        store = QdrantStore(settings)
+        store = MilvusStore(settings)
         scanned = 0
         # Preserve order while avoiding a second scan when a misconfigured
         # primary collection is already named answer_cache.
-        collections = tuple(dict.fromkeys(filter(None, (settings.qdrant_collection, settings.retired_chunk_collection, "answer_cache"))))
+        cache_collection = settings.milvus_answer_cache_collection or settings.milvus_collection + "_answers"
+        retired_cache = settings.retired_chunk_collection + "_answers" if settings.retired_chunk_collection and not settings.milvus_answer_cache_collection else None
+        collections = tuple(dict.fromkeys(filter(None, (settings.milvus_collection, settings.retired_chunk_collection, cache_collection, retired_cache))))
         for collection in collections:
             remaining = max_points - scanned
             if remaining <= 0:
@@ -574,20 +576,20 @@ async def _scan_qdrant(
                 # caller's hard point budget.  A conservative incomplete
                 # result is safer than claiming the full inventory was read.
                 index.available = False
-                index.error_code = "QDRANT_SCAN_LIMIT"
+                index.error_code = "VECTOR_SCAN_LIMIT"
                 break
             refs = await store.scan_point_refs(
                 collection=collection,
                 page_size=min(page_size, remaining),
                 max_pages=max_pages,
-                timeout=max(1, int(timeout_seconds)),
+                timeout=timeout_seconds,
                 max_points=remaining,
             )
             scanned += len(refs)
             index.scanned_points = scanned
-            is_document_collection = collection != "answer_cache"
+            is_document_collection = collection not in {cache_collection, retired_cache}
             for ref in refs:
-                normalised = _normalise_qdrant_ref(
+                normalised = _normalise_vector_ref(
                     ref, require_doc_id=is_document_collection
                 )
                 if normalised is None:
@@ -606,17 +608,17 @@ async def _scan_qdrant(
                     index.doc_points[(tenant, kb, doc)] += 1
         if index.malformed_points:
             index.available = False
-            index.error_code = "QDRANT_MALFORMED_PAYLOAD"
+            index.error_code = "VECTOR_MALFORMED_PAYLOAD"
     except Exception as exc:
         index.available = False
-        index.error_code = _qdrant_error_code(exc)
+        index.error_code = _vector_error_code(exc)
     finally:
         if store is not None:
             try:
                 store.close()
             except Exception as exc:  # noqa: BLE001 - close failure is a read failure
                 index.available = False
-                index.error_code = _qdrant_error_code(exc)
+                index.error_code = _vector_error_code(exc)
     return index
 
 
@@ -829,7 +831,7 @@ def _validate_target(args: argparse.Namespace) -> None:
         raise DiagnosticContractError("local/dev target is not an acceptance target")
     required = {
         "READONLY_DATABASE_URL": args.database_url,
-        "READONLY_QDRANT_URL": args.qdrant_url,
+        "READONLY_MILVUS_URI": args.milvus_uri,
         "READONLY_REDIS_URL": args.redis_url,
     }
     if any(not value for value in required.values()):
@@ -837,7 +839,7 @@ def _validate_target(args: argparse.Namespace) -> None:
         raise DiagnosticContractError(f"missing dedicated read-only endpoint: {missing}")
     for label, value, schemes in (
         ("database", args.database_url, {"postgresql", "postgresql+asyncpg"}),
-        ("qdrant", args.qdrant_url, {"http", "https"}),
+        ("vector", args.milvus_uri, {"http", "https"}),
         ("redis", args.redis_url, {"redis", "rediss"}),
     ):
         parsed = urlparse(value)
@@ -845,6 +847,8 @@ def _validate_target(args: argparse.Namespace) -> None:
             raise DiagnosticContractError(f"{label} endpoint scheme/host is invalid")
         if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
             raise DiagnosticContractError(f"{label} endpoint points at local dev")
+    if not args.milvus_collection:
+        raise DiagnosticContractError("explicit read-only Milvus collection is required")
     if args.storage_backend != "minio":
         raise DiagnosticContractError("production acceptance requires read-only MinIO/LIST access")
     minio_endpoint = str(getattr(args, "minio_endpoint", "") or "")
@@ -862,7 +866,7 @@ async def _row_report(
     row: PendingRow,
     *,
     now: datetime,
-    qdrant: QdrantIndex,
+    vector: VectorIndex,
     storage: ObjectInspector,
     redis: RedisInspector,
     conn: AsyncConnection,
@@ -898,22 +902,22 @@ async def _row_report(
                     object_count += count
                 if error is not None:
                     object_error = error
-        qdrant_count: int | None = None
-        qdrant_malformed = qdrant.malformed_points > 0
-        if qdrant.available and not qdrant_malformed:
+        vector_count: int | None = None
+        vector_malformed = vector.malformed_points > 0
+        if vector.available and not vector_malformed:
             if row.kind == "doc":
-                qdrant_count = qdrant.doc_points[
+                vector_count = vector.doc_points[
                     (payload["tenant_id"], payload["kb_id"], payload["doc_id"])
                 ]
             elif row.kind == "kb":
-                qdrant_count = qdrant.kb_points[(payload["tenant_id"], payload["kb_id"])]
+                vector_count = vector.kb_points[(payload["tenant_id"], payload["kb_id"])]
             elif row.kind == "tenant":
-                qdrant_count = qdrant.tenant_points[payload["tenant_id"]]
-        qdrant_error = (
-            qdrant.error_code
-            if not qdrant.available
-            else "QDRANT_MALFORMED_PAYLOAD"
-            if qdrant_malformed
+                vector_count = vector.tenant_points[payload["tenant_id"]]
+        vector_error = (
+            vector.error_code
+            if not vector.available
+            else "VECTOR_MALFORMED_PAYLOAD"
+            if vector_malformed
             else None
         )
         redis_count: int | None = None
@@ -934,10 +938,10 @@ async def _row_report(
                 )
             except TimeoutError:
                 checkpoint_count, checkpoint_error = None, "CHECKPOINT_READ_TIMEOUT"
-        errors = [code for code in (qdrant_error, object_error, redis_error, checkpoint_error) if code]
+        errors = [code for code in (vector_error, object_error, redis_error, checkpoint_error) if code]
         snapshot = ExternalSnapshot(
             available=not errors,
-            qdrant_points=qdrant_count,
+            vector_points=vector_count,
             object_objects=object_count,
             redis_keys=redis_count,
             checkpoint_rows=checkpoint_count,
@@ -969,7 +973,7 @@ async def _row_report(
         ),
         "residual_types": snapshot.residual_types,
         "residual_counts": {
-            "qdrant_points": snapshot.qdrant_points,
+            "vector_points": snapshot.vector_points,
             "object_objects": snapshot.object_objects,
             "redis_keys": snapshot.redis_keys,
             "checkpoint_rows": snapshot.checkpoint_rows,
@@ -982,8 +986,11 @@ async def _build_report(args: argparse.Namespace) -> DiagnosticReport:
     settings = get_settings().model_copy(
         update={
             "database_url": args.database_url,
-            "qdrant_url": args.qdrant_url,
-            "qdrant_local_path": "",
+            "vector_store_backend": "milvus",
+            "milvus_uri": args.milvus_uri,
+            "milvus_collection": args.milvus_collection,
+            "milvus_answer_cache_collection": args.milvus_answer_cache_collection or "",
+            "milvus_token": os.getenv("READONLY_MILVUS_TOKEN", ""),
             "redis_url": args.redis_url,
             "storage_backend": args.storage_backend,
             "minio_endpoint": args.minio_endpoint,
@@ -1011,15 +1018,15 @@ async def _build_report(args: argparse.Namespace) -> DiagnosticReport:
                 )
                 if log_correlation.error_code:
                     service_errors.append(log_correlation.error_code)
-                qdrant = await _scan_qdrant(
+                vector = await _scan_vector(
                     settings,
-                    page_size=args.qdrant_page_size,
-                    max_pages=args.qdrant_max_pages,
-                    max_points=args.qdrant_max_points,
+                    page_size=args.vector_page_size,
+                    max_pages=args.vector_max_pages,
+                    max_points=args.vector_max_points,
                     timeout_seconds=args.timeout_seconds,
                 )
-                if not qdrant.available:
-                    service_errors.append(qdrant.error_code or "QDRANT_READ_FAILED")
+                if not vector.available:
+                    service_errors.append(vector.error_code or "VECTOR_READ_FAILED")
                 storage = ObjectInspector(settings, max_objects=_DEFAULT_MAX_OBJECTS)
                 from redis.asyncio import Redis
 
@@ -1036,7 +1043,7 @@ async def _build_report(args: argparse.Namespace) -> DiagnosticReport:
                         redacted, _snapshot = await _row_report(
                             row,
                             now=now,
-                            qdrant=qdrant,
+                            vector=vector,
                             storage=storage,
                             redis=redis,
                             conn=conn,
@@ -1092,8 +1099,8 @@ async def _build_report(args: argparse.Namespace) -> DiagnosticReport:
         "captured_at": now.isoformat(),
         "code_version": _safe_code(os.getenv("CODE_VERSION") or os.getenv("APP_VERSION"), "unknown"),
         "migration_heads": list(heads),
-        "qdrant_points_scanned": qdrant.scanned_points,
-        "qdrant_malformed_points": qdrant.malformed_points,
+        "vector_points_scanned": vector.scanned_points,
+        "vector_malformed_points": vector.malformed_points,
         "cleanup_logs": {
             "configured": bool(getattr(args, "log_file", None)),
             "available": log_correlation.available,
@@ -1102,7 +1109,7 @@ async def _build_report(args: argparse.Namespace) -> DiagnosticReport:
         },
         "services": {
             "postgres": "readonly_select",
-            "qdrant": "metadata_only",
+            "vector": "metadata_only",
             "object_storage": "head_list_only",
             "redis": "scan_exists_ttl_only",
             "checkpoint": "readonly_count_only",
@@ -1156,7 +1163,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--target-id", required=True)
     parser.add_argument("--environment", choices=("prod", "staging"), required=True)
     parser.add_argument("--database-url", default=os.getenv("READONLY_DATABASE_URL"))
-    parser.add_argument("--qdrant-url", default=os.getenv("READONLY_QDRANT_URL"))
+    parser.add_argument("--milvus-uri", default=os.getenv("READONLY_MILVUS_URI"))
+    parser.add_argument("--milvus-collection", default=os.getenv("READONLY_MILVUS_COLLECTION"))
+    parser.add_argument("--milvus-answer-cache-collection", default=os.getenv("READONLY_MILVUS_ANSWER_CACHE_COLLECTION"))
     parser.add_argument("--redis-url", default=os.getenv("READONLY_REDIS_URL"))
     parser.add_argument("--storage-backend", default=os.getenv("READONLY_STORAGE_BACKEND", ""))
     parser.add_argument("--minio-endpoint", default=os.getenv("READONLY_MINIO_ENDPOINT", ""))
@@ -1167,9 +1176,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--log-file", default=os.getenv("READONLY_CLEANUP_LOG_FILE"))
     parser.add_argument("--page-size", type=int, default=_DEFAULT_PAGE_SIZE)
     parser.add_argument("--max-rows", type=int, default=_DEFAULT_MAX_ROWS)
-    parser.add_argument("--qdrant-page-size", type=int, default=_DEFAULT_PAGE_SIZE)
-    parser.add_argument("--qdrant-max-pages", type=int, default=1000)
-    parser.add_argument("--qdrant-max-points", type=int, default=_DEFAULT_MAX_QDRANT_POINTS)
+    parser.add_argument("--vector-page-size", type=int, default=_DEFAULT_PAGE_SIZE)
+    parser.add_argument("--vector-max-pages", type=int, default=1000)
+    parser.add_argument("--vector-max-points", type=int, default=_DEFAULT_MAX_VECTOR_POINTS)
     parser.add_argument("--timeout-seconds", type=float, default=30.0)
     parser.add_argument("--json", action="store_true")
     return parser
@@ -1180,14 +1189,14 @@ async def _async_main(args: argparse.Namespace) -> int:
     if (
         args.page_size <= 0
         or args.max_rows <= 0
-        or args.qdrant_page_size <= 0
-        or args.qdrant_max_pages <= 0
-        or args.qdrant_max_points <= 0
+        or args.vector_page_size <= 0
+        or args.vector_max_pages <= 0
+        or args.vector_max_points <= 0
         or args.page_size > _MAX_PAGE_SIZE
         or args.max_rows > _MAX_MAX_ROWS
-        or args.qdrant_page_size > _MAX_QDRANT_PAGE_SIZE
-        or args.qdrant_max_pages > _MAX_QDRANT_MAX_PAGES
-        or args.qdrant_max_points > _DEFAULT_MAX_QDRANT_POINTS
+        or args.vector_page_size > _MAX_VECTOR_PAGE_SIZE
+        or args.vector_max_pages > _MAX_VECTOR_MAX_PAGES
+        or args.vector_max_points > _DEFAULT_MAX_VECTOR_POINTS
         or not math.isfinite(args.timeout_seconds)
         or args.timeout_seconds <= 0
         or args.timeout_seconds > _MAX_TIMEOUT_SECONDS

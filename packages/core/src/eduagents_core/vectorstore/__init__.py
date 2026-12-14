@@ -10,6 +10,4 @@ def create_vector_store(settings: Settings) -> VectorStore:
 
         return MilvusStore(settings)
 
-    from .qdrant_store import QdrantStore
-
-    return QdrantStore(settings)
+    raise ValueError("The application vector backend must be Milvus; use explicit offline tools for legacy Qdrant data")

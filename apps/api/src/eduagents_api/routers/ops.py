@@ -242,9 +242,9 @@ async def vector_reconcile(
     include_all: bool = Query(default=False, description="连健康的库一起返回"),
     ctx: AuthContext = Depends(require_admin),
 ):
-    """PG chunks(done) 与 Qdrant 点数对账。只读诊断, 不写任何一侧。
+    """PG chunks(done) 与 Milvus 点数对账。只读诊断, 不写任何一侧。
 
-    ready 探针只测 Qdrant 连通性, 数据丢失时 RAG 会静默降级而无告警; 这里把差异显式
+    ready 探针只测 Milvus 连通性, 数据丢失时 RAG 会静默降级而无告警; 这里把差异显式
     暴露出来。``missing_vectors`` > 0 意味着有子块标了 done 却检索不到。
     """
     retrieval = getattr(request.app.state, "retrieval", None)

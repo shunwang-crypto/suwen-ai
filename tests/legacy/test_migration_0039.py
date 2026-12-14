@@ -7,11 +7,15 @@ from typing import TypedDict
 
 import pytest
 
-from .test_migration_0012 import _alembic, _fetch, _run_in_database
-from .test_migration_0036_0037 import _connect_as_app, _execute_as_migration, _set_context
+from ..integration.test_migration_0012 import _alembic, _fetch, _run_in_database
+from ..integration.test_migration_0036_0037 import (
+    _connect_as_app,
+    _execute_as_migration,
+    _set_context,
+)
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("MIGRATION_TESTS") != "1", reason="MIGRATION_TESTS=1 required"
+    os.environ.get("MIGRATION_TESTS") != "1" or os.environ.get("LEGACY_TESTS") != "1", reason="MIGRATION_TESTS=1 required"
 )
 
 

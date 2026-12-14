@@ -375,11 +375,9 @@ async def test_login_account_bucket_blocks_same_email_across_ips(strict_auth_app
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("backend", ["milvus", "qdrant"])
+@pytest.mark.parametrize("backend", ["milvus"])
 async def test_ready_returns_503_when_vector_store_unreachable(monkeypatch, backend):
     monkeypatch.setenv("VECTOR_STORE_BACKEND", backend)
-    monkeypatch.setenv("QDRANT_LOCAL_PATH", "")
-    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("MILVUS_URI", "http://127.0.0.1:9")
     from eduagents_core.config import get_settings
 

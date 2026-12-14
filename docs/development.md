@@ -5,7 +5,7 @@
 ## 环境
 
 - Linux 或 WSL、Python 3.12、Node.js 22、npm、GNU Make 和 `flock`
-- PostgreSQL 16、Redis 7、Milvus 3.0.7。已有 Qdrant 索引可暂时保留原后端。
+- PostgreSQL 18、Redis 7、Milvus 3.0.7。旧 Qdrant 索引仅可作为离线迁移源，正式 API/Worker 不连接旧后端。
 - DeepSeek Harness SDK `0.2.2rc2`。对应平台的 Python wheel 包含运行时
 - 文件存储默认使用本地目录，可按配置接入 MinIO
 
@@ -29,7 +29,7 @@ make env-check
 ~~~bash
 docker run -d --name suwen-dev-postgres \
   -e POSTGRES_USER=edu -e POSTGRES_PASSWORD=edu -e POSTGRES_DB=eduagents \
-  -p 127.0.0.1:5432:5432 -v suwen-dev-postgres:/var/lib/postgresql/data postgres:16-alpine
+  -p 127.0.0.1:5432:5432 -v suwen-dev-postgres:/var/lib/postgresql/data postgres:18-alpine
 
 docker run -d --name suwen-dev-redis \
   -p 127.0.0.1:6379:6379 -v suwen-dev-redis:/data redis:7-alpine redis-server --appendonly yes
@@ -55,14 +55,16 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:19530:127.0.0.1:19530 deploy@ser
 应用和 SSH 客户端运行在同一环境时，转发端口也使用 `MILVUS_URI=http://127.0.0.1:19530`。
 已有认证的 Milvus 部署通过环境变量 `MILVUS_TOKEN` 提供令牌。
 
-### 迁移已有 Qdrant 索引
+### 迁移已有 Qdrant 索引（离线兼容）
+
+正式安装与主 CI 不安装 LangGraph/Qdrant。仅在已批准的冻结维护环境执行 `make install-legacy`，并使用 `scripts/legacy/` 工具。历史兼容测试使用 `make test-legacy`，不混入正式测试。旧表和旧索引在确认退役前保留。
 
 1. 暂停 API 和 Worker 对源索引的写入，保持 Qdrant 可读，并保留当前的 Embedding 配置。
 2. 用以下命令把已保存的稠密向量及元数据复制到新集合，并由 Milvus 重新构建原生 BM25。源连接默认取现有设置，也可通过
    `--source-url` 或 `--source-path` 显式指定。脚本逐批核对 ID、租户、知识库、文档及最终点数。
 
    ~~~bash
-   python scripts/migrate_qdrant_to_milvus.py --target-uri http://127.0.0.1:19530 --target-collection eduagents_chunks_bm25_v2
+   python -m scripts.legacy.migrate_qdrant_to_milvus --target-uri http://127.0.0.1:19530 --target-collection eduagents_chunks_bm25_v2
    ~~~
 
 3. 确认脚本输出 `verified`，用[只读对账命令](#常见故障)核对 PostgreSQL 和目标集合，再设置
@@ -369,7 +371,7 @@ WSL 的 7797 MiB 内存中最低有 3496 MiB 可用。API、Worker、评测及�
 三道课程未收录的问题均拒答且引用数为零。这组问答使用内存任务存储。
 
 已有 Qdrant 教材切换 Embedding 时先停写入索引的 API 和 Worker，保留原配置，执行
-`EMBEDDING_MODE=ollama python scripts/reembed_ollama.py`。
+`EMBEDDING_MODE=ollama python -m scripts.legacy.reembed_ollama`（仅显式授权的离线维护环境）。
 脚本分页重建独立集合，并复核新旧所有片段的 ID 与内容散列。核对成功后切换配置、重启服务。
 原集合保留迁移时的内容，后续新增资料需在回切时重新索引。
 
@@ -379,8 +381,8 @@ WSL 的 7797 MiB 内存中最低有 3496 MiB 可用。API、Worker、评测及�
 [Qdrant Hybrid Queries](https://qdrant.tech/documentation/concepts/hybrid-queries/)。
 
 ~~~bash
-EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --vector-backend qdrant --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --no-sparse --output /tmp/eduagents-dense.md
-EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --vector-backend qdrant --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --output /tmp/eduagents-hybrid.md
+EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --vector-backend milvus --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --no-sparse --output /tmp/eduagents-dense.md
+EMBEDDING_MODE=ollama python eval/run_retrieval_eval.py --vector-backend milvus --golden eval/golden_set/v2.jsonl --corpus-dir corpus --no-rerank --output /tmp/eduagents-hybrid.md
 ~~~
 
 用 `--vector-backend milvus` 可在配置的 Milvus 服务上复跑。指定 `--corpus-dir` 时会创建独立临时集合并在结束后清理。
@@ -1055,7 +1057,7 @@ fixture 会拒绝远程数据库和无法确认名称的连接，不会清空本
 ~~~bash
 make test-migration TEST=tests/integration/test_migration_0029.py
 make test-migration TEST=tests/integration/test_migration_0038.py
-make test-migration TEST=tests/integration/test_migration_0039.py
+make test-legacy  # 0039真实旧归档回归已隔离到tests/legacy
 ~~~
 
 0038 新增普通练习/复习提交记录，运行更新后的 API 前执行 `make migrate`。
@@ -1134,7 +1136,7 @@ export READONLY_MILVUS_COLLECTION='eduagents_chunks'
 python scripts/check_vector_drift.py
 ~~~
 
-旧 Qdrant 部署使用 `READONLY_QDRANT_URL` 替代两个 `READONLY_MILVUS_*` 变量。
+旧 Qdrant 诊断仅使用 `python -m scripts.legacy.diagnose_pending_cleanup`；正式修复、漂移审计和清理诊断要求显式 Milvus URI 与 Collection，无自动回退。
 
 ## 提交前
 

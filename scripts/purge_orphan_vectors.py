@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""清理孤儿向量: Qdrant 里有点、PG 里已无对应知识库。
+"""清理孤儿向量: Milvus 里有点、PG 里已无对应知识库。
 
 **默认 dry-run**, 只打印将要删除什么。真正删除需要显式 ``--execute``。
 
@@ -83,7 +83,7 @@ async def _run(args: argparse.Namespace) -> int:
         if still:
             print(f"警告: 以下 kb 仍有残留点: {sorted(still)}", file=sys.stderr)
             return 1
-        print("复核通过: 目标 kb 在 Qdrant 中已无残留。")
+        print("复核通过: 目标 kb 在 Milvus 中已无残留。")
         return 0
     finally:
         store.close()

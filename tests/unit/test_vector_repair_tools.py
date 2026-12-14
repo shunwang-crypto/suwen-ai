@@ -160,8 +160,10 @@ def test_optional_kb_and_doc_flags_are_not_validated_as_none(monkeypatch, capsys
             "staging",
             "--database-url",
             "postgresql+asyncpg://readonly:pw@db.example/eduagents",
-            "--qdrant-url",
-            "https://qdrant.example",
+            "--milvus-uri",
+            "https://milvus.example",
+            "--milvus-collection",
+            "chunks_v2",
         ]
     )
 
@@ -288,8 +290,10 @@ def test_cli_execute_rejects_unknown_cost_before_building_plan(monkeypatch):
             "staging",
             "--database-url",
             "postgresql+asyncpg://readonly@db.example/eduagents",
-            "--qdrant-url",
-            "https://qdrant.example",
+            "--milvus-uri",
+            "https://milvus.example",
+            "--milvus-collection",
+            "chunks_v2",
             "--execute",
         ]
     )

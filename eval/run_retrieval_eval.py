@@ -509,7 +509,7 @@ def main() -> None:
     parser.add_argument("--corpus-dir", type=Path, help="在临时索引评测此目录中的教材，无需应用数据库")
     parser.add_argument("--kb-id", help="知识库 id")
     parser.add_argument("--tenant-id", help="租户 id")
-    parser.add_argument("--vector-backend", choices=("milvus", "qdrant"), help="覆盖配置的向量库")
+    parser.add_argument("--vector-backend", choices=("milvus",), help="正式评测使用Milvus；旧基线使用离线compare_bm25工具")
     parser.add_argument(
         "--output", default="/tmp/eduagents-evidence/retrieval_eval.md", help="markdown 报告输出路径"
     )

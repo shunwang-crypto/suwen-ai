@@ -1,14 +1,14 @@
-"""向量库对账 (PG child chunks ↔ Qdrant point references).
+"""向量库对账 (PG child chunks ↔ Milvus point references).
 
 The audit compares identities, not only counts.  A valid vector point is
 identified by ``(tenant_id, kb_id, point_id)`` and carries ``doc_id`` as an
-additional consistency check.  Qdrant is scanned through a metadata-only,
+additional consistency check.  Milvus is scanned through a metadata-only,
 paginated path: no vector or document text is loaded.
 
 The database side is deliberately queried one tenant/KB at a time.  The
 ``knowledge_bases`` administrator policy can enumerate owners, while chunks
 and documents remain behind their normal tenant RLS policies.  The global
-Qdrant scan is only used by this administrator diagnostic path; it is not a
+Milvus scan is only used by this administrator diagnostic path; it is not a
 retrieval entry point.
 """
 
@@ -112,7 +112,7 @@ class KbReconcileRow:
 
 @dataclass
 class OrphanKbRow:
-    """Qdrant points whose ``(tenant_id, kb_id)`` has no PG KB row."""
+    """Milvus points whose ``(tenant_id, kb_id)`` has no PG KB row."""
 
     kb_id: str
     tenant_id: str
@@ -143,7 +143,7 @@ class ReconcileReport:
 
     @property
     def missing_vectors(self) -> int:
-        """Legacy aggregate: PG done chunks without their exact Qdrant point."""
+        """Legacy aggregate: PG done chunks without their exact Milvus point."""
         if self.exact:
             return len(self.missing_points)
         return sum(r.drift for r in self.rows if r.drift > 0)
@@ -694,7 +694,7 @@ async def reconcile_vectors(
     """Run a read-only exact reconciliation and return a three-state report.
 
     Each KB's PG work is isolated, so a timeout or malformed row in one KB
-    does not discard successful rows from the others.  Qdrant scanning is a
+    does not discard successful rows from the others.  Milvus scanning is a
     bounded all-reference operation; a timeout or page cap is reported as an
     ``error`` rather than silently accepting a partial scan.
     """

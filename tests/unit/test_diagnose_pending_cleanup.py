@@ -29,11 +29,11 @@ def _ref(*, doc_id: str | None = DOC) -> SimpleNamespace:
 
 
 def _settings(collection: str = "eduagents_chunks") -> SimpleNamespace:
-    return SimpleNamespace(qdrant_collection=collection, retired_chunk_collection=None)
+    return SimpleNamespace(milvus_collection=collection, retired_chunk_collection=None, milvus_answer_cache_collection="answer_cache")
 
 
 @pytest.mark.asyncio
-async def test_qdrant_cache_is_tenant_only_and_scan_budget_is_global(monkeypatch):
+async def test_vector_cache_is_tenant_only_and_scan_budget_is_global(monkeypatch):
     calls: list[dict] = []
 
     class FakeStore:
@@ -49,8 +49,8 @@ async def test_qdrant_cache_is_tenant_only_and_scan_budget_is_global(monkeypatch
         def close(self):
             pass
 
-    monkeypatch.setattr(diagnostic, "QdrantStore", FakeStore)
-    index = await diagnostic._scan_qdrant(
+    monkeypatch.setattr(diagnostic, "MilvusStore", FakeStore)
+    index = await diagnostic._scan_vector(
         _settings(), page_size=100, max_pages=10, max_points=2
     )
 
@@ -66,7 +66,7 @@ async def test_qdrant_cache_is_tenant_only_and_scan_budget_is_global(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_qdrant_duplicate_collection_is_scanned_once_and_limit_is_explicit(monkeypatch):
+async def test_vector_duplicate_collection_is_scanned_once_and_limit_is_explicit(monkeypatch):
     calls: list[str] = []
 
     class FakeStore:
@@ -80,8 +80,8 @@ async def test_qdrant_duplicate_collection_is_scanned_once_and_limit_is_explicit
         def close(self):
             pass
 
-    monkeypatch.setattr(diagnostic, "QdrantStore", FakeStore)
-    index = await diagnostic._scan_qdrant(
+    monkeypatch.setattr(diagnostic, "MilvusStore", FakeStore)
+    index = await diagnostic._scan_vector(
         _settings("answer_cache"), page_size=10, max_pages=10, max_points=1
     )
     assert index.available
@@ -90,45 +90,45 @@ async def test_qdrant_duplicate_collection_is_scanned_once_and_limit_is_explicit
     assert not index.kb_points
     assert not index.doc_points
 
-    limited = await diagnostic._scan_qdrant(
+    limited = await diagnostic._scan_vector(
         _settings(), page_size=10, max_pages=10, max_points=1
     )
     assert not limited.available
-    assert limited.error_code == "QDRANT_SCAN_LIMIT"
+    assert limited.error_code == "VECTOR_SCAN_LIMIT"
     assert calls == ["answer_cache", "eduagents_chunks"]
 
 
 @pytest.mark.asyncio
-async def test_qdrant_page_limit_and_timeout_are_safe_codes(monkeypatch):
+async def test_vector_page_limit_and_timeout_are_safe_codes(monkeypatch):
     class FailingStore:
         def __init__(self, _settings):
             pass
 
         async def scan_point_refs(self, **_kwargs):
-            raise RuntimeError("qdrant point scan page limit exceeded")
+            raise RuntimeError("vector point scan page limit exceeded")
 
         def close(self):
             pass
 
-    monkeypatch.setattr(diagnostic, "QdrantStore", FailingStore)
-    limited = await diagnostic._scan_qdrant(
+    monkeypatch.setattr(diagnostic, "MilvusStore", FailingStore)
+    limited = await diagnostic._scan_vector(
         _settings(), page_size=1, max_pages=1, max_points=10
     )
-    assert limited.error_code == "QDRANT_SCAN_LIMIT"
+    assert limited.error_code == "VECTOR_SCAN_LIMIT"
 
     class TimeoutStore(FailingStore):
         async def scan_point_refs(self, **_kwargs):
             raise TimeoutError
 
-    monkeypatch.setattr(diagnostic, "QdrantStore", TimeoutStore)
-    timed_out = await diagnostic._scan_qdrant(
+    monkeypatch.setattr(diagnostic, "MilvusStore", TimeoutStore)
+    timed_out = await diagnostic._scan_vector(
         _settings(), page_size=1, max_pages=1, max_points=10
     )
-    assert timed_out.error_code == "QDRANT_READ_TIMEOUT"
+    assert timed_out.error_code == "VECTOR_READ_TIMEOUT"
 
 
 @pytest.mark.asyncio
-async def test_malformed_qdrant_payload_is_not_counted_as_cleaned(monkeypatch):
+async def test_malformed_vector_payload_is_not_counted_as_cleaned(monkeypatch):
     class MalformedStore:
         def __init__(self, _settings):
             pass
@@ -148,14 +148,14 @@ async def test_malformed_qdrant_payload_is_not_counted_as_cleaned(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(diagnostic, "QdrantStore", MalformedStore)
-    index = await diagnostic._scan_qdrant(
+    monkeypatch.setattr(diagnostic, "MilvusStore", MalformedStore)
+    index = await diagnostic._scan_vector(
         _settings(), page_size=10, max_pages=10, max_points=10
     )
 
     assert index.malformed_points == 1
     assert not index.available
-    assert index.error_code == "QDRANT_MALFORMED_PAYLOAD"
+    assert index.error_code == "VECTOR_MALFORMED_PAYLOAD"
     assert not index.doc_points
 
     row = diagnostic.PendingRow(
@@ -174,14 +174,14 @@ async def test_malformed_qdrant_payload_is_not_counted_as_cleaned(monkeypatch):
     report, snapshot = await diagnostic._row_report(
         row,
         now=datetime.now(UTC),
-        qdrant=index,
+        vector=index,
         storage=EmptyStorage(),
         redis=object(),
         conn=object(),
     )
     assert report["classification"] == "external_unavailable"
-    assert report["root_cause"] == "QDRANT_MALFORMED_PAYLOAD"
-    assert snapshot.error_code == "QDRANT_MALFORMED_PAYLOAD"
+    assert report["root_cause"] == "VECTOR_MALFORMED_PAYLOAD"
+    assert snapshot.error_code == "VECTOR_MALFORMED_PAYLOAD"
 
 
 @pytest.mark.parametrize(
@@ -279,7 +279,7 @@ async def test_progress_json_and_log_correlation_are_projected_without_secrets(t
             "phase": "executing",
             "worker_id": "worker-secret",
             "claim_id": row_id,
-            "current_step": "qdrant",
+            "current_step": "vector",
             "completed_steps": ["storage", "not-a-component"],
             "error_code": "token=super-secret",
             "secret": "must-not-report",
@@ -293,7 +293,7 @@ async def test_progress_json_and_log_correlation_are_projected_without_secrets(t
     report, _snapshot = await diagnostic._row_report(
         row,
         now=datetime.now(UTC),
-        qdrant=diagnostic.QdrantIndex(),
+        vector=diagnostic.VectorIndex(),
         storage=EmptyStorage(),
         redis=object(),
         conn=object(),
@@ -325,7 +325,7 @@ async def test_row_report_timeout_is_incomplete_without_external_write():
     report, snapshot = await diagnostic._row_report(
         row,
         now=datetime.now(UTC),
-        qdrant=diagnostic.QdrantIndex(),
+        vector=diagnostic.VectorIndex(),
         storage=SlowStorage(),
         redis=object(),
         conn=object(),
@@ -411,13 +411,14 @@ def test_target_validation_and_exit_codes_are_explicit():
         target_id="prod-eu-1",
         environment="prod",
         database_url="postgresql+asyncpg://readonly@db.example/eduagents",
-        qdrant_url="https://qdrant.example",
+        milvus_uri="https://milvus.example",
+        milvus_collection="chunks_v2",
         redis_url="rediss://redis.example/0",
         storage_backend="minio",
         minio_endpoint="objects.example:9000",
     )
     diagnostic._validate_target(args)
-    args.qdrant_url = "http://127.0.0.1:6333"
+    args.milvus_uri = "http://127.0.0.1:6333"
     with pytest.raises(diagnostic.DiagnosticContractError):
         diagnostic._validate_target(args)
 

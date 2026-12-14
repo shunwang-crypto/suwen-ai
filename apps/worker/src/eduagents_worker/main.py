@@ -38,6 +38,8 @@ log = get_logger("worker")
 
 async def startup(ctx: dict) -> None:
     settings = get_settings()
+    if settings.vector_store_backend != "milvus":
+        raise RuntimeError("Worker requires Milvus; legacy vector tools must run offline")
     configure_logging(settings.log_level)
     from eduagents_core.gateway.ollama import verify_ollama_gpu
 

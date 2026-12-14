@@ -37,3 +37,32 @@ Web：apps/web内 `npm run test:unit -- lib/__tests__/auth-refresh.test.ts`退�
 开发中失败保留：/tmp/suwen-final-s1-auth-verified.log（5通过/1失败，竞争时间在锁前计算）；/tmp/suwen-final-s1-auth-regression.log（旧即时重放断言与新五秒竞争契约不一致）；/tmp/suwen-final-s1-auth-final.log（8 failed/14 passed，新列首次映射到错误类）；/tmp/suwen-final-s1-boundary-regression.log（56 passed/1 failed，旧解封断言仍期待旧凭据有效）。映射与时间计算已纠正；旧回归改为显式验证窗口外盗用、解封后旧凭据拒绝和重新登录，未删除测试或放宽权限。Checkpoint读不到记录返回空TaskRecord，夹具已改为同时检查PG无行与空state/archive。
 
 源代码Ruff、compileall、文档10文件链接及diff检查退出0。既有依赖弃用warning不计为通过/失败。
+
+
+## S2 正式依赖与历史兼容
+
+环境与S1相同，所有数据库/向量集合均为本轮临时资源；没有查询历史用户数据。正式安装已移除qdrant-client，离线extra与原工具/测试保留在scripts/legacy和tests/legacy。主CI配置已整改，本机执行结果不代表远端CI已经运行。
+
+| 实际命令 | 退出码 / 结果 | 日志 |
+|---|---|---|
+| `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 python -m pytest tests/unit/test_answer_cache.py -q` | 0；14 passed，53.60秒；真实Milvus Dense-only语义缓存 | /tmp/suwen-final-s2-cache.log |
+| `python -m pytest tests/unit/test_guided_plan.py tests/unit/test_native_agent_tasks.py -q` | 0；37 passed，31.95秒；真实SDK+控制模型 | /tmp/suwen-final-s2-plan.log |
+| `python -m pytest tests/unit/test_diagnose_pending_cleanup.py tests/unit/test_vector_repair_tools.py tests/unit/test_purge_runtime_data.py tests/unit/test_guided_plan.py tests/unit/test_native_agent_tasks.py -q`（显式Milvus URI） | 0；69 passed，31.92秒 | /tmp/suwen-final-s2-unit.log |
+| `python -m pytest tests/unit/test_formal_dependencies.py -q` | 0；1 passed，3.07秒；subprocess导入拦截 | /tmp/suwen-final-s2-imports.log |
+| `INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 python -m pytest tests/integration/test_legacy_cleanup.py tests/integration/test_stream_auth_fix.py tests/integration/test_plan_publication.py tests/integration/test_agent_collaboration.py -q` | 0；24 passed、9 warnings，58.31秒 | /tmp/suwen-final-s2-integration-accepted.log |
+| `INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 python -m pytest tests/integration/test_legacy_cleanup.py tests/unit/test_diagnose_pending_cleanup.py tests/unit/test_formal_dependencies.py -q` | 0；18 passed，16.94秒；真实PG缺表/部分旧表与真实Milvus诊断 | /tmp/suwen-final-s2-diagnostic-accepted.log |
+| `INTEGRATION=1 MIGRATION_TESTS=1 LEGACY_TESTS=1 python -m pytest tests/legacy -q` | 0；6 passed，5.00秒；真实旧SDK格式迁移、RLS、保留旧表与本地Qdrant离线兼容 | /tmp/suwen-final-s2-legacy.log |
+| `make docs-check lint compile migration-check` | 0；10文档、Ruff、compileall、唯一head0048 | /tmp/suwen-final-s2-static.log |
+
+开发中失败：/tmp/suwen-final-s2-integration.log为不存在的测试文件，退出4，无测试执行；/tmp/suwen-final-s2-diagnostic.log为新夹具未先ensure_ready，1 failed/17 passed，已补充真实建集合后重跑；/tmp/suwen-final-s2-lint.log为4项格式错误，已修正。安装镜像下载缓慢的两次受控中止记在clean-install.log和clean-install-direct.log，均不计通过。没有删除失败业务测试。
+
+
+S2最后补充：全新`/tmp/suwen-final-s2-clean-env`由Python 3.12.13创建，正式`pip install -e packages/core -e apps/api -e apps/worker pytest pytest-asyncio fakeredis[lua] httpx ruff`退出0；使用独立PIP_CONFIG_FILE=/dev/null及pypi.org，日志clean-install-isolated.log。`find_spec('langgraph')/find_spec('qdrant_client')`均为None，SDK0.2.2rc2、pymilvus3.0.4。`pip check`退出0，无破损依赖（clean-dependencies.log）。
+
+- 新环境`EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 python -m pytest tests/unit/test_formal_dependencies.py tests/unit/test_guided_plan.py tests/unit/test_native_agent_tasks.py tests/unit/test_milvus_store.py -q`退出0，49 passed、0 skipped，114.31秒；真实SDK/真实Milvus，控制模型；日志clean-regression.log。仅Qdrant来源迁移测试移入tests/legacy，11项原生Milvus测试保留在正式目录。
+- 新环境`INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 python -m pytest tests/integration/test_auth_flow.py tests/integration/test_legacy_cleanup.py tests/integration/test_plan_publication.py -q`退出0，17 passed、1 warning，28.93秒；真实PG/Redis/SDK/Milvus；日志clean-pg.log。
+- 新环境`make docs-check lint compile migration-check PY_ENV=/tmp/suwen-final-s2-clean-env`退出0；日志clean-static.log。
+- 增加旧chat会话定向清理后的同一诊断命令退出0，18 passed，17.91秒；日志diagnostic-final.log。
+- `INTEGRATION=1 MIGRATION_TESTS=1 LEGACY_TESTS=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 python -m pytest tests/legacy/test_qdrant_milvus_migration.py -q`退出0，1 passed，7.31秒；保留源索引、复制ID/归属/检索/删除隔离；日志offline-vector.log。
+
+上述补充日志完整路径统一为`/tmp/suwen-final-s2-<名称>`。Pytest最新环境的fixture scope弃用warning在执行前出现，记录保留。原审查的正式依赖遗漏已由fresh安装验证，未修改用户共享环境中的已有旧包。

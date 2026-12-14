@@ -1,4 +1,4 @@
-"""黄金路径 HTTP 冒烟 (M4 联调): 真实 uvicorn + 真实 worker + 真实 Qdrant 服务端。
+"""黄金路径 HTTP 冒烟 (M4 联调): 真实 uvicorn + 真实 worker + 真实 Milvus 服务端。
 
 覆盖: 健康检查 → 注册/登录 → 建库 → 上传(ARQ 异步摄取) → 轮询 ready →
 带引用问答(SSE) → 库外拒答 → 出题(interrupt→resume) → 作答(1对1错) →

@@ -8,7 +8,7 @@
     python scripts/check_vector_drift.py --kb <uuid>  # 只看一个库
     python scripts/check_vector_drift.py --json       # 机器可读 (供 cron/告警接管)
 
-通过 ``--database-url`` 和 ``--milvus-uri/--milvus-collection`` 或 ``--qdrant-url``
+通过 ``--database-url`` 和 ``--milvus-uri/--milvus-collection``
 指定目标。也可使用对应的 READONLY_ 环境变量。
 
 退出码: 0 = 一致; 1 = 存在漂移; 2 = 对账过程本身出错。适合直接挂进 cron/CI。
@@ -51,22 +51,17 @@ async def _run(args: argparse.Namespace) -> int:
         name="database",
         schemes={"postgres", "postgresql", "postgresql+asyncpg"},
     )
-    if args.milvus_uri:
-        if args.qdrant_url:
-            raise ValueError("select a single read-only vector endpoint")
-        backend = "milvus"
-        endpoint = _validate_endpoint(args.milvus_uri, name=backend, schemes={"http", "https"})
-        if not args.milvus_collection:
-            raise ValueError("milvus read-only collection is required")
-        overrides = {
-            "milvus_uri": endpoint,
-            "milvus_collection": args.milvus_collection,
-            "milvus_token": os.getenv("READONLY_MILVUS_TOKEN", ""),
-        }
-    else:
-        backend = "qdrant"
-        endpoint = _validate_endpoint(args.qdrant_url, name=backend, schemes={"http", "https"})
-        overrides = {"qdrant_url": endpoint, "qdrant_local_path": ""}
+    if args.qdrant_url:
+        raise ValueError("Historical Qdrant inspection is offline-only; use Milvus")
+    backend = "milvus"
+    endpoint = _validate_endpoint(args.milvus_uri, name=backend, schemes={"http", "https"})
+    if not args.milvus_collection:
+        raise ValueError("milvus read-only collection is required")
+    overrides = {
+        "milvus_uri": endpoint,
+        "milvus_collection": args.milvus_collection,
+        "milvus_token": os.getenv("READONLY_MILVUS_TOKEN", ""),
+    }
     previous_database = os.environ.get("DATABASE_URL")
     os.environ["DATABASE_URL"] = database_url
     get_settings.cache_clear()
@@ -172,8 +167,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--qdrant-url",
-        default=os.getenv("READONLY_QDRANT_URL"),
-        help="本次目标 Qdrant 只读 endpoint；默认读取 READONLY_QDRANT_URL",
+        default=None,
+        help="已退役参数；请使用 Milvus",
     )
     parser.add_argument("--milvus-uri", default=os.getenv("READONLY_MILVUS_URI"))
     parser.add_argument("--milvus-collection", default=os.getenv("READONLY_MILVUS_COLLECTION"))

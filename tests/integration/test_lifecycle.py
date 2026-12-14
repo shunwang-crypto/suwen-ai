@@ -9,7 +9,7 @@
 - P1-6 配额: failed 文档不再占存储配额; P1-1 超限 413
 - P2-16 密码 72 字节: 25 个汉字注册 -> 422 中文报错
 
-真实 PG/Redis/Qdrant, stub 网关。account 路由主线接线前由本文件 client fixture 挂载。
+真实 PG/Redis/Milvus, stub 网关。account 路由主线接线前由本文件 client fixture 挂载。
 """
 
 import io
@@ -415,7 +415,7 @@ async def test_doc_delete_bumps_kb_version_and_kills_cache(client):
         )
         assert n == 1
 
-    # outbox 消费 doc/kb 行 (真实 Qdrant/对象存储路径), 幂等: 未知 kind 不阻塞不炸
+    # outbox 消费 doc/kb 行 (真实 Milvus/对象存储路径), 幂等: 未知 kind 不阻塞不炸
     async with plain_session() as s:
         s.add(PendingCleanup(kind="bogus", payload={}))
     ctx = _worker_ctx()
