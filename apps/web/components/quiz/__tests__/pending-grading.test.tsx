@@ -24,3 +24,11 @@ describe("pending grading recovery", () => {
     expect(screen.getByRole("status")).toHaveTextContent("已保存答案供后续复核");
   });
 });
+
+it("shows a read-only progress action while a grade is running", () => {
+  const refresh = vi.fn();
+  render(<PendingGrading retryAvailable={false} inProgress busy={false} onRetry={refresh} />);
+  fireEvent.click(screen.getByRole("button", { name: "查看评分进度" }));
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("button", { name: "重新评分已保存的答案" })).not.toBeInTheDocument();
+});

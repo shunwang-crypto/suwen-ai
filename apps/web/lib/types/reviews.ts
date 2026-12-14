@@ -25,6 +25,8 @@ export interface ReviewAnswerResult {
   submission_id?: string;
   grading_revision?: number;
   retry_available?: boolean;
+  grading_in_progress?: boolean;
+  grading_error?: string;
   state: string;
   /** 答错时由错因自动分类刷新（stub 网关不分类，保留原值） */
   cause: string;

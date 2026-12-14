@@ -580,6 +580,15 @@ async def pending_submission(quiz_id: uuid.UUID, ctx: AuthContext = Depends(api_
         return {"submission": {"request": row.request_json, "result": row.result_json} if row else None}
 
 
+@router.get("/{quiz_id}/submissions/{submission_id}")
+async def submission_status(quiz_id: uuid.UUID, submission_id: uuid.UUID,
+                            ctx: AuthContext = Depends(api_rate_limited)):
+    from ..grading_work import public_result
+
+    async with tenant_session(ctx.tenant_id) as session:
+        return public_result(await load_submission(session, ctx, "quiz", quiz_id, submission_id))
+
+
 @router.post("/{quiz_id}/submissions/{submission_id}/retry-grading")
 async def retry_quiz_grading(
     quiz_id: uuid.UUID, submission_id: uuid.UUID, body: GradingRetryIn,

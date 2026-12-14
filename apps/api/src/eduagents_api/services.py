@@ -3,9 +3,9 @@ from __future__ import annotations
 import copy
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from eduagents_core.logging import get_logger
 from eduagents_core.mastery.bkt import BktParams, bkt_update
@@ -35,6 +35,9 @@ from .models import (
     Quiz,
 )
 from .plan_concepts import collect_plan_concepts
+
+if TYPE_CHECKING:
+    from .grading_work import GradingWork
 
 log = get_logger("services")
 
@@ -1091,7 +1094,7 @@ async def apply_mastery_evidence(
         else:
             record.p_mastery = new_p
             record.confidence = min(1.0, record.confidence + 0.1)
-            record.last_seen = business_now
+            record.last_seen = max(record.last_seen, business_now) if record.last_seen else business_now
         session.add(
             MasteryLog(
                 tenant_id=ctx.tenant_id,
@@ -1101,6 +1104,7 @@ async def apply_mastery_evidence(
                 new_p=new_p,
                 evidence_type=evidence_type,
                 evidence_id=evidence_id,
+                is_correct=correct, params_json=asdict(params),
                 weight=weight,
             )
         )
@@ -1108,86 +1112,65 @@ async def apply_mastery_evidence(
     return changes
 
 
-async def correct_mastery_evidence(
-    session,
-    ctx: AuthContext,
-    *,
-    original_evidence_type: str,
-    original_evidence_id: uuid.UUID,
-    corrected_evidence_type: str,
-    correct: bool,
-    weight: float,
-    now_dt: datetime | None = None,
-) -> list[dict]:
-    """Replace a graded event through the same serialized mastery boundary.
-
-    Appeals are corrections, not a second observation.  For each affected KC
-    this removes the original event, restores its pre-event state, then writes
-    one auditable corrected event while holding the same advisory lock used by
-    :func:`apply_mastery_evidence`.
-    """
-    originals = (
-        await session.scalars(
-            select(MasteryLog)
-            .where(
-                MasteryLog.user_id == ctx.user_id,
-                MasteryLog.evidence_type == original_evidence_type,
-                MasteryLog.evidence_id == original_evidence_id,
-            )
-            .order_by(MasteryLog.kc_id.asc(), MasteryLog.at.asc())
-        )
-    ).all()
-    changes: list[dict] = []
+async def correct_mastery_evidence(session, ctx, *, original_evidence_type, original_evidence_id,
+                                   corrected_evidence_type, correct, weight, now_dt=None):
+    """Replace one observation and replay its KC projection; preserve audit rows."""
+    originals = (await session.scalars(select(MasteryLog).where(
+        MasteryLog.user_id == ctx.user_id, MasteryLog.evidence_type == original_evidence_type,
+        MasteryLog.evidence_id == original_evidence_id).order_by(MasteryLog.kc_id))).all()
+    await lock_mastery_kcs(session, ctx, [row.kc_id for row in originals])
+    changes = []
     for original in originals:
-        kc_id = original.kc_id
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"mastery:{ctx.user_id}:{kc_id}"},
-        )
-        duplicate = await session.scalar(
-            select(MasteryLog.id)
-            .where(
-                MasteryLog.tenant_id == ctx.tenant_id,
-                MasteryLog.user_id == ctx.user_id,
-                MasteryLog.kc_id == kc_id,
-                MasteryLog.evidence_type == corrected_evidence_type,
-                MasteryLog.evidence_id == original_evidence_id,
-            )
-            .limit(1)
-        )
-        if duplicate is not None:
+        history = (await session.scalars(select(MasteryLog).where(
+            MasteryLog.user_id == ctx.user_id, MasteryLog.kc_id == original.kc_id,
+        ).order_by(MasteryLog.event_order).with_for_update())).all()
+        prior = next((row for row in history if row.evidence_type == corrected_evidence_type and row.evidence_id == original_evidence_id), None)
+        if prior is not None:
+            if prior.is_correct != correct or prior.weight != weight:
+                raise HTTPException(status_code=409, detail="MASTERY_ALREADY_CORRECTED")
             continue
-        record = await session.scalar(
-            select(MasteryRecord)
-            .where(
-                MasteryRecord.user_id == ctx.user_id,
-                MasteryRecord.kc_id == kc_id,
-            )
-            .with_for_update()
-        )
+        record = await session.scalar(select(MasteryRecord).where(
+            MasteryRecord.user_id == ctx.user_id, MasteryRecord.kc_id == original.kc_id).with_for_update())
         if record is None:
             continue
-        previous_visible = record.p_mastery
-        previous_confidence = record.confidence
-        record.p_mastery = original.old_p
-        # Keep the original audit row. Evidence-state readers count distinct
-        # evidence_id values, so the correction remains one observation.
-        corrected = await apply_mastery_evidence(
-            session,
-            ctx,
-            [str(kc_id)],
-            correct,
-            weight,
-            original_evidence_id,
-            evidence_type=corrected_evidence_type,
-            now_dt=now_dt,
-        )
-        if corrected:
-            # A regrade replaces one observation; it must not increase the
-            # amount of evidence merely because a grader corrected itself.
-            record.confidence = previous_confidence
-            corrected[0]["replaced_p"] = round(previous_visible, 4)
-            changes.extend(corrected)
+        events = [row for row in history if row.evidence_type != "appeal_regrade"]
+        overrides = {row.evidence_id: row for row in history if row.evidence_type == "appeal_regrade"}
+        # Legacy identity backfill does not establish historical ordering.
+        # Non-tied old timestamps are usable; ambiguous old ties require review.
+        legacy = [row for row in events if not row.params_json]
+        if len({row.at for row in legacy}) != len(legacy):
+            raise HTTPException(status_code=409, detail="MASTERY_HISTORY_ORDER_UNKNOWN")
+        legacy.sort(key=lambda row: (row.at, row.event_order))
+        if any(abs(left.new_p - right.old_p) > 1e-9 for left, right in zip(legacy, legacy[1:], strict=False)):
+            raise HTTPException(status_code=409, detail="MASTERY_HISTORY_ORDER_UNKNOWN")
+        # New observations replay their committed append order, even when
+        # transaction timestamps or business observation times are earlier.
+        events.sort(key=lambda row: (0, row.at, row.event_order) if not row.params_json else (1, row.event_order))
+        probability = events[0].old_p
+        for event in events:
+            replacement = overrides.get(event.evidence_id, event)
+            params = BktParams(**(event.params_json or {}))
+            outcome = replacement.is_correct
+            event_weight = replacement.weight
+            if event.evidence_id == original_evidence_id and event.evidence_type == original_evidence_type:
+                outcome, event_weight = correct, weight
+            elif outcome is None:
+                # Fixed historical parameters make a unique old/new transition
+                # recoverable; ambiguity is rejected, not guessed from text.
+                choices = [value for value in (False, True) if abs(bkt_update(event.old_p, value, params, event.weight) - event.new_p) < 1e-9]
+                if len(choices) != 1:
+                    raise HTTPException(status_code=409, detail="MASTERY_HISTORY_OUTCOME_UNKNOWN")
+                outcome = choices[0]
+            probability = bkt_update(probability, outcome, params, event_weight)
+        old_probability = record.p_mastery
+        record.p_mastery = probability
+        # Correction does not add evidence confidence or change last_seen.
+        session.add(MasteryLog(tenant_id=ctx.tenant_id, user_id=ctx.user_id, kc_id=original.kc_id,
+            old_p=old_probability, new_p=probability, evidence_type=corrected_evidence_type,
+            evidence_id=original_evidence_id, weight=weight, is_correct=correct,
+            params_json=original.params_json or asdict(BktParams())))
+        changes.append({"kc_id": str(original.kc_id), "old_p": round(old_probability, 4),
+                        "new_p": round(probability, 4), "replaced_p": round(old_probability, 4)})
     return changes
 
 
@@ -1341,7 +1324,7 @@ async def _validated_quiz_kc_snapshots(
     return snapshots
 
 
-async def record_attempts(
+async def _record_attempts_transaction(
     ctx: AuthContext,
     gateway,
     quiz_id: uuid.UUID,
@@ -1351,7 +1334,9 @@ async def record_attempts(
     idempotency_key: str | None = None,
     retry_submission_id: uuid.UUID | None = None,
     expected_revision: int | None = None,
-) -> dict:
+    phase: str = "prepare",
+    work=None,
+) -> dict | GradingWork:
     """作答判分: 已评分结果写学习证据；待评分仅保存原答案，支持幂等恢复。
 
     now_dt: 业务时间 (路由层从 timectl 虚拟时钟取, §9); 缺省回退系统时间保持向后兼容。
@@ -1360,37 +1345,64 @@ async def record_attempts(
     from eduagents_core.mastery.scheduler import new_card_json
 
     from .assessment_submissions import prepare_submission, save_submission_result, submission_key
-    from .grading import grade_short
+    from .grading_work import (
+        claim_work,
+        finish_work,
+        grading_identity,
+        locked_work,
+        question_snapshot,
+    )
 
     business_now = now_dt or datetime.now(UTC)
     results = []
     plan_task_completion = None
     seen_question_ids: set[str] = set()
     async with tenant_session(ctx.tenant_id) as session:
-        quiz = await session.get(Quiz, quiz_id)
+        ctx = await grading_identity(session, ctx)
+        quiz = await session.scalar(select(Quiz).where(Quiz.id == quiz_id).with_for_update(read=True))
         if (
             quiz is None
             or quiz.user_id != ctx.user_id
             or (quiz.blueprint_json or {}).get("kind") == ERROR_IMPORT_QUIZ_KIND
         ):
             raise HTTPException(status_code=404, detail="NOT_FOUND")
-        submission, should_grade = await prepare_submission(
-            session, ctx, kind="quiz", source_id=quiz_id,
-            payload={"answers": answers}, key=submission_key(idempotency_key, None),
-            now_dt=business_now, retry_id=retry_submission_id,
-            expected_revision=expected_revision,
-        )
-        if not should_grade:
-            return submission.result_json
+        if work is None:
+            submission, should_grade = await prepare_submission(
+                session, ctx, kind="quiz", source_id=quiz_id,
+                payload={"answers": answers}, key=submission_key(idempotency_key, None),
+                now_dt=business_now, retry_id=retry_submission_id,
+                expected_revision=expected_revision,
+            )
+            if not should_grade:
+                if submission.grading_context.get("ready") and submission.result_json.get("grading_status") == "pending" and not submission.grading_context.get("invalid"):
+                    return claim_work(submission)
+                return submission.result_json
+        else:
+            submission, owned = await locked_work(session, ctx, work)
+            if not owned:
+                return submission.result_json
         previous_results = {
             item["question_id"]: item for item in submission.result_json.get("results", [])
         }
         questions = {
             str(q.id): q
             for q in (
-                await session.scalars(select(Question).where(Question.quiz_id == quiz_id))
+                await session.scalars(select(Question).where(Question.quiz_id == quiz_id).order_by(Question.id).with_for_update(read=True))
             ).all()
         }
+        identities = [str(item["question_id"]) for item in answers]
+        if len(set(identities)) != len(identities) or (set(identities) - questions.keys() and work is None):
+            raise HTTPException(status_code=422, detail="INVALID_QUESTION_SET")
+        snapshot = {"questions": {key: question_snapshot(value) for key, value in questions.items()},
+                    "quiz": {"kb_id": str(quiz.kb_id) if quiz.kb_id else None, "blueprint": quiz.blueprint_json or {}}}
+        saved_snapshot = submission.grading_context
+        if saved_snapshot and any(saved_snapshot.get(key) != value for key, value in snapshot.items()):
+            submission.grading_context = {**saved_snapshot, "invalid": True}
+            submission.result_json = {**submission.result_json, "grading_error": "QUESTION_CHANGED", "retry_available": False}
+            finish_work(submission)
+            return submission.result_json
+        defer = phase == "prepare" and any(q.type not in {"single", "multi", "blank"} and
+            previous_results.get(str(q.id), {}).get("correct") is None for q in questions.values() if str(q.id) in identities)
         blueprint = quiz.blueprint_json or {}
         evidence_policy = blueprint.get("_evidence_policy", "mastery_eligible")
         raw_plan_mode = blueprint.get("_plan_mode")
@@ -1424,10 +1436,12 @@ async def record_attempts(
         kc_snapshots = await _validated_quiz_kc_snapshots(
             session, ctx, quiz, list(questions.values())
         )
+        if not defer:
+            await lock_mastery_kcs(session, ctx, [kid for ids in kc_snapshots.values() for kid in ids])
         for item in answers:
             q = questions.get(str(item["question_id"]))
-            if q is None or str(q.id) in seen_question_ids:
-                continue
+            if q is None:
+                raise HTTPException(status_code=409, detail="QUESTION_CHANGED")
             seen_question_ids.add(str(q.id))
             previous_result = previous_results.get(str(q.id))
             if previous_result and previous_result["correct"] is not None:
@@ -1436,11 +1450,14 @@ async def record_attempts(
             response = str(item.get("response", ""))
             llm_score = None
             scored_reason = None
-            if q.type in ("single", "multi", "blank"):
+            if defer:
+                correct, weight = None, _SHORT_ANSWER_WEIGHT
+                scored_reason = "作答已保存，正在评分；尚未更新学习证据。"
+            elif q.type in ("single", "multi", "blank"):
                 correct = grade_objective({"type": q.type, "answer": q.answer}, response)
                 weight = 1.0
             else:  # short: LLM 评分, ≥0.6 记 correct, 0.5 权重 (§5.6)
-                grade = await grade_short(gateway, ctx, q, response, feature="quiz_grade")
+                grade = work.context["grades"].get(str(q.id))
                 llm_score, scored_reason = grade if grade is not None else (
                     None, "暂未完成评分；作答已保存，尚未更新掌握度或错题记录。"
                 )
@@ -1553,6 +1570,13 @@ async def record_attempts(
                     "mastery_changes": changes,
                 }
             )
+        if defer:
+            save_submission_result(submission, {"total": len(results), "graded_total": sum(item["correct"] is not None for item in results),
+                "pending_count": sum(item["correct"] is None for item in results), "grading_status": "pending", "correct": sum(item["correct"] is True for item in results),
+                "results": results, "plan_adjustment": None, "plan_task_completion": None,
+                "evidence_policy": evidence_policy})
+            return claim_work(submission, {**snapshot, "ready": False, "grades": {},
+                                           "pending_ids": [item["question_id"] for item in results if item["correct"] is None]})
         pending_count = sum(item["correct"] is None for item in results)
         if (isinstance(attribution, dict) and len(results) == len(questions)
                 and questions and not pending_count):
@@ -1605,7 +1629,7 @@ async def record_attempts(
                 evidence_policy=evidence_policy,
                 session=session,
             )
-        return save_submission_result(submission, {
+        result = save_submission_result(submission, {
             "total": total,
             "graded_total": graded_total,
             "pending_count": pending_count,
@@ -1615,4 +1639,63 @@ async def record_attempts(
             "plan_adjustment": plan_adjustment,  # 新增键, 老调用方忽略即可
             "plan_task_completion": plan_task_completion,
             "evidence_policy": evidence_policy,
+            "unanswered_question_ids": sorted(questions.keys() - set(identities)),
         })
+        if work is not None:
+            finish_work(submission)
+            result = submission.result_json
+        return result
+
+
+async def lock_mastery_kcs(session, ctx, kc_ids):
+    """Acquire the entire transaction's KC set in one canonical order."""
+    for identity in sorted({uuid.UUID(str(value)) for value in kc_ids}, key=str):
+        await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                              {"key": f"mastery:{ctx.user_id}:{identity}"})
+
+
+async def record_attempts(ctx: AuthContext, gateway, quiz_id: uuid.UUID, answers: list[dict],
+                          now_dt: datetime | None = None, *, idempotency_key: str | None = None,
+                          retry_submission_id: uuid.UUID | None = None,
+                          expected_revision: int | None = None) -> dict:
+    """Claim→provider outside PG→durable result→versioned evidence transaction."""
+    import asyncio
+
+    from .grading import grade_short
+    from .grading_work import (
+        GradingWork,
+        cache_grades,
+        grading_request_id,
+        release_work,
+        snapshot_question,
+        wait_result,
+    )
+
+    arguments = dict(idempotency_key=idempotency_key, retry_submission_id=retry_submission_id,
+                     expected_revision=expected_revision)
+    work = await _record_attempts_transaction(ctx, gateway, quiz_id, answers, now_dt, **arguments)
+    if not isinstance(work, GradingWork):
+        return await wait_result(ctx, work)
+    try:
+        if not work.context.get("ready"):
+            grades = {}
+            for answer in answers:
+                key = str(answer["question_id"])
+                if key not in work.context.get("pending_ids", work.context["questions"]):
+                    continue
+                question = snapshot_question(work.context["questions"][key])
+                if question.type not in {"single", "multi", "blank"}:
+                    grades[key] = await grade_short(gateway, ctx, question, str(answer.get("response", "")),
+                        feature="quiz_grade", request_id=grading_request_id(work, "quiz_grade", key))
+            await cache_grades(ctx, work, grades)
+            work = GradingWork(work.submission_id, work.revision, work.token,
+                               {**work.context, "grades": grades, "ready": True})
+        result = await _record_attempts_transaction(ctx, gateway, quiz_id, answers, now_dt,
+                                                   **arguments, phase="commit", work=work)
+        return await wait_result(ctx, result)
+    except BaseException:
+        try:
+            await asyncio.shield(release_work(ctx, work))
+        except Exception as exc:  # noqa: BLE001 - preserve the original failure
+            log.warning("grading_claim_release_failed", error_type=type(exc).__name__)
+        raise

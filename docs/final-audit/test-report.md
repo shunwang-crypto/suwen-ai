@@ -89,3 +89,26 @@ SDK比较基线8ebacebec519b12177ddbe07b312af2c9f6e1021，固定SDK0.2.2rc2，�
 教材15题完整同口径四路检索/顺序并发BGE-M3对比：本轮阻塞。题目文件在仓库，但完整冻结教材语料/receipt不在仓库；dl12 qrels明确complete=false、仅部分相关原文标注。没有读取原应用库/旧用户向量，不把旧eval/results当新成绩，不把三文档或固定向量测试当教材/真实模型质量。完整Recall不可计算；章节Hit与完整Chunk Recall区分。没有发现需要本阶段重新修改的P0。
 
 S3实测环境补充：CPU Intel Core i7-14650HX，环境可见12个逻辑CPU，MemTotal 7,984,324kB（WSL可见内存）；上述小样本同机执行，不代表部署服务器硬件。
+
+
+## S4 学习闭环整改
+
+所有集成使用INTEGRATION=1、显式Milvus URI与项目Python/LD_LIBRARY_PATH；数据为一次性PG/Redis/向量集合，评分/分类/申诉为控制模型，没有真实付费服务。0049仅在隔离库升级/回退。
+
+| 实际命令参数 | 退出码 / 结果 | 日志 |
+|---|---|---|
+| `python -m pytest tests/integration/test_final_learning.py -q --tb=short`（修改前） | 1；5 failed，4个业务问题复现，1个KC夹具缺少FK行 | /tmp/suwen-final-s4-reproduction.log |
+| `python -m pytest tests/integration/test_final_learning.py -k appeal -q --tb=short`（夹具修正，修改业务前） | 1；1 failed、4 deselected；旧0.5134146，保留后续证据应0.8608241 | /tmp/suwen-final-s4-appeal-reproduction.log |
+| `tests/integration/test_final_learning.py tests/integration/test_assessment_submissions.py tests/integration/test_reviews_flow.py tests/integration/test_feedback_appeal.py tests/unit/test_grading.py -q --tb=short` | 0；40 passed、15 warnings，18.35秒 | /tmp/suwen-final-s4-accepted.log |
+| `tests/integration/test_final_learning.py tests/integration/test_assessment_submissions.py tests/integration/test_reviews_flow.py tests/integration/test_feedback_appeal.py tests/integration/test_learning_resources.py tests/integration/test_error_imports.py tests/integration/test_plan_reinforcement_evidence.py tests/integration/test_quiz_kc_loop.py tests/integration/test_profile_reports.py tests/integration/test_plan_concepts_endpoint.py tests/integration/test_kb_kc_graph_endpoint.py tests/integration/test_metacognition_flow.py tests/integration/test_tutor_profile.py -q --tb=short` | 0；84 passed、46 warnings，69.04秒；包含新增本人/跨用户只读评分状态 | /tmp/suwen-final-s4-stage-accepted.log |
+| `tests/unit/test_grading.py tests/unit/test_quiz_kc_contract.py tests/unit/test_quiz_kc_scope.py tests/unit/test_kc.py tests/unit/test_kc_bootstrap.py tests/unit/test_kb_kc_graph.py tests/unit/test_plan_concepts.py tests/unit/test_plan_kc_dependency.py tests/unit/test_bkt.py tests/unit/test_fsrs_fit.py tests/unit/test_fsrs_params.py tests/unit/test_metacognition.py tests/unit/test_tutor_tools.py -q` | 0；141 passed，1.34秒 | /tmp/suwen-final-s4-unit.log |
+| `MIGRATION_TESTS=1 tests/integration/test_migration_0049.py tests/integration/test_final_learning.py -q --tb=short` | 0；13 passed、3 warnings，12.67秒；真实低权限PG Identity Sequence/RLS、来源数据保留、旧Owner/取消/时间顺序 | /tmp/suwen-final-s4-migration-and-races.log |
+| `tests/integration/test_metacognition_flow.py tests/integration/test_final_learning.py -q --tb=short`（修正旧重复答案断言） | 0；15 passed、6 warnings，11.93秒 | /tmp/suwen-final-s4-final-races-corrected.log |
+| `tests/integration/test_assessment_submissions.py tests/integration/test_final_learning.py -q --tb=short`（有效缓存结果支持显式retry、只重调未评分题） | 0；25 passed、13 warnings，21.87秒 | /tmp/suwen-final-s4-cached-recovery.log |
+| `tests/integration/test_assessment_submissions.py -q --tb=short`（账本request_id改为32字符稳定UUID） | 0；11 passed、8 warnings，14.39秒 | /tmp/suwen-final-s4-billing-id-regression.log |
+
+Web：apps/web中`npm run test:unit -- components/quiz/__tests__/pending-grading.test.tsx`退出0，3 passed，0.927秒；`npx tsc --noEmit`与定向ESLint均退出0（ESLint日志/tmp/suwen-final-s4-web-lint.log为空，无错误）。进度按钮读业务状态，不发评分请求；没有声称真实浏览器E2E通过。已按Web AGENTS阅读Next16 use-client和Vitest本地指南。
+
+开发中失败保留：first-regression.log 13 passed/2 failed（旧并发相同结果断言、旧事务失败全删断言），已用事务外等待保留原并发重放契约，证据失败改为保留pending与缓存评分并检验模型调用1次；full-regression.log 80 passed/1 failed（旧元认知测试静默接受重复题），改为422零写入后验证合法单题/用户隔离；final-races.log 12 passed/3 failed（一次误把断言补充放进公共登录helper），已按当前Git版本恢复helper、仅改对应测试，重跑15项及完整84项通过。Ruff的一次unused variable、一次zip strict、一次import排序已纠正。未删除测试或放宽权限。
+
+既有S0/S1/S2/S3基线保持可追踪。本阶段不宣称评分质量、学习收益或生产性能提高；代价是主观评分多次短PG事务换取锁释放与可恢复提交。已缓存评分的证据失败恢复0额外模型调用；PG评分缓存写失败/供应商未知响应仍可能重复调用，S5继续核查费用。旧题目无历史快照、旧BKT顺序/结果无法核实、已复习FSRS与确认Plan如何人工撤销是明确保留边界。

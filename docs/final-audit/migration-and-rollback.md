@@ -23,3 +23,14 @@ S0基线Alembic唯一head0047。既有0044—0047包含Memory生命周期、原�
 ## S3：既有迁移验收
 
 隔离临时PG执行0041/0042、Memory生命周期与Document发布代际的4项迁移升级/回退测试通过，不改写旧迁移。原生Memory依赖与context_generation历史归档采用保守重建；合法待确认业务state、Plan ID和Prompt Bundle保留，已输出聊天不承诺物理抹除。原Milvus→新BM25迁移/当前数据回滚、答案缓存不误迁移已在S2真实Milvus新环境通过；生产仍未执行。全教材质量复测缺完整冻结输入，不能据此授权退役旧索引。
+
+
+## S4：0049评分与BKT观察
+
+新增AssessmentSubmission.grading_context/grading_claim_token/grading_claimed_at；grading_context保存合法来源快照与已完成provider评分，用于有限重试和证据事务恢复，不新增队列或另一套Agent执行框架。新增MasteryLog.event_order Identity、is_correct、params_json。新观察记录实际结果与BKT参数，Identity记录稳定追加顺序；升级不编造旧观察真假/参数，旧行保留NULL/{}；旧非歧义状态转移可核验，未知顺序/结果返回409人工复核。
+
+0049用ADD COLUMN IF NOT EXISTS适应当前0001 metadata新安装，明确给edu_app授予Identity Sequence的USAGE/SELECT。隔离PG测试0049→0048→0049→0048→head，保留submission/request答案、MasteryLog行与RLS；新低权限角色可使用Sequence。1项迁移与12项竞态合计13 passed，12.67秒。生产尚未执行。
+
+旧库升级需先备份并冻结评分/证据写入，核对DDL锁时长、角色与旧pending状态，再部署新代码；旧pending没有完整题目快照，首次显式重试只能建立当前版本边界，不声称能验证它从未被编辑。建议回退应用代码而保留新增列，旧代码忽略它们，避免丢失已缓存评分与参数快照。Alembic downgrade会移除新增元数据，虽不删作答/证据行，也必须另行授权并处理pending认领及模型费用；本任务只在临时库执行。退役源数据或生产清库均未执行。
+
+评分认领15分钟是崩溃恢复租约，不是执行/上下文硬限；过期Owner仍需token/revision CAS，认领被替换后拒绝旧结果。数据库结果缓存失败/供应商响应丢失不保证零重复调用，S5继续验收费用未知状态。长期保存范围沿用AssessmentSubmission/正式审计的现有留存，账号注销级联清理新增列；单条Memory撤销不删除原始作答和聊天历史。

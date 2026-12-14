@@ -540,6 +540,9 @@ async def grade_or_verify_assessment(
             # 中此前已经保存的答案，并把它们一起推进到 verified，避免出现
             # attempt=graded 但仍有 pending/graded answer 的裂缝。
             all_rows = await _answer_rows(session, attempt.id)
+            from ..services import lock_mastery_kcs
+
+            await lock_mastery_kcs(session, ctx, [kid for _, _, question in all_rows for kid in (question.kc_ids or [])])
             for answer, rq, question in all_rows:
                 if answer.grading_status == "pending" or answer.is_correct is None:
                     raise HTTPException(status_code=409, detail="ANSWER_CORRECTNESS_REQUIRED")

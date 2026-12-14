@@ -241,7 +241,8 @@ async def test_submission_recovery_and_retry_are_owned_by_learner(client):
     assert response.status_code == 404
 
 
-async def test_evidence_failure_rolls_back_submission_and_allows_safe_retry(client, monkeypatch):
+@pytest.mark.parametrize("retry_route", [False, True])
+async def test_evidence_failure_preserves_pending_and_reuses_the_provider_result(client, monkeypatch, retry_route):
     from eduagents_api import services
 
     uid, headers, quiz, answers, _ = await seed(client)
@@ -257,14 +258,22 @@ async def test_evidence_failure_rolls_back_submission_and_allows_safe_retry(clie
         f"/api/quiz/{quiz}/attempts", headers=headers, json={"answers": answers}
     )
     assert response.status_code == 500
-    assert all(value == 0 for value in (await counts(uid)).values())
+    failed = await counts(uid)
+    assert failed["assessment_submissions"] == failed["attempts"] == 1
+    assert all(failed[name] == 0 for name in ("mastery_log", "learning_events", "error_items", "fsrs_review_events"))
+    assert client._transport.app.state.gateway.calls == 1
     monkeypatch.setattr(services, "write_learning_event", original)
-    response = await client.post(
-        f"/api/quiz/{quiz}/attempts", headers=headers, json={"answers": answers}
-    )
+    if retry_route:
+        async with tenant_session(uid) as session:
+            submission = await session.scalar(select(AssessmentSubmission))
+            identity = submission.id
+        response = await client.post(f"/api/quiz/{quiz}/submissions/{identity}/retry-grading", headers=headers, json={"expected_revision": 1})
+    else:
+        response = await client.post(f"/api/quiz/{quiz}/attempts", headers=headers, json={"answers": answers})
     assert response.status_code == 200
     snapshot = await counts(uid)
     assert snapshot["attempts"] == snapshot["mastery_log"] == snapshot["learning_events"] == 1
+    assert client._transport.app.state.gateway.calls == 1  # Durable score reused after evidence rollback.
 
 
 async def test_pending_grading_does_not_complete_attributed_plan(client):

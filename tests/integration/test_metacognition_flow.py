@@ -73,6 +73,12 @@ async def test_prediction_is_atomic_user_scoped_and_does_not_change_mastery(clie
             ]
         },
     )
+    assert response.status_code == 422  # Conflicting duplicate answers are rejected atomically.
+    async with tenant_session(user_id) as session:
+        assert await session.scalar(select(func.count()).select_from(Attempt)) == 0
+        assert await session.scalar(select(func.count()).select_from(MetacognitionPrediction)) == 0
+    response = await client.post(f"/api/quiz/{quiz_id}/attempts", headers=headers,
+        json={"answers": [{"question_id": str(question_id), "response": "B", "predicted_confidence": 5}]})
     assert response.status_code == 200, response.text
     assert response.json()["total"] == 1
 

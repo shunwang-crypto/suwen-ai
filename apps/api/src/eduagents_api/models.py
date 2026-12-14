@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     LargeBinary,
@@ -406,6 +407,9 @@ class MasteryLog(Base):
     kc_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     old_p: Mapped[float] = mapped_column(Float, nullable=False)
     new_p: Mapped[float] = mapped_column(Float, nullable=False)
+    event_order: Mapped[int] = mapped_column(BigInteger, Identity(), nullable=False)
+    is_correct: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    params_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
     evidence_type: Mapped[str] = mapped_column(String(32), nullable=False)
     evidence_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     weight: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
@@ -480,6 +484,9 @@ class AssessmentSubmission(Base):
     request_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     request_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
     result_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    grading_context: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
+    grading_claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    grading_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     grading_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     submitted_at: Mapped[datetime] = _created_at()
     created_at: Mapped[datetime] = _created_at()

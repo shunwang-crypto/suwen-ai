@@ -618,3 +618,14 @@ AI 运行错误支持 `HARNESS_TIMEOUT`、`HARNESS_STEP_LIMIT`、`HARNESS_PHASE_
 `node_update.node` 可以是领域工具名（如 `search_knowledge_base`、
 `submit_quiz`），不再表示固定图节点；前端显示对应中文动作。蓝图和计划的用户确认
 仍由现有恢复接口提交，模型工具不能代替用户批准。
+
+
+### 作答评分恢复（S4）
+
+Quiz/Review 用 Idempotency-Key 关联一次真实作答；无 key 仍视为新的练习，客户端重试须保留原 key。重复或不属于该 Quiz 的 question_id 返回422 INVALID_QUESTION_SET，整个请求不写部分证据。允许部分提交，total为已提交题数；unanswered_question_ids明确列出缺题，未全答/未全评分不自动完成计划任务。
+
+主观题先持久化原答案与pending Attempt，事务外调用评分，结果保存后按认领token/评分revision/题目快照及当前权限写正式证据。模型失败、未知分数与取消保持pending，不更新BKT/错题/FSRS；最多3次评分尝试。已缓存的有效评分在证据事务失败后可通过原key或retry-grading继续提交，不重复调用模型。旧进程在认领被替换后不能覆盖新结果。
+
+GET /api/quiz/{quiz_id}/submissions/{submission_id} 与 GET /api/reviews/{error_item_id}/submissions/{submission_id} 返回本人该来源的评分状态；没有模型调用或业务写入。grading_in_progress表明认领处理中，前端可查看进度；grading_error表示题目/复习状态变化，需要核对原作答，retry_available=false。重复请求在PG事务外等待至现有gateway_request_timeout_seconds预算，超时保留pending状态；评分认领15分钟租约用于崩溃恢复，不限制模型上下文或输出。
+
+评分、错因分类和申诉使用System规则与结构化User数据分离。真实资源测评的用户核验维持原契约，不称教师权威评分。申诉只接受live模式的合法0–1分数；未知/非法输出返回202待人工复核。一次跨及格线纠正重放BKT有效观察并更新LearningEvent投影，未复习的原错题归档，已有FSRS复习与确认Plan保留。重复相同纠正不增加证据；再次相反纠正返回409需人工复核。历史观察无法确认顺序/判定时返回409，不猜测、不覆盖当前掌握度。

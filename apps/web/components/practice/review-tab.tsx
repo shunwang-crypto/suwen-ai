@@ -171,7 +171,7 @@ export function ReviewTab({ focus }: { focus?: { from: string } }) {
     const st = states[item.error_item_id] ?? createItemState();
     if (pendingRequests.current.has(item.error_item_id) || (st.result && st.result.grading_status !== "pending")) return;
     const retrying = st.result?.grading_status === "pending" && st.result.submission_id;
-    if (retrying && !st.result?.retry_available) return;
+    if (retrying && !st.result?.retry_available && !st.result?.grading_in_progress) return;
     pendingRequests.current.add(item.error_item_id);
     // Keep this key in state: a network/401 retry must replay the same
     // submission, while a later intentional submission gets a new key.
@@ -181,7 +181,9 @@ export function ReviewTab({ focus }: { focus?: { from: string } }) {
     });
     setBanner(null);
     try {
-      const result = await apiJson<ReviewAnswerResult>(
+      const result = st.result?.grading_in_progress
+        ? await apiJson<ReviewAnswerResult>(`/api/reviews/${item.error_item_id}/submissions/${st.result.submission_id}`)
+        : await apiJson<ReviewAnswerResult>(
         retrying
           ? `/api/reviews/${item.error_item_id}/submissions/${st.result!.submission_id}/retry-grading`
           : `/api/reviews/${item.error_item_id}/answer`,
@@ -424,7 +426,7 @@ export function ReviewTab({ focus }: { focus?: { from: string } }) {
 
                   {st.result?.grading_status === "pending" ? (
                     <>
-                      <PendingGrading retryAvailable={Boolean(st.result.retry_available)} busy={st.submitting} onRetry={() => void submit(item)} />
+                      <PendingGrading inProgress={st.result.grading_in_progress} error={st.result.grading_error} retryAvailable={Boolean(st.result.retry_available)} busy={st.submitting} onRetry={() => void submit(item)} />
                       <button type="button" disabled={st.submitting} onClick={() => currentIndex < data.items.length - 1 ? setCurrentIndex((index) => index + 1) : setCompleted(true)} className="mt-3 text-body-sm text-ink-secondary underline underline-offset-4">
                         {currentIndex < data.items.length - 1 ? "暂时保留待评分，继续下一题" : "保留待评分，结束本次复习"}
                       </button>

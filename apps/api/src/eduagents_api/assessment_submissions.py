@@ -63,7 +63,13 @@ async def prepare_submission(
         row_source = row.quiz_id if kind == "quiz" else row.error_item_id
         if row_source != source_id or row.request_fingerprint != fingerprint:
             raise HTTPException(status_code=409, detail=f"{kind.upper()}_IDEMPOTENCY_CONFLICT")
-        if retry_id is None:
+        from .grading_work import claim_active
+
+        if row.grading_context.get("ready") and row.grading_context.get("reusable") and not row.grading_context.get("invalid"):
+            if retry_id is not None and (row.id != retry_id or expected_revision is None or expected_revision > row.grading_attempts):
+                raise HTTPException(status_code=409, detail="GRADING_REVISION_CONFLICT")
+            return row, False
+        if claim_active(row) or retry_id is None:
             return row, False
         if row.id != retry_id:
             raise HTTPException(status_code=404, detail="NOT_FOUND")

@@ -105,6 +105,8 @@ export interface AttemptResult {
   submission_id?: string;
   grading_revision?: number;
   retry_available?: boolean;
+  grading_in_progress?: boolean;
+  grading_error?: string;
   results: AttemptResultItem[];
   /** F3-A3：正确率 <0.6 且存在活跃计划时，后端自动插入补强任务的结果（否则 null） */
   plan_adjustment?: (PlanAdjustResult & { plan_id: string }) | null;

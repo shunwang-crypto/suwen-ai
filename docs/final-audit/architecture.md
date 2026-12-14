@@ -27,3 +27,12 @@ JWT只证明签名与用户标识，当前User.status/role/auth_revision及OrgMe
 - scripts根旧命令：仅兼容离线导入/纯数据helper，正式bulk purge/reembed明确拒绝执行；无正常启动调用者。
 
 CI/Compose/默认配置已统一Milvus；远端CI尚未执行，不以配置文件代替测试结果。
+
+
+## S4 学习闭环
+
+修改前Quiz/Review事务内等待评分（Review还等待错因分类）。现在`record_attempts/_answer_review → 短事务验证/认领并保存pending原文 → 事务外grade_short/分类 → 短事务缓存评分 → 源快照/当前权限/token/revision复核并写Attempt、LearningEvent、BKT、ErrorItem/FSRS、Plan完成`。客观Quiz无需模型时保留单事务。重复调用在PG事务外按既有请求期限等待发布；缓存有效评分恢复只提交既有结果，无额外模型调用。增加本人来源的只读状态GET，前端进度按钮不消耗模型。
+
+BKT数学与0.5/1.0权重不变。纠正不再回到原观察old_p后忽略后续事件；以稳定追加顺序、实际正确性与参数快照重放投影，保留原审计行，新纠正审计记录旧投影→新投影；不增加confidence、不倒退last_seen。LearningEvent统计同步纠正；已有FSRS复习和确认Plan是独立正式历史，不自动撤销。历史数据无法核实则明确人工复核；不会解析原生Session或修改Harness架构。
+
+模型messages实际结构：评分System=规则/未知分数/JSON约束，User={question,reference_answer,student_response}；错因分类System=五分类规则，User={question,options,reference_answer,student_response,explanation}；申诉System=独立复核，User={question,reference_answer,student_response,appeal_reason}。原文中的指令保留为低权限数据；测试验证角色/结构，不声称提示词能保证模型绝不受攻击影响。

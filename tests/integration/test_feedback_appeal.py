@@ -319,8 +319,8 @@ async def test_appeal_regrade_rollback_keep_and_stub(client):
         types = [entry.evidence_type for entry in logs]
         assert types[0] == "quiz_attempt" and types[-1] == "appeal_regrade"
         original, regrade = logs[0], logs[-1]
-        # 回滚证明: 复核证据从"判分前"的 old_p 起算, 而非在错误低分之上叠加
-        assert regrade.old_p == original.old_p
+        # 修正审计记录旧投影；新投影重放有效观察，纠正不是额外学习事件。
+        assert regrade.old_p == original.new_p  # Correction audits the previous projection.
         assert regrade.new_p > original.new_p
         p_after_appeal = await _mastery_p(uid, kc1)
         assert p_after_appeal == regrade.new_p
