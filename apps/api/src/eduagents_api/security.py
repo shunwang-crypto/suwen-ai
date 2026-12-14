@@ -52,6 +52,8 @@ def assert_production_secrets(settings: Settings) -> None:
             raise RuntimeError(
                 "FATAL: BYOK 已启用但 USER_MODEL_CREDENTIALS_ENCRYPTION_KEY 不是 32 字节"
             )
+    if settings.max_learning_resource_mb <= 0:
+        raise RuntimeError("FATAL: production resource uploads require a finite positive limit")
     if settings.enable_fault_injection and not settings.fault_injection_management_enabled:
         raise RuntimeError("FATAL: production fault injection requires explicit management authorization")
     if settings.web_import_allow_private_hosts:

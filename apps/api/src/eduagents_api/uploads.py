@@ -7,7 +7,7 @@ import read_upload_capped, 不再落地本地副本。
 语义契约 (与四份旧实现保持行为不变):
 - 分块 1MB 累计, 不把任意大的 multipart 先全量吞进内存再判大小;
 - max_bytes <= 0 视为不限量 —— 仅 tutor/resources 的 settings 保留 0=不限量
-  (文档化语义); kb 与 chat 附件的上限在 config 层 ge=1, 不存在 0,
+  (历史通用helper语义；当前Tutor使用chat附件的正数上限); kb 与 chat 附件的上限在 config 层 ge=1, 不存在 0,
   配置手误启动期即拒 (fail-closed, 不退化成无上限读入);
 - 超限抛 413, detail 由调用方传入 (保留各自既有的错误码, 前端文案依赖它们);
 - reject_empty=True 时空文件抛 400 EMPTY_FILE (仅 chat 附件沿用此行为)。

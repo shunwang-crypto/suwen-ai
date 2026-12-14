@@ -197,6 +197,9 @@ def create_app() -> FastAPI:
     # 先 add 的在栈内层: 审核中间件跑在 RequestContext 之内, 拿得到 request_id
     app.add_middleware(ContentModerationMiddleware)
     app.add_middleware(RequestContextMiddleware)
+    from .middleware import RequestBodyLimitMiddleware
+
+    app.add_middleware(RequestBodyLimitMiddleware, disabled_paths=(("POST", "/api/resources"),) if settings.max_learning_resource_mb <= 0 else (), max_bytes=(max(settings.max_upload_mb, settings.max_chat_attachment_mb, settings.max_learning_resource_mb) + 1) * 1024 * 1024)
     app.add_middleware(
         CORSMiddleware,
         # The public deployment is same-origin, but keep CORS exact and

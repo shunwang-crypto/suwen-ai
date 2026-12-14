@@ -24,6 +24,54 @@ log = get_logger("api")
 CN_TZ = ZoneInfo("Asia/Shanghai")
 
 
+class RequestBodyLimitMiddleware:
+    """Bound bytes before JSON decoding or multipart spooling, including chunked requests."""
+
+    def __init__(self, app, max_bytes: int, disabled_paths=()):
+        self.app, self.max_bytes = app, max_bytes
+        self.disabled_paths = frozenset(disabled_paths)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or (scope.get("method"), scope.get("path")) in self.disabled_paths:
+            return await self.app(scope, receive, send)
+        headers = dict(scope.get("headers", ()))
+        request_id = headers.get(b"x-request-id", b"").decode("latin-1") or uuid.uuid4().hex
+        async def reject():
+            response = ORJSONResponse(status_code=413, content={"code": "REQUEST_TOO_LARGE", "message": "请求内容超过上传容量", "request_id": request_id},
+                                      headers={"X-Request-ID": request_id})
+            await response(scope, receive, send)
+        try:
+            length = int(headers.get(b"content-length", b"0"))
+        except ValueError:
+            length = 0  # The streaming count remains authoritative.
+        if length > self.max_bytes:
+            return await reject()
+        count, exceeded = 0, False
+        async def bounded_receive():
+            nonlocal count, exceeded
+            message = await receive()
+            if message["type"] == "http.request":
+                count += len(message.get("body", b""))
+                if count > self.max_bytes:
+                    exceeded = True
+                    if headers.get(b"content-type", b"").startswith(b"multipart/"):
+                        # Starlette closes partially spooled files on this exception.
+                        from starlette.formparsers import MultiPartException
+                        raise MultiPartException("request size limit")
+                    raise StarletteHTTPException(status_code=413, detail="REQUEST_TOO_LARGE")
+            return message
+        async def bounded_send(message):
+            if not exceeded:
+                await send(message)
+        try:
+            await self.app(scope, bounded_receive, bounded_send)
+        except Exception:
+            if not exceeded:
+                raise
+        if exceeded:
+            await reject()
+
+
 class RequestContextMiddleware(BaseHTTPMiddleware):
     """request_id 生成 + structlog 上下文绑定 + 访问日志(含耗时)."""
 

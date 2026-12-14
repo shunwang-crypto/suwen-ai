@@ -149,3 +149,44 @@ def test_cache_space_fences_old_and_changed_policies(monkeypatch):
     assert first != old
     monkeypatch.setattr(cache, "load_prompt_bundle", lambda _: SimpleNamespace(identity={"sha256":"changed-policy"}))
     assert cache.AnswerCache(settings)._space != first
+
+
+@pytest.mark.parametrize('transfer', ['length', 'chunked_json', 'chunked_multipart'])
+async def test_request_body_limit_precedes_decoding_and_spooling(transfer):
+    from eduagents_api.middleware import RequestBodyLimitMiddleware, RequestContextMiddleware
+    from fastapi import FastAPI, Request
+
+    app = FastAPI()
+    completed = []
+    @app.post('/upload')
+    async def upload(request: Request):
+        if request.headers.get('content-type', '').startswith('multipart/'):
+            async with request.form() as form:
+                data = await form['file'].read()
+        else:
+            data = await request.body()
+        completed.append(len(data))
+        return {'bytes':len(data)}
+    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(RequestBodyLimitMiddleware, max_bytes=512)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        assert (await client.post('/upload', content=b'normal')).status_code == 200
+        if transfer == 'length':
+            response = await client.post('/upload', content=b'x' * 600)
+        else:
+            data = b'x' * 700
+            headers = {}
+            if transfer == 'chunked_multipart':
+                data = b'--test\r\nContent-Disposition: form-data; name="file"; filename="large.txt"\r\n\r\n' + data + b'\r\n--test--\r\n'
+                headers = {'content-type':'multipart/form-data; boundary=test'}
+            async def blocks():
+                yield data[:300]
+                yield data[300:]
+            response = await client.post('/upload', content=blocks(), headers=headers)
+        assert response.status_code == 413 and response.json()['code'] == 'REQUEST_TOO_LARGE'
+        assert completed == [6]
+
+
+def test_production_disallows_explicit_unlimited_resource_uploads():
+    with pytest.raises(RuntimeError, match="finite positive limit"):
+        security.assert_production_secrets(Settings(_env_file=None, app_env="prod", jwt_secret="x"*48, gateway_mode="live", max_learning_resource_mb=0))

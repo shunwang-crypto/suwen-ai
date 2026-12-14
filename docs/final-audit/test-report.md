@@ -169,3 +169,10 @@ S7旧缓存与Prompt策略隔离补修：旧kb-source-review-v3命名空间不�
 - `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-integration TEST='tests/integration/test_vlse_loop.py tests/integration/test_final_peripheral.py'`：退出0，14 passed、10 warnings，19.89s，`/tmp/suwen-final-s7-cache-policy-integration.log`；真实PG/Redis/SDK/ARQ。
 
 以上补修后只重跑受影响路径，不把其计数混入已执行全量回归。
+
+S7请求体补漏：文件内read_upload_capped发生在multipart解析之后；现增加ASGI RequestBodyLimitMiddleware，在JSON解码/表单spool前按Content-Length与累计receive字节拒绝。总预算取已配置最大单文件MB+1MiB表单开销，非新增模型上下文限制；开发资源上传显式0保留原契约，production拒绝无限资源上传配置。multipart超限使用MultiPartException触发Starlette关闭已spool文件；未到达业务写入。
+
+- `make test-unit TEST='tests/unit/test_final_resources.py tests/unit/test_final_production.py tests/unit/test_moderation_stream.py tests/unit/test_security.py'`退出0，62 passed、5 warnings，1.91s（`/tmp/suwen-final-s7-body-unit-accepted.log`）。含Content-Length、chunked JSON、chunked multipart三个真实ASGI本地请求，无LLM费用。
+- `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-integration TEST='tests/integration/test_final_peripheral.py tests/integration/test_learning_resources.py tests/integration/test_lifecycle.py tests/integration/test_auth_flow.py tests/integration/test_password_reset_flow.py tests/integration/test_stream_auth_fix.py'`退出0，42 passed、32 warnings，33.34s（`/tmp/suwen-final-s7-body-integration.log`）。真实PG/Redis/Milvus/SDK/ARQ，包含上传、导出、权限、认证与流式回归。
+
+没有把全部首轮通过计数加总为独立测试数；新增/补修均只对受影响范围重复验证。
