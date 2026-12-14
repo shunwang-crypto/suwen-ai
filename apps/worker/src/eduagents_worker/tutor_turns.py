@@ -32,7 +32,7 @@ async def _start_tutor_runtime(settings):
 
 
 async def stop_tutor_runtime(worker_ctx: dict) -> None:
-    startup = worker_ctx.get("tutor_runtime")
+    startup = worker_ctx.get("tutor_runtime_state", {}).get("startup") or worker_ctx.get("tutor_runtime")
     if startup is not None:
         result, = await asyncio.gather(startup, return_exceptions=True)
         if isinstance(result, HarnessRuntime):
@@ -61,14 +61,15 @@ async def run_tutor_turn_job(worker_ctx: dict, job: TutorJobInput, request_id: s
         token, previous = await claim_turn(ctx, turn_id, job.body)
         if previous is not None:
             return TutorJobResult(previous)
-        startup = worker_ctx.get("tutor_runtime")
+        runtime_state = worker_ctx.setdefault("tutor_runtime_state", {})
+        startup = runtime_state.get("startup")
         if startup is None:
-            startup = worker_ctx["tutor_runtime"] = asyncio.create_task(_start_tutor_runtime(worker_ctx["settings"]))
+            startup = runtime_state["startup"] = asyncio.create_task(_start_tutor_runtime(worker_ctx["settings"]))
         try:
             runtime = await asyncio.shield(startup)
         except Exception:
-            if worker_ctx.get("tutor_runtime") is startup:
-                worker_ctx.pop("tutor_runtime", None)
+            if runtime_state.get("startup") is startup:
+                runtime_state.pop("startup", None)
             raise
         result = await run_tutor_turn(TutorTurn.model_validate(job.body), ctx, runtime, redis, request_id)
     except InsufficientCredits as error:

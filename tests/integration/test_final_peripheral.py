@@ -107,3 +107,45 @@ async def test_export_streams_sources_and_rejects_total_budget(client, monkeypat
     assert not await worker['redis'].exists(f'export:{owner}')
     async with tenant_session(owner) as session:
         assert await session.scalar(select(ErrorImport.id).where(ErrorImport.id == identity)) == identity
+
+
+async def test_real_arq_job_context_shares_worker_resource_limits(client, monkeypatch):
+    from arq import create_pool, func
+    from arq.connections import RedisSettings
+    from arq.worker import Worker
+    from eduagents_worker import main as worker_main
+
+    settings = get_settings().model_copy(update={'export_max_concurrency':1})
+    monkeypatch.setattr(worker_main, 'get_settings', lambda: settings)
+    queue_name = f'test:peripheral:{uuid.uuid4().hex}'
+    redis = await create_pool(RedisSettings.from_dsn(settings.redis_url))
+    entered, release = asyncio.Event(), asyncio.Event()
+    identities, active, peak = set(), 0, 0
+    async def controlled_export(ctx):
+        nonlocal active, peak
+        identities.add(id(ctx['tutor_runtime_state']))
+        async with ctx['export_slots']:
+            active += 1
+            peak = max(peak, active)
+            entered.set()
+            await release.wait()
+            await asyncio.sleep(.01)
+            active -= 1
+        return 'controlled'
+    worker = Worker(functions=[func(controlled_export, name="controlled_export")], redis_pool=redis, queue_name=queue_name,
+        burst=True, max_burst_jobs=2, max_jobs=2, handle_signals=False,
+        on_startup=worker_main.startup, on_shutdown=worker_main.shutdown)
+    for _ in range(2):
+        await redis.enqueue_job('controlled_export', _queue_name=queue_name)
+    task = asyncio.create_task(worker.async_run())
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        await asyncio.sleep(.05)
+        assert active == peak == 1
+        release.set()
+        await asyncio.wait_for(task, 5)
+        assert len(identities) == 1 and worker.jobs_complete == 2
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await worker.close()

@@ -158,3 +158,7 @@ bcrypt真实rounds12，单进程并发1，每路1次预热、5样本；旧同步
 - `make test-integration TEST='tests/integration/test_final_billing.py tests/integration/test_vlse_loop.py'`：退出0，20 passed、8 warnings，23.67s，日志integration-corrected-targets.log。
 
 后续全量重跑与最终结果继续记录于下方；不把首轮失败覆盖成通过。
+
+S7 ARQ资源边界追加核验：源码检查固定ARQ的`ctx = {**self.ctx, **job_ctx}`说明job外层字典被复制。Worker startup创建共享export_slots与tutor_runtime_state，job副本保留同一对象引用；避免每job独立限流器和无法在Worker shutdown回收的辅导runtime。
+
+`EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-integration TEST='tests/integration/test_final_peripheral.py tests/integration/test_tutor_async.py'`退出0，7 passed、6 warnings，9.23s，`/tmp/suwen-final-s7-arq-regression.log`。真实ARQ+真实Redis+asyncio.Event验证两job共用容量1、共享runtime_state身份及完成数2；含真实PG Receipt/导出回归。该新增用例在全量重跑收集之后加入，单独计数，不把它算入381个全量通过。

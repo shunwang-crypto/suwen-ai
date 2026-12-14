@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from arq import cron, func
 from arq.connections import RedisSettings
 from eduagents_api.budget import replay_budget_usage
@@ -46,6 +48,9 @@ async def startup(ctx: dict) -> None:
     if gpu_models := await verify_ollama_gpu(settings):
         log.info("ollama_gpu_verified", models=gpu_models)
     ctx["settings"] = settings
+    # ARQ shallow-copies ctx for each job; create shared mutable resources here.
+    ctx["export_slots"] = asyncio.Semaphore(settings.export_max_concurrency)
+    ctx["tutor_runtime_state"] = {}
     from eduagents_core.gateway.provider_quota import configure_provider_limiter
 
     configure_provider_limiter(ctx.get("redis"), settings)
