@@ -11,3 +11,5 @@ RUN python -m pip install --no-cache-dir -e packages/core -e apps/api -e apps/wo
 COPY alembic.ini .
 COPY alembic alembic
 COPY scripts scripts
+COPY prompts prompts
+COPY eval eval

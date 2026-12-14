@@ -9,3 +9,4 @@ runtime.env
 .pytest_cache
 objects
 backups
+eval/results
