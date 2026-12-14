@@ -200,9 +200,9 @@ async def test_export_written_after_account_deletion_is_cleaned_and_not_publishe
     paths = []
 
     class ControlledStorage:
-        async def save(self, path, data):
+        async def save_file(self, path, source):
             paths.append(path)
-            await real.save(path, data)
+            await real.save_file(path, source)
             written.set()
             await released.wait()
 

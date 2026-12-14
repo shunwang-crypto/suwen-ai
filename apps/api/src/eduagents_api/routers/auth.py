@@ -41,12 +41,12 @@ from ..schemas import (
     UserOut,
 )
 from ..security import (
+    async_hash_password,
+    async_verify_password,
     create_access_token,
-    hash_password,
     hash_refresh_token,
     new_password_reset_token,
     new_refresh_token,
-    verify_password,
 )
 from ..wallet import get_wallet_service
 
@@ -278,6 +278,7 @@ async def register(
     elif settings.captcha_required_register and settings.app_env != "test":
         if not await verify_captcha(request.app.state.redis, body.captcha_id, body.captcha_answer):
             raise HTTPException(status_code=400, detail="CAPTCHA_INVALID")
+    password_hash = await async_hash_password(body.password, settings.bcrypt_rounds)
     try:
         async with plain_session() as session:
             invite = None
@@ -304,7 +305,7 @@ async def register(
                 email=normalized_email,
                 email_verified_at=datetime.now(UTC) if requires_email_code else None,
                 display_name=body.display_name,
-                password_hash=hash_password(body.password, settings.bcrypt_rounds),
+                password_hash=password_hash,
                 role="student",
             )
             session.add(user)
@@ -358,7 +359,7 @@ async def login(
     async with plain_session() as session:
         user = await session.scalar(select(User).where(User.email == normalize_email(str(body.email))))
     verified_hash = user.password_hash if user is not None else None
-    if user is None or not verify_password(body.password, verified_hash):
+    if user is None or not await async_verify_password(body.password, verified_hash):
         # Password work and Redis I/O do not hold a database transaction.
         await redis.incr(fail_key)
         await redis.expire(fail_key, _LOGIN_FAIL_TTL_SECONDS)
@@ -589,8 +590,14 @@ async def reset_password(
     """
     await _auth_rate_limit(request, settings, bucket="auth_reset")
     token_hash = hash_refresh_token(body.token)  # 同 sha256 口径 (security.py)
-    now = datetime.now(UTC)
     async with plain_session() as session:
+        await _mark_service_layer(session)
+        preflight = await session.scalar(select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash))
+        if preflight is None or preflight.used_at is not None or preflight.expires_at < datetime.now(UTC):
+            raise HTTPException(status_code=400, detail="RESET_TOKEN_INVALID")
+    password_hash = await async_hash_password(body.new_password, settings.bcrypt_rounds)
+    async with plain_session() as session:
+        now = datetime.now(UTC)
         await _mark_service_layer(session)  # RLS: password_reset_tokens 仅服务层可读写
         owner = await session.scalar(select(PasswordResetToken.user_id).where(PasswordResetToken.token_hash == token_hash))
         if owner is None:
@@ -604,7 +611,7 @@ async def reset_password(
             raise HTTPException(status_code=400, detail="RESET_TOKEN_INVALID")
         if user is None:
             raise HTTPException(status_code=400, detail="RESET_TOKEN_INVALID")
-        user.password_hash = hash_password(body.new_password, settings.bcrypt_rounds)
+        user.password_hash = password_hash
         user.auth_revision += 1
         row.used_at = now  # 单次性: 标记已用, 二次提交同 token 直接 400
         # 吊销全部 refresh token (复用 refresh 重放检测的全家撤销写法):

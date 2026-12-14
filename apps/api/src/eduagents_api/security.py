@@ -5,7 +5,9 @@ import binascii
 import hashlib
 import secrets
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import BoundedSemaphore
 
 import bcrypt
 import jwt
@@ -123,3 +125,33 @@ def new_password_reset_token() -> tuple[str, str]:
     """
     raw = secrets.token_urlsafe(32)
     return raw, hashlib.sha256(raw.encode()).hexdigest()
+
+
+# Worker threads and outstanding bcrypt work are both bounded. Cancellation
+# releases capacity only once the synchronous work really finishes.
+_PASSWORD_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="bcrypt")
+_PASSWORD_SLOTS = BoundedSemaphore(16)
+
+
+async def _password_work(function, *args):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    if not _PASSWORD_SLOTS.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="AUTH_BUSY")
+    try:
+        future = _PASSWORD_POOL.submit(function, *args)
+    except BaseException:
+        _PASSWORD_SLOTS.release()
+        raise
+    future.add_done_callback(lambda _: _PASSWORD_SLOTS.release())
+    return await asyncio.wrap_future(future)
+
+
+async def async_hash_password(password: str, rounds: int = 12) -> str:
+    return await _password_work(hash_password, password, rounds)
+
+
+async def async_verify_password(password: str, hashed: str) -> bool:
+    return await _password_work(verify_password, password, hashed)

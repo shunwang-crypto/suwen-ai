@@ -6,7 +6,7 @@
   mastery_log/mastery_records/plans+adjustments/quizzes+questions/org_members/
   refresh_tokens; 0005 外键级联清 learner_insights/user_preferences;
   usage_log 置 NULL 留审计) + 写 pending_cleanup(kind=tenant)。
-- Qdrant 两 collection / 对象存储前缀 / Redis 前缀 / checkpoint 三表由 worker
+- Milvus 教材与答案缓存 collection / 对象存储前缀 / Redis 前缀 / checkpoint 三表由 worker
   outbox 消费 (purge_tenant), 与删除事务同提交, 不存在"删了一半"的窗口。
 - 之后拉黑当前 jti + 写 deleted 状态标记: 其余在途 access token 被 deps 的
   账号状态检查立即拒绝; refresh 已随 users 行级联删除 (等价全部撤销)。
@@ -54,7 +54,7 @@ from ..models import (
     User,
 )
 from ..schemas import AccountDeleteIn
-from ..security import verify_password
+from ..security import async_verify_password
 
 router = APIRouter(prefix="/api/account", tags=["account"])
 log = get_logger("account")
@@ -83,8 +83,8 @@ async def delete_account(
         user = await session.get(User, ctx.user_id)
         if user is None:
             raise HTTPException(status_code=401, detail="INVALID_TOKEN")
-        if not verify_password(body.password, user.password_hash):
-            raise HTTPException(status_code=403, detail="PASSWORD_MISMATCH")
+    if not await async_verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=403, detail="PASSWORD_MISMATCH")
 
     async with tenant_session(ctx.user_id, org_ids=ctx.org_ids) as session:
         from ..auth_lifecycle import lock_auth_user

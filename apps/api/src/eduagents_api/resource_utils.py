@@ -64,7 +64,7 @@ _OFFICE_MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
 _OFFICE_MAX_COMPRESSION_RATIO = 100
 
 
-def _validate_office_archive(suffix: str, data: bytes) -> None:
+def validate_office_archive(suffix: str, data: bytes) -> None:
     """Reject disguised, encrypted, or zip-bomb-like Office containers."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -115,7 +115,7 @@ def validate_resource_file(filename: str, data: bytes) -> tuple[str, str]:
     if suffix == ".webp" and data[8:12] != b"WEBP":
         raise HTTPException(status_code=400, detail="FILE_SIGNATURE_MISMATCH")
     if suffix in {".docx", ".pptx"}:
-        _validate_office_archive(suffix, data)
+        validate_office_archive(suffix, data)
     if suffix in {".md", ".txt"}:
         try:
             data.decode("utf-8")

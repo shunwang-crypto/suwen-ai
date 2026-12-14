@@ -545,6 +545,10 @@ class Settings(BaseSettings):
     # ge=1: 0 不是"关闭"而是配置错误 —— 上限配置手误必须启动期拒绝,
     # 不能退化成无上限读入 (fail-closed)。tutor/resources 的 0=不限量是
     # 文档化语义, 不在此列。
+    web_search_cache_entries: int = Field(default=256, ge=1)
+    export_max_concurrency: int = Field(default=2, ge=1)
+    export_max_bytes: int = Field(default=1024 * 1024 * 1024, ge=1024)
+    export_metadata_max_bytes: int = Field(default=128 * 1024 * 1024, ge=1024)
     max_upload_mb: int = Field(default=50, ge=1)
     # Business-neutral PDF inspection/rendering limits.  Tutor may apply
     # tighter page-selection limits, but all PDF consumers share these safety

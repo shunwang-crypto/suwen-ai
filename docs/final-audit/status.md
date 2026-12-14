@@ -16,7 +16,7 @@
 | S3 | 已完成 | 155单元、76集成、4迁移、22合成Memory及真实Milvus完整qrels通过；教材全量同口径评测阻塞 |
 | S4 | 已完成 | 84项学习回归、141项单元、13项迁移/竞态、25项缓存恢复、11项ID回归、3项Web通过；0049仅隔离PG验证 |
 | S5 | 已完成 | 120项回归、32项集成、10项真实本地Provider/PG/Redis；补查47项回归与静态通过 |
-| S6 | 未开始 | 资源与外围 |
+| S6 | 已完成 | 34单元、26集成、48外围通过（旧夹具1失败已修正并22项重跑）；65缓存/保留回归、0051迁移1项、静态通过 |
 | S7 | 未开始 | 最终回归、学习链路与源码ZIP |
 
 ## 编号矩阵
@@ -43,11 +43,11 @@
 | D05 | `A/wallet.py:424–442,462–472` 钱包预检只查余额是否大于零，异常 fail-open；`A/usage.py:19–23` 明确允许负余额。`A/budget.py:73–103` Lua 比较当前消费与上限而非消费+预扣；定额预扣不是真实最大费用。 | 保留软额度：在途可透支，后续请求停止；故障时需至少一个可靠费用记录通道 | 已修复且验证 | 当前角色实时授权；重试不绕过预算拒绝 | test_final_billing并发余额/Redis与PG故障、wallet/budget回归 | S5；不声称硬金额上界 |
 | D06 | `C/gateway/mixin_live_calls.py:308–318` 取消/异常会退预扣；`A/budget.py:143–158,342–374` 有 pending/usage_unknown 以及 Redis 用量回放。`mixin_live_calls.py:1087–1104` settle 失败日志后仍尝试 sink。网络超时/断流可能已被供应商计费，Redis 与 PG 双失败也可能留下不确定结算。 | 本地Provider复现取消全额退款；每个真实attempt独立ID，pending/actual/unknown/not_sent/known_zero | 已修复且验证 | ProviderAttempt、Redis/PG双通道及回放；未知费用保留预扣，已知费用幂等扣账 | 真实本地Provider+PG/Redis10项，重复回放/成功响应丢失/注销 | S5；双通道同时丢失完成结果时需人工对账，不保证供应商exactly-once |
 | D07 | `C/harness/collaboration.py:28–61` TeamBudgetGateway 只在调用前检查已消费 cost 并增加 calls，cost 在返回后累加；并行子 Agent 可同时通过金额检查，预算可能超出。 | calls为原子硬计数，金额为原软额度；在途可超出、恢复保留计数，重试token/cost分项 | 已修复且验证 | TeamBudgetGateway记录attempt/unknown/inflight并处理取消；配置calls从1起 | agent_collaboration、final_billing与预算回归 | S5；可选Team，金额不冒称硬约束 |
-| E01 | `C/tools/web_search.py:33,50–77` 搜索 fallback cache 普通 dict，TTL 只用于读取时判断，没有容量/过期回收。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| E02 | `A/routers/chat_stream.py:151–157,574–595` 缓存入口已排除画像、已有启用 Memory、多轮、未成年人等；缓存写入使用入口 cacheable 和 `completion_tokens=len(answer)`。`C/cache/answer_cache.py:107–151` key 包含模型部分指纹、kb_version，填充锁仅进程内。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| E03 | `W/export.py:255–287` 原始文件 bytes 先累积到 source_files，再 BytesIO 构造整个 ZIP。`A/uploads.py:23–40` 有分块限量但最终仍全量 bytes；限量可控不等于峰值内存可忽略。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| E04 | `A/routers/auth.py:363–378,566–577` bcrypt 同步运算在 async 请求和数据库会话内；高并发下可能阻塞 event loop。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| E05 | `A/routers/tutor.py:141–182` 使用 ARQ job_id 与 Redis result 状态；`W/tutor_turns.py:39–68` 执行前复核账号与成员，部分权限来自入队身份。 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
+| E01 | `C/tools/web_search.py:33,50–77` 搜索 fallback cache 普通 dict，TTL 只用于读取时判断，没有容量/过期回收。 | 确认无界dict与异常原文日志；改为容量可配的LRU/TTL，服务上限内规范query/results | 已修复且验证 | TavilySearch容量256、过期回收、结果字段限制、脱敏异常 | final_resources/search、web_search34项回归 | S6；没有真实Tavily费用/供应商质量测试 |
+| E02 | `A/routers/chat_stream.py:151–157,574–595` 缓存入口已排除画像、已有启用 Memory、多轮、未成年人等；缓存写入使用入口 cacheable 和 `completion_tokens=len(answer)`。`C/cache/answer_cache.py:107–151` key 包含模型部分指纹、kb_version，填充锁仅进程内。 | 字符数冒充token与写入状态漂移已确认；共享缓存保留原准入与PG引用校验 | 已修复且验证 | 写前重查Memory/依赖/profile/grants/KB版本；无answer-only usage记0 unknown，旧缓存不当真实token | final_resources状态漂移；65项真实Milvus缓存与回归 | S6；跨实例单飞/语义完整qrels质量评测延期，单飞仍为进程内 |
+| E03 | `W/export.py:255–287` 原始文件 bytes 先累积到 source_files，再 BytesIO 构造整个 ZIP。`A/uploads.py:23–40` 有分块限量但最终仍全量 bytes；限量可控不等于峰值内存可忽略。 | 导出全部bytes+BytesIO峰值叠加；目前逐1MiB流到临时文件并save_file发布 | 已修复且验证 | 有界metadata128MiB、单次1GiB、ARQ共享ctx并发2；失败清本操作目录 | final_peripheral真实PG/Redis3MiB导出/超限；注销导出22回归 | S6；未量化生产峰值RAM/磁盘；metadata仍受上限的列表；MinIO仅接口测试 |
+| E04 | `A/routers/auth.py:363–378,566–577` bcrypt 同步运算在 async 请求和数据库会话内；高并发下可能阻塞 event loop。 | bcrypt同步阻塞与事务内hash仍存在；改为4worker/16outstanding有界线程池 | 已修复且验证 | register/reset锁外计算、login/account锁外verify；取消直到真实结束才归还slot | 34项单元、26/22项PG认证生命周期；5+5样本bcrypt12实测 | S6；小样本tick P50 183.57→5.185ms，不声称总体登录QPS |
+| E05 | `A/routers/tutor.py:141–182` 使用 ARQ job_id 与 Redis result 状态；`W/tutor_turns.py:39–68` 执行前复核账号与成员，部分权限来自入队身份。 | Redis TTL丢失后轮次可重调模型，role来自旧快照；改为PG receipt | 已修复且验证 | 0051 fingerprint/claim/result，重复/并发重放；当前PG角色；Redis仅投递 | 真实PG/Redis asyncio.Event重复/丢result/越权，26集成；0051升级/回退 | S6；receipt30天保留；中途崩溃不盲重调，15min后显式interrupted需新turn；提交结果丢失不保证供应商零重复 |
 | B01 | `C/education/memory.py:36–85` + `A/routers/profile.py:389–404`：物理删最新记忆后旧观察可能复活（原审查最小复现实验：before=[new,understood]，after=[old,confused]）。 | MemoryHead明确当前观察与删除失效边界；删除/过期/抑制不复活历史 | 已完成无需改 | 保留既有实现，只有测试/记录 | test_memory_lifecycle、test_task_memory | 4220450；删除长期记忆不等于删除原始聊天/供应商记录 |
 | B02 | `A/services.py:340–441`：按 kind/kc/text 内容去重，误丢不同时间的同文新观察；按写入时间保留100条可能淘汰用户纠正。 | source event幂等、同文新观察可更新、纠正优先裁剪已存在 | 已完成无需改 | 保留既有实现，只有测试/记录 | test_memory_lifecycle、test_memory_async | 4220450；真实新事件允许同文本，不永久哈希禁记 |
 | B03 | `A/learner_memory.py:63–82`：用户级 extraction_after + 全局 fingerprint，单条删除误伤无关来源、拦截合法新消息。 | 范围删除水位与无原文来源receipt已存在；全局revision仅拒绝旧worker | 已完成无需改 | 保留既有实现，只有测试/记录 | test_memory_lifecycle、test_memory_async | 4220450；course/user删除语义区分；tombstone不是永久文本封禁 |
@@ -78,8 +78,8 @@
 | F06 | `A/routers/error_imports.py`, `error_analysis.py`, `W/error_import_cleanup.py`, `A/routers/reviews.py` | 错题导入草案/核验、共享题清理/变式来源保留；申诉CAS与投影纠正已补修 | 已修复且验证 | appeal_score源快照/当前权限/严格分数解析；旧未复习错题归档；不重写FSRS历史 | error_imports、reviews_flow、feedback_appeal、final_learning | S4提交；进一步相反纠正需人工；不存在自动销毁历史作答承诺 |
 | F07 | `C/mastery/bkt.py`, `scheduler.py`, `fsrs_fit.py`, `A/fsrs_params.py`, `metacognition.py`, `preference_signals.py` | BKT固定参数/权重和FSRS真实库保持；修正后续证据丢失、迟到last_seen与复习时间边界 | 已修复且验证 | 稳定观察顺序/参数快照、统一锁序；FSRS旧时间拒绝；Memory不改学情 | 141单元含BKT/FSRS拟合/参数；真实PG纠正/时间/幂等 | S4提交；FSRS参数拟合仍有样本门槛；不将shadow结果声称生产提升 |
 | F08 | `A/profile_summary.py`, `routers/preferences.py`, `reports.py`, `W/reports.py`, `routers/next_actions.py`, `practice_recommendation.py` | 画像按user/role/KB分桶，报告用正式事实，Memory独立；纠正同步LearningEvent投影 | 已修复且验证 | 保留profile/report推荐；D04补修正式统计来源 | profile_reports、metacognition_flow、tutor_profile及计划闭环 | S4提交；画像TTL60秒保留；模型叙事不是统计或学习收益证据 |
-| F09 | `A/routers/chat_attachments.py`, `tutor_attachments.py`, `W/tutor_recognition.py`, `C/parsing/*`, `storage.py`, `storage_minio.py` | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| F10 | `A/routers/teacher.py`, `admin.py`, `ops.py`, `feedback.py`, `answer_ratings.py`, `evals.py` | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| F11 | `C/observability.py`, `gateway/recorder.py`, `mixin_replay.py`, `A/usage.py`, `W/retention.py` | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| F12 | `F/lib/api.ts`, `auth-context.tsx`, `sse.ts`, `polling.ts`, `request-epoch.ts`, `F/app/chat/*`, plans/quiz/tutor 页面 | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
-| F13 | `A/main.py`, `db.py`, `middleware.py`, `C/config.py`, `compose*.yml`, `deploy/*`, `alembic/versions/*`, `.github/workflows/ci.yml` | S0已列入范围；待按阶段核查最新版 | 未验证 | — | — | — |
+| F09 | `A/routers/chat_attachments.py`, `tutor_attachments.py`, `W/tutor_recognition.py`, `C/parsing/*`, `storage.py`, `storage_minio.py` | Office附件仅验魔数、空/路径逃逸前缀可误删；确认并复用正式校验 | 已修复且验证 | 附件/KB统一Office解压界限；Local空/..及symlink拒绝；MinIO目录边界 | 34资源单元、48外围及22生命周期/附件回归 | S6；真实MinIO部署未连接；PDF/OCR质量未重新测 |
+| F10 | `A/routers/teacher.py`, `admin.py`, `ops.py`, `feedback.py`, `answer_ratings.py`, `evals.py` | 当前PG角色保护已存在；eval任意golden路径/无jobid去重确认 | 已修复且验证 | API/Worker双侧路径约束、同KBjobid、取消杀子进程、异常输出不回显原文 | evals_teacher真实PG队列及final_resources路径测试；S1管理权限 | S6；不同KB最多受ARQmax_jobs约束，未真实重型评测压测 |
+| F11 | `C/observability.py`, `gateway/recorder.py`, `mixin_replay.py`, `A/usage.py`, `W/retention.py` | PII默认指纹/记录模式生产拒绝已有；S5未知与实际attempt区分 | 已修复且验证 | S5账本状态、S6缓存unknown/子进程脱敏与receipt30天留存 | 65项保留/cache、S5真实Provider、S1生产检查 | S6；wallet ledger独立保留；外部供应商/WAL备份不承诺立即删除 |
+| F12 | `F/lib/api.ts`, `auth-context.tsx`, `sse.ts`, `polling.ts`, `request-epoch.ts`, `F/app/chat/*`, plans/quiz/tutor 页面 | 跨标签auth epoch、request epoch/SSE/KaTeX边界已有 | 已完成无需改 | 保留前端，S6未增加功能 | S1 auth-refresh4项、S4提交ID3项；最终全Web由S7执行 | S6；浏览器全链路与多标签负载未实测 |
+| F13 | `A/main.py`, `db.py`, `middleware.py`, `C/config.py`, `compose*.yml`, `deploy/*`, `alembic/versions/*`, `.github/workflows/ci.yml` | 正式配置Harness/Milvus，PG RLS与生命周期、CI容器已整改 | 已完成无需改 | 确认MilvusStore客户端按endpoint共享，探针不关闭在用共享client；无连接新增泄漏 | S2fresh正式安装/PG/RLS/SDK；S6静态与0051，S7全量 | S6；未运行远端CI/部署、生产backup/restore及真实存量未验证 |

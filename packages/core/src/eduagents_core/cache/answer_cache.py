@@ -79,6 +79,7 @@ class CacheHit:
     model: str = ""
     tier: str = "standard"
     completion_tokens: int = 0
+    token_count_kind: str = "unknown"
     at: str = ""  # 原答案写入时刻 (ISO)
     source: str = "exact"  # exact (L1) | semantic (L2)
     matched_query: str = ""  # L2 命中时 = 缓存里的原 query; L1 = 本次 query
@@ -226,6 +227,7 @@ class AnswerCache:
             model=str(data.get("model", "")),
             tier=str(data.get("tier", "standard")),
             completion_tokens=int(data.get("completion_tokens", 0)),
+            token_count_kind=str(data.get("token_count_kind", "unknown")),
             at=str(data.get("at", "")),
             source=source,
             matched_query=matched_query,
@@ -248,6 +250,7 @@ class AnswerCache:
         model: str = "",
         tier: str = "standard",
         completion_tokens: int = 0,
+        token_count_kind: str = "unknown",
         at: datetime | None = None,
     ) -> None:
         """写入 L1+L2。只应传入自省环通过后的最终答案 (无个性化上下文)。"""
@@ -260,6 +263,7 @@ class AnswerCache:
             "model": model,
             "tier": tier,
             "completion_tokens": int(completion_tokens),
+            "token_count_kind": token_count_kind,
             "at": at.isoformat(),
         }
         if self._redis is not None:

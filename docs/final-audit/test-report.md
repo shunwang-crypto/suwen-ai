@@ -127,3 +127,23 @@ Web：apps/web中`npm run test:unit -- components/quiz/__tests__/pending-grading
 新链路：ChatRequest→OpenAIGateway请求scope→每次ProviderCallsMixin→ProviderAttempt(pending稳定ID)→真实HTTP→actual/unknown→Redis结算/outbox与PG UsageLog/WalletLedger事务→故障回放。未知不当作0真实费用，返回费用/Token统计区分实际与估计。calls为任务硬计数，金额维持产品软额度；不声称任意故障Exactly-once。
 
 S5续接核验：`make test-unit TEST="tests/unit/test_cost_safety.py tests/unit/test_agent_collaboration.py tests/unit/test_byok_gateway.py tests/unit/test_provider_routing.py"`退出0，47 passed、3 warnings，52.47秒（handoff-regression.log）。新增真实Provider边界拒绝重试预算绕过，Provider未被调用。`make docs-check lint compile migration-check`退出0（handoff-static.log）。
+
+## S6 资源与外围
+
+与S5相同本机/项目环境；真实一次性PG/Redis/Milvus，控制网关，无真实外部模型/SMTP/支付。
+
+| 实际命令 | 退出码与结果 | 日志 |
+|---|---|---|
+| `make test-unit TEST='tests/unit/test_final_resources.py tests/unit/test_web_search.py tests/unit/test_chat_attachments.py tests/unit/test_security.py'` | 0；34 passed，1.82s | `/tmp/suwen-final-s6-unit-accepted.log` |
+| `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-integration TEST='tests/integration/test_final_peripheral.py tests/integration/test_tutor_async.py tests/integration/test_lifecycle.py tests/integration/test_auth_flow.py tests/integration/test_password_reset_flow.py tests/integration/test_evals_teacher.py'` | 0；26 passed、21 warnings，27.68s | `/tmp/suwen-final-s6-integration.log` |
+| `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-migration TEST='tests/integration/test_migration_0051.py'` | 0；1 passed，10.56s | `/tmp/suwen-final-s6-migration.log` |
+| `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-integration TEST='tests/integration/test_learning_resources.py tests/integration/test_error_imports.py tests/integration/test_tutor_attachments.py tests/integration/test_tutor_profile.py tests/integration/test_profile_reports.py tests/integration/test_preferences_flow.py tests/integration/test_retention_fields.py tests/integration/test_final_security.py'` | 1；48 passed、1 failed、39 warnings，47.49s；旧ControlledStorage只模拟save，与新增save_file接口不一致 | `/tmp/suwen-final-s6-peripheral-regression.log` |
+| `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-integration TEST='tests/integration/test_final_security.py tests/integration/test_final_peripheral.py tests/integration/test_lifecycle.py'`（夹具模拟实际save_file，删除交错断言保留） | 0；22 passed、16 warnings，23.24s | `/tmp/suwen-final-s6-lifecycle-accepted.log` |
+| `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-unit TEST='tests/unit/test_final_resources.py tests/unit/test_answer_cache.py tests/unit/test_retention.py tests/unit/test_tutor_tools.py'` | 0；65 passed，54.90s | `/tmp/suwen-final-s6-cache-accepted.log` |
+| `make docs-check lint compile migration-check` | 0；head0051 | `/tmp/suwen-final-s6-static.log` |
+
+首轮资源单元1 failed/33 passed：测试模块导入不正确，改为httpx MockTransport重跑，未更改业务断言。首轮Ruff8项导入/Path问题已修正（first-static/lint-corrected.log）。没有删除失败测试。
+
+bcrypt真实rounds12，单进程并发1，每路1次预热、5样本；旧同步hash耗时P50=183.511ms，新线程=175.966ms；5ms心跳的实际延迟P50/P95：旧183.570/186.519ms，新5.185/5.240ms。`LD_LIBRARY_PATH=项目env/lib 项目python /tmp/suwen-final-password-benchmark.py`退出0，原始样本/平台在 `/tmp/suwen-final-s6-password-performance.json`；这是局部阻塞测量，不是HTTP登录负载或P95生产改善。模型/费用0；Intel i7-14650HX、WSL2可见12逻辑CPU/约7.6GiB内存。
+
+导出功能测试真实处理3MiB来源，禁止调用整文件load，按1MiB块写临时文件；1MiB单次预算明确拒绝，原DB来源保留，未发布Redis路径。未做生产峰值内存/磁盘不足/真实MinIO压测。EOF/权限/删除/错误路径与资源预算各自标注，不声称永久删除历史备份。

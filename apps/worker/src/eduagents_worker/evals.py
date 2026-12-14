@@ -35,8 +35,17 @@ async def run_retrieval_eval_task(
     label: str = "",
 ) -> dict:
     """跑一次检索评估 -> 写报告文件 -> 解析入 eval_runs。返回 {eval_run_id, ...}。"""
-    from eduagents_api.evals_ingest import build_record, persist_record, repo_root
+    from eduagents_api.evals_ingest import (
+        build_record,
+        persist_record,
+        repo_root,
+        validate_golden_path,
+    )
 
+    try:
+        golden = validate_golden_path(golden)
+    except ValueError:
+        return {"ok": False, "error": "INVALID_GOLDEN_PATH", "eval_run_id": None}
     root = repo_root()
     stem = Path(golden).stem
     suffix = "".join(s for s, on in (("_no-sparse", no_sparse), ("_no-rerank", no_rerank)) if on)
@@ -65,6 +74,10 @@ async def run_retrieval_eval_task(
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        proc.kill()
+        await proc.wait()
+        raise
     except TimeoutError:
         proc.kill()
         await proc.wait()
@@ -72,9 +85,8 @@ async def run_retrieval_eval_task(
         return {"ok": False, "error": f"评估超时 (>{_TIMEOUT_SECONDS}s)", "eval_run_id": None}
 
     if proc.returncode != 0:
-        tail = (stderr or b"").decode("utf-8", "replace")[-2000:]
-        log.error("eval_subprocess_failed", returncode=proc.returncode, stderr=tail)
-        return {"ok": False, "error": tail or f"退出码 {proc.returncode}", "eval_run_id": None}
+        log.error("eval_subprocess_failed", returncode=proc.returncode)
+        return {"ok": False, "error": f"EVAL_SUBPROCESS_FAILED:{proc.returncode}", "eval_run_id": None}
 
     record = build_record(output, "retrieval", root)
     if label:
@@ -86,6 +98,6 @@ async def run_retrieval_eval_task(
         "eval_run_id": run_id,
         "created": created,  # False = 结果与上一次逐字节相同 (幂等命中)
         "report": str(output),
-        "stdout_tail": (stdout or b"").decode("utf-8", "replace")[-2000:],
+
         "error": None,
     }

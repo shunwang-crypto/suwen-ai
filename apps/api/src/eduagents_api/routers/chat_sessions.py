@@ -124,9 +124,10 @@ async def delete_session(
         # P0-4 (checkpoint 绑定): qa thread_id = "qa:{uid}:{sid}:{turn}", 删会话
         # Native sessions and classified historical rows share the same owner
         # scope. Old SQL privacy cleanup never executes an old agent runtime.
-        await session.execute(text("DELETE FROM harness_sessions WHERE thread_id LIKE :pat OR thread_id=:native OR thread_id=:qa"),
+        await session.execute(text("DELETE FROM harness_sessions WHERE thread_id LIKE :pat OR thread_id=:native OR thread_id=:qa OR thread_id=:tutor"),
                               {"pat": f"qa:{ctx.user_id}:{session_id}:%", "native": f"chat:{ctx.user_id}:{session_id}",
-                               "qa": f"qa:{ctx.user_id}:{session_id}"})
+                               "qa": f"qa:{ctx.user_id}:{session_id}", "tutor": f"tutor:{ctx.user_id}:{session_id}"})
+        await session.execute(text("DELETE FROM tutor_turn_receipts WHERE user_id=:uid AND thread_local_id=:sid"), {"uid": ctx.user_id, "sid": session_id})
         from ..legacy_cleanup import cleanup_legacy_checkpoints
         await cleanup_legacy_checkpoints(session, ctx.user_id, session_id=session_id)
     for attachment_id in attachment_ids:

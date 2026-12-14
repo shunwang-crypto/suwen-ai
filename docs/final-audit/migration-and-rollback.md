@@ -38,3 +38,11 @@ S0基线Alembic唯一head0047。既有0044—0047包含Memory生命周期、原�
 ## S5：0050费用状态
 
 0050在usage_log添加usage_status（历史默认legacy，不伪造真实状态）和provider_attempt_number。隔离PG已升级/回退（10项中的迁移用例）；生产未执行。部署先升级DB再发布API/Worker；回退先停新Worker/API并保留pending/unknown对账记录，再回退应用。Schema downgrade会丢失新增状态列，应先备份授权的对账元数据，不自动对生产执行。已知用量/钱包同事务；Redis/PG单路故障能回放，双路同时丢失最终用量需人工对账。
+
+## S6：0051辅导轮次持久化
+
+新增tutor_turn_receipts，主键(user_id,turn_id)、tenant_id、thread_local_id、fingerprint、status、claim_token、started_at、result和created_at；User删除级联，FORCE RLS，业务显式校验user/tenant。accept/claim/finish为短事务，用户Auth advisory lock串行，LLM不在持锁事务。Redis miss回退PG，完成同ID同payload零模型重放，异payload409。运行中重复返回pending，失联15min标interrupted，不能把未知供应商结果当安全重试；用户需发新turn。自动retention30天，此后同ID不再保证历史重放。会话删除清本thread receipt，账号删除级联。
+
+0051隔离PG升级/回退、真实低权限RLS通过（1项，10.56s）。生产未执行。部署先升级DB再发布API/Worker；回滚优先回退应用并保留receipt表，恢复旧程序后Redis-only轮次的重复风险重新存在。降级Schema会删除receipt（不是旧聊天/教材），需冻结辅导任务并另行备份/授权，任务默认不执行。
+
+新增导出上限可配置：metadata128MiB、总量1GiB、共享Worker ctx并发2；超限不发布不完整归档，来源不删。只清本操作临时目录与对象前缀，不默认备份旧Archive。真实MinIO/生产存量/生产磁盘不足恢复未验证。

@@ -404,3 +404,13 @@ async def import_evidence(root: Path | None = None) -> dict:
             }
         )
     return {"imported": imported, "skipped": skipped, "items": items}
+
+
+def validate_golden_path(value: str) -> str:
+    """Only checked-in/local qrels beneath eval can be read by this endpoint."""
+    candidate = Path(value)
+    root = repo_root().resolve()
+    path = (root / candidate).resolve()
+    if candidate.is_absolute() or ".." in candidate.parts or path.suffix != ".jsonl" or not path.is_relative_to(root / "eval") or not path.is_file():
+        raise ValueError("INVALID_GOLDEN_PATH")
+    return str(path.relative_to(root))

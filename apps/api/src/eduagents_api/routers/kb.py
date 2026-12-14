@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal
 
 import xxhash
@@ -328,6 +329,10 @@ async def upload_document(
     data = await _read_upload_capped(file, settings.max_upload_mb)
     filename = file.filename or "unnamed"
     _validate_upload(filename, data[:16], len(data), settings.max_upload_mb)
+    if Path(filename).suffix.lower() in {".docx", ".pptx"}:
+        from ..resource_utils import validate_office_archive
+
+        validate_office_archive(Path(filename).suffix.lower(), data)
     content_hash = xxhash.xxh64_hexdigest(data)
 
     kb = await _resolve_kb(ctx, kb_id)

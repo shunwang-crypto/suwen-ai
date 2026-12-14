@@ -66,6 +66,10 @@ def validate_attachment_file(filename: str, data: bytes, *, vision_enabled: bool
         raise HTTPException(status_code=400, detail="FILE_SIGNATURE_MISMATCH")
     if suffix == ".webp" and data[8:12] != b"WEBP":
         raise HTTPException(status_code=400, detail="FILE_SIGNATURE_MISMATCH")
+    if suffix in {".docx", ".pptx"}:
+        from ..resource_utils import validate_office_archive
+
+        validate_office_archive(suffix, data)
     if suffix in {".md", ".txt"}:
         try:
             data.decode("utf-8")

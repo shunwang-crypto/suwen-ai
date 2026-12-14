@@ -11,11 +11,13 @@ chunk 文本 + 上传文件清单, 打 ZIP 存对象存储 exports/{uid}/{ts}.zi
 
 from __future__ import annotations
 
-import io
+import asyncio
 import json
+import tempfile
 import uuid
 import zipfile
 from datetime import UTC, datetime
+from pathlib import Path
 
 from eduagents_core.config import get_settings
 from eduagents_core.logging import get_logger
@@ -73,6 +75,13 @@ def _resource_zip_path(resource_id: str, filename: str | None) -> str:
 
 
 async def export_user_data(ctx: dict, tenant_id: str) -> str:
+    settings = ctx.get("settings") or get_settings()
+    slots = ctx.setdefault("export_slots", asyncio.Semaphore(settings.export_max_concurrency))
+    async with slots:
+        return await _export_user_data(ctx, tenant_id)
+
+
+async def _export_user_data(ctx: dict, tenant_id: str) -> str:
     from eduagents_api.db import plain_session, tenant_session
     from eduagents_api.models import (
         AnswerRating,
@@ -114,6 +123,7 @@ async def export_user_data(ctx: dict, tenant_id: str) -> str:
         Quiz,
         ResourceQuestion,
         TutorProblemDraft,
+        TutorTurnReceipt,
         User,
         UserModelCredential,
         UserPreference,
@@ -148,6 +158,7 @@ async def export_user_data(ctx: dict, tenant_id: str) -> str:
         "learning_resources": LearningResource,
         "resource_questions": ResourceQuestion,
         "tutor_problem_drafts": TutorProblemDraft,
+        "tutor_turn_receipts": TutorTurnReceipt,
         "assessment_attempts": AssessmentAttempt,
         "assessment_answers": AssessmentAnswer,
         "plans": Plan,
@@ -176,20 +187,24 @@ async def export_user_data(ctx: dict, tenant_id: str) -> str:
         "kc_explanations": KcExplanation,
     }
     dumped: dict[str, list[dict]] = {}
+    metadata_bytes = 0
     async with tenant_session(tenant_id) as session:
         for name, model in tables.items():
-            rows = (await session.scalars(select(model))).all()
-            dumped[name] = [_row_dict(r) for r in rows]
-        chunk_rows = [
-            {
-                "doc_id": str(c.doc_id),
-                "heading_path": c.heading_path,
-                "page_start": c.page_start,
-                "page_end": c.page_end,
-                "text": c.text,
-            }
-            for c in (await session.scalars(select(Chunk))).all()
-        ]
+            dumped[name] = []
+            async for row in await session.stream_scalars(select(model).execution_options(yield_per=100)):
+                value = _row_dict(row)
+                metadata_bytes += len(_dumps(value).encode())
+                if metadata_bytes > settings.export_metadata_max_bytes:
+                    raise RuntimeError("EXPORT_METADATA_LIMIT")
+                dumped[name].append(value)
+        chunk_rows = []
+        async for c in await session.stream_scalars(select(Chunk).execution_options(yield_per=100)):
+            value = {"doc_id": str(c.doc_id), "heading_path": c.heading_path, "page_start": c.page_start,
+                     "page_end": c.page_end, "text": c.text}
+            metadata_bytes += len(_dumps(value).encode())
+            if metadata_bytes > settings.export_metadata_max_bytes:
+                raise RuntimeError("EXPORT_METADATA_LIMIT")
+            chunk_rows.append(value)
         credential = await session.scalar(
             select(UserModelCredential).where(
                 UserModelCredential.user_id == uuid.UUID(tenant_id),
@@ -247,75 +262,59 @@ async def export_user_data(ctx: dict, tenant_id: str) -> str:
         for attachment in dumped["chat_attachments"]
     )
     storage = create_storage(settings)
-    source_files: list[tuple[str, bytes]] = []
-    for resource in dumped["learning_resources"]:
-        zip_path = _resource_zip_path(resource["id"], resource.get("source_filename"))
-        entry = {
-            "resource_id": resource["id"],
-            "filename": resource.get("source_filename"),
-            "size_bytes": resource.get("size_bytes", 0),
-            "kind": resource.get("resource_type"),
-            "storage_key": resource.get("storage_key"),
-            "zip_path": zip_path,
-            "available": False,
-        }
-        if resource.get("storage_key"):
-            try:
-                source_data = await storage.load(resource["storage_key"])
-            except Exception:  # noqa: BLE001 - one missing object must not abort export
-                entry["error"] = "SOURCE_NOT_FOUND"
-                log.warning("export_resource_source_missing", resource_id=resource["id"])
-            else:
-                entry["available"] = True
-                source_files.append((zip_path, source_data))
-        else:
-            entry["error"] = "SOURCE_NOT_FOUND"
-        uploads.append(entry)
-
-    for imported in dumped["error_imports"]:
-        zip_path = _error_import_zip_path(imported["id"], imported.get("filename"))
-        entry = {
-            "error_import_id": imported["id"],
-            "filename": imported["filename"],
-            "size_bytes": imported["size_bytes"],
-            "kind": imported["source_type"],
-            "storage_key": imported["storage_key"],
-            "zip_path": zip_path,
-            "available": False,
-        }
-        if imported["storage_key"]:
-            try:
-                source_data = await storage.load(imported["storage_key"])
-            except Exception:  # noqa: BLE001 - 一个对象缺失不应中断整份导出
-                entry["error"] = "SOURCE_NOT_FOUND"
-                log.warning("export_source_missing", error_import_id=imported["id"])
-            else:
-                entry["available"] = True
-                source_files.append((zip_path, source_data))
-        else:
-            entry["error"] = "SOURCE_NOT_FOUND"
-        uploads.append(entry)
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("profile.json", _dumps(profile))
-        for name, rows in dumped.items():
-            zf.writestr(f"tables/{name}.json", _dumps(rows))
-        zf.writestr("chunks.json", _dumps(chunk_rows))
-        zf.writestr("uploads_manifest.json", _dumps(uploads))
-        for zip_path, source_data in source_files:
-            zf.writestr(zip_path, source_data)
-    data = buf.getvalue()
-
     ts = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
     operation_prefix = f"exports/{tenant_id}/{uuid.uuid4().hex}/"
     path = f"{operation_prefix}{ts}.zip"
-    if not await active_owner():
-        raise RuntimeError("EXPORT_ACCOUNT_INACTIVE")
-    await storage.save(path, data)
-    if not await active_owner():
-        await storage.delete_prefix(operation_prefix)
-        raise RuntimeError("EXPORT_ACCOUNT_INACTIVE")
+    total_bytes = metadata_bytes
+    # ZIP and source spool reside in an operation-owned temporary directory.
+    # A failed export is never published as a misleading partial archive.
+    with tempfile.TemporaryDirectory(prefix="suwen-export-") as directory:
+        archive_path = Path(directory) / "export.zip"
+        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("profile.json", _dumps(profile))
+            for name, rows in dumped.items():
+                zf.writestr(f"tables/{name}.json", _dumps(rows))
+            zf.writestr("chunks.json", _dumps(chunk_rows))
+            for kind, rows in (("resource", dumped["learning_resources"]), ("error_import", dumped["error_imports"])):
+                for row in rows:
+                    filename = row.get("source_filename") if kind == "resource" else row.get("filename")
+                    zip_path = (_resource_zip_path if kind == "resource" else _error_import_zip_path)(row["id"], filename)
+                    entry = {f"{kind}_id": row["id"], "filename": filename, "size_bytes": row.get("size_bytes", 0),
+                             "storage_key": row.get("storage_key"), "zip_path": zip_path, "available": False}
+                    uploads.append(entry)
+                    if not row.get("storage_key"):
+                        entry["error"] = "SOURCE_NOT_FOUND"
+                        continue
+                    if not await active_owner():
+                        raise RuntimeError("EXPORT_ACCOUNT_INACTIVE")
+                    source_path = Path(directory) / "source"
+                    try:
+                        with source_path.open("wb") as source:
+                            async for block in storage.iter_bytes(row["storage_key"]):
+                                total_bytes += len(block)
+                                if total_bytes > settings.export_max_bytes:
+                                    raise RuntimeError("EXPORT_SIZE_LIMIT")
+                                source.write(block)
+                    except FileNotFoundError:
+                        entry["error"] = "SOURCE_NOT_FOUND"
+                    else:
+                        zf.write(source_path, zip_path)
+                        entry["available"] = True
+                    finally:
+                        source_path.unlink(missing_ok=True)
+            zf.writestr("uploads_manifest.json", _dumps(uploads))
+        zip_bytes = archive_path.stat().st_size
+        if zip_bytes > settings.export_max_bytes:
+            raise RuntimeError("EXPORT_SIZE_LIMIT")
+        if not await active_owner():
+            raise RuntimeError("EXPORT_ACCOUNT_INACTIVE")
+        try:
+            await storage.save_file(path, archive_path)
+            if not await active_owner():
+                raise RuntimeError("EXPORT_ACCOUNT_INACTIVE")
+        except BaseException:
+            await storage.delete_prefix(operation_prefix)
+            raise
 
     redis = ctx.get("redis")
     owns_redis = False
@@ -327,6 +326,9 @@ async def export_user_data(ctx: dict, tenant_id: str) -> str:
     try:
         await redis.setex(f"export:{tenant_id}", EXPORT_TTL_SECONDS, path)
         await redis.delete(f"export:pending:{tenant_id}")
+    except BaseException:
+        await storage.delete_prefix(operation_prefix)
+        raise
     finally:
         if owns_redis:
             await redis.aclose()
@@ -335,7 +337,7 @@ async def export_user_data(ctx: dict, tenant_id: str) -> str:
         "export_done",
         tenant_id=tenant_id,
         path=path,
-        zip_bytes=len(data),
+        zip_bytes=zip_bytes,
         tables={k: len(v) for k, v in dumped.items()},
     )
     return path

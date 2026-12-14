@@ -55,7 +55,7 @@ from .chat_support import (
 
 log = get_logger("chat")
 
-# 极速档允许 L1 精确缓存完整命中，但 L2 需要额外的 embedding + Qdrant
+# 极速档允许 L1 精确缓存完整命中，但 L2 需要额外的 embedding + Milvus
 # 往返。只对 L2 设短预算，超时按普通 miss 继续 RAG，避免缓存本身拖慢 TTFT。
 _FAST_CACHE_SEMANTIC_TIMEOUT_SECONDS = 0.35
 
@@ -131,6 +131,17 @@ async def _persist_assistant(c: _ChatStreamContext, text: str,
     return str(message_id)
 
 
+async def _cache_write_current(c, state, citations, snapshot):
+    memory = getattr(getattr(c.runtime, "deps", None), "memory", None)
+    if state.get("_memory_dependencies") or state.get("profile_summary") or state.get("memory_used"):
+        return False
+    if memory is not None:
+        current = await memory.snapshot({"tenant_id": str(c.ctx.tenant_id), "user_id": str(c.ctx.user_id)})
+        if current != snapshot or (current["enabled"] and current["has_memories"]):
+            return False
+    return await cache_sources_current(str(c.ctx.user_id), str(c.kb_ids[0]), c.kb_versions[str(c.kb_ids[0])], citations, owner_ids=c.owner_ids)
+
+
 async def _event_stream(c: _ChatStreamContext):
     request, ctx, body = c.request, c.ctx, c.body
     settings, runtime, request_id = c.settings, c.runtime, c.request_id
@@ -160,6 +171,7 @@ async def _event_stream(c: _ChatStreamContext):
             cacheable = not minor and bool(kb_ids) and chat_mode == "fast" and _cache_admissible(
                 kb_ids, history, cache, cache_embedder, profile
             )
+            memory_context = None
             memory = getattr(getattr(runtime, "deps", None), "memory", None)
             if cacheable and memory is not None:
                 memory_context = await memory.snapshot({"tenant_id": str(ctx.tenant_id), "user_id": str(ctx.user_id)})
@@ -223,7 +235,7 @@ async def _event_stream(c: _ChatStreamContext):
                             tier=hit.tier,
                             prompt_tokens=0,
                             completion_tokens=0,
-                            cached_tokens=hit.completion_tokens,
+                            cached_tokens=hit.completion_tokens if hit.token_count_kind == "actual" else 0,
                             cost_cny=0.0,
                             latency_ms=0,
                             mode="cache",
@@ -594,6 +606,8 @@ async def _event_stream(c: _ChatStreamContext):
                 and state.get("route") == "kb"
             ):
                 try:
+                    if not await _cache_write_current(c, state, citations, memory_context):
+                        raise ValueError("CACHE_CONTEXT_CHANGED")
                     await cache.put(
                         cache_scope,
                         str(kb_ids[0]),
@@ -605,7 +619,7 @@ async def _event_stream(c: _ChatStreamContext):
                         followups=state.get("followups") or [],
                         model=state.get("model", ""),
                         tier="standard",
-                        completion_tokens=len(answer),
+                        completion_tokens=0,  # Native answer-only usage is unavailable; never label characters as tokens.
                     )
                 except Exception:  # noqa: BLE001
                     log.exception("answer_cache_put_failed")

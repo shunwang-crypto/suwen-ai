@@ -60,6 +60,7 @@ def _statements(now: datetime) -> list[tuple[str, str, str, dict]]:
         "(SELECT 1 FROM checkpoints c WHERE c.thread_id = cb.thread_id)"
     )
     return [
+        ("tutor_turn_receipts", "DELETE FROM tutor_turn_receipts WHERE created_at < :cutoff", "SELECT count(*) FROM tutor_turn_receipts WHERE created_at < :cutoff", {"cutoff": cut_ckpt}),
         ("harness_sessions", "DELETE FROM harness_sessions WHERE updated_at < :cutoff", "SELECT count(*) FROM harness_sessions WHERE updated_at < :cutoff", {"cutoff": cut_ckpt}),
         (
             "usage_log",

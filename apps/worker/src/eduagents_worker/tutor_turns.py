@@ -3,10 +3,13 @@ from __future__ import annotations
 import asyncio
 import uuid
 
+from eduagents_api.db import plain_session
 from eduagents_api.deps import AuthContext, _ensure_account_active, _load_org_memberships
 from eduagents_api.harness_runtime import HarnessRuntime
 from eduagents_api.learner_memory import create_learner_memory
+from eduagents_api.models import User
 from eduagents_api.tutor_jobs import TutorJobInput, TutorJobResult
+from eduagents_api.tutor_receipts import claim_turn, finish_turn
 from eduagents_api.tutor_service import TutorTurn, TutorTurnError, run_tutor_turn
 from eduagents_api.wallet import InsufficientCredits
 from eduagents_core.education.context import EducationDeps
@@ -39,14 +42,25 @@ async def stop_tutor_runtime(worker_ctx: dict) -> None:
 async def run_tutor_turn_job(worker_ctx: dict, job: TutorJobInput, request_id: str) -> TutorJobResult:
     identity = job.identity
     redis = worker_ctx["redis"]
+    token = None
+    turn_id = uuid.UUID(request_id)
+    ctx = None
     try:
         user_id = uuid.UUID(identity["user_id"])
         await _ensure_account_active(redis, user_id)
         org_ids, admin_org_ids = await _load_org_memberships(redis, user_id)
+        async with plain_session() as session:
+            user = await session.get(User, user_id)
+            if user is None or user.status != "active":
+                raise HTTPException(status_code=401, detail="ACCOUNT_DISABLED")
+            role = user.role
         ctx = AuthContext(
-            user_id=user_id, tenant_id=uuid.UUID(identity["tenant_id"]), role=identity["role"], jti="",
+            user_id=user_id, tenant_id=uuid.UUID(identity["tenant_id"]), role=role, jti="",
             org_ids=org_ids, admin_org_ids=admin_org_ids,
         )
+        token, previous = await claim_turn(ctx, turn_id, job.body)
+        if previous is not None:
+            return TutorJobResult(previous)
         startup = worker_ctx.get("tutor_runtime")
         if startup is None:
             startup = worker_ctx["tutor_runtime"] = asyncio.create_task(_start_tutor_runtime(worker_ctx["settings"]))
@@ -58,11 +72,15 @@ async def run_tutor_turn_job(worker_ctx: dict, job: TutorJobInput, request_id: s
             raise
         result = await run_tutor_turn(TutorTurn.model_validate(job.body), ctx, runtime, redis, request_id)
     except InsufficientCredits as error:
-        return TutorJobResult(status="failed", code=error.code, message=error.message, http_status=402)
+        outcome = TutorJobResult(status="failed", code=error.code, message=error.message, http_status=402)
     except BudgetExceeded as error:
-        return TutorJobResult(status="failed", code=error.code, message=error.message, http_status=429)
+        outcome = TutorJobResult(status="failed", code=error.code, message=error.message, http_status=429)
     except TutorTurnError as error:
-        return TutorJobResult(status="failed", code=error.code, http_status=error.status_code)
+        outcome = TutorJobResult(status="failed", code=error.code, http_status=error.status_code)
     except HTTPException as error:
-        return TutorJobResult(status="failed", code=error.detail, http_status=error.status_code)
-    return TutorJobResult(status="completed", result=result)
+        outcome = TutorJobResult(status="failed", code=error.detail, http_status=error.status_code)
+    else:
+        outcome = TutorJobResult(status="completed", result=result)
+    if token is not None:
+        await finish_turn(ctx, turn_id, token, outcome)
+    return outcome

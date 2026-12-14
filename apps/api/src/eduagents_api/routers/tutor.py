@@ -20,6 +20,7 @@ from ..plan_adjust import (
     task_status,
 )
 from ..tutor_jobs import TutorJobInput
+from ..tutor_receipts import accept_turn, read_turn
 from ..tutor_service import TutorTurn, TutorTurnError, run_tutor_turn
 
 log = get_logger("tutor")
@@ -150,6 +151,12 @@ async def enqueue_tutor_turn(
     identity = {
         "user_id": str(ctx.user_id), "tenant_id": str(ctx.tenant_id), "role": ctx.role,
     }
+    try:
+        receipt_status = await accept_turn(ctx, turn_id, payload)
+    except TutorTurnError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.code) from None
+    if receipt_status != "pending":
+        return {"turn_id": str(turn_id)}
     job_id = f"tutor-turn:{ctx.user_id}:{turn_id}"
     try:
         job = await queue.enqueue_job("run_tutor_turn_job", TutorJobInput(payload, identity), turn_id.hex, _job_id=job_id)
@@ -166,6 +173,9 @@ async def enqueue_tutor_turn(
 async def get_tutor_turn_status(
     turn_id: uuid.UUID, request: Request, ctx: AuthContext = Depends(status_poll_rate_limited),
 ):
+    receipt = await read_turn(ctx, turn_id)
+    if receipt is not None:
+        return receipt
     job = await _read_tutor_job(request.app.state.arq, f"tutor-turn:{ctx.user_id}:{turn_id}")
     if job is None:
         raise HTTPException(status_code=404, detail="NOT_FOUND")

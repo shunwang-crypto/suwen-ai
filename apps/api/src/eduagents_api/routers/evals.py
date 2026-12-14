@@ -127,14 +127,21 @@ async def run_eval(
     arq = getattr(request.app.state, "arq", None)
     if arq is None:
         raise HTTPException(status_code=503, detail="QUEUE_UNAVAILABLE")
+    from ..evals_ingest import validate_golden_path
+
+    try:
+        golden = validate_golden_path(body.golden)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="INVALID_GOLDEN_PATH") from None
     job = await arq.enqueue_job(
         "run_retrieval_eval_task",
         str(body.kb_id),
         str(body.tenant_id or ctx.tenant_id),
-        body.golden,
+        golden,
         body.no_sparse,
         body.no_rerank,
         body.label,
+        _job_id=f"retrieval-eval:{body.kb_id}",
     )
     if job is None:  # 同 job_id 已在队列 (arq 去重)
         raise HTTPException(status_code=409, detail="JOB_ALREADY_QUEUED")
