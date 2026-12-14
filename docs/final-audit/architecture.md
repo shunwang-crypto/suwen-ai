@@ -1,0 +1,3 @@
+# 架构说明
+
+S0基线：FastAPI/ARQ宿主调用Python HarnessGateway与JS Bridge，固定DeepSeek Harness SDK管理原生会话/模型工具循环；PostgreSQL保留业务状态及checkpoint，Milvus主链路，Redis调度与额度。正式依赖仍有Qdrant，主CI安装LangGraph历史extra。完整实际调用图与兼容保留清单将在S2及S7核验后填充，不把当前盘点写成已退役。

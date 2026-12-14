@@ -13,6 +13,11 @@ ACTIVE_DOCUMENTS = (
     "docs/development.md",
     "docs/api-contract.md",
     "docs/data-model.md",
+    "docs/final-audit/status.md",
+    "docs/final-audit/architecture.md",
+    "docs/final-audit/test-report.md",
+    "docs/final-audit/learning-index.md",
+    "docs/final-audit/migration-and-rollback.md",
 )
 
 _LINK_RE = re.compile(r"!?\[[^\]]*\]\(\s*(<[^>]+>|[^\s)]+)")
