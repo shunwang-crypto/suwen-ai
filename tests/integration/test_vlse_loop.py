@@ -70,13 +70,13 @@ class FakeGateway:
 class FakeRetrieval:
     """单条高置信证据: 原生 QA 正常完成，并保留引用与最终输出。"""
 
-    def __init__(self, doc_id: str):
+    def __init__(self, doc_id: str, chunk_id: str | None = None):
         from eduagents_core.retrieval.base import RetrievalResult, RetrievedChunk
 
         self._result = RetrievalResult(
             chunks=[
                 RetrievedChunk(
-                    chunk_id=str(uuid.uuid4()),
+                    chunk_id=chunk_id or str(uuid.uuid4()),
                     text="导数的定义是差商在自变量增量趋于零时的极限。",
                     heading_path="第二章 > 导数",
                     doc_id=doc_id,
@@ -200,7 +200,9 @@ async def _seed_kb(uid: str) -> dict:
                     embedding_status="done",
                 )
             )
+        chunk_id = await s.scalar(select(Chunk.id).where(Chunk.doc_id == doc.id, Chunk.parent_id.isnot(None)).limit(1))
         return {
+            "chunk_id": str(chunk_id),
             "kb_id": str(kb.id),
             "doc_id": str(doc.id),
             **{k: str(v.id) for k, v in kcs.items()},
@@ -276,7 +278,7 @@ def _qa_gateway() -> FakeGateway:
     )
 
 
-async def _qa_runtime(app, gateway, doc_id: str):
+async def _qa_runtime(app, gateway, doc_id: str, chunk_id: str | None = None):
     """装载 FakeGateway + FakeRetrieval 的 qa HarnessRuntime (Checkpointer 走真实 PG)。"""
     from eduagents_api.harness_runtime import HarnessRuntime
     from eduagents_core.config import get_settings
@@ -287,7 +289,7 @@ async def _qa_runtime(app, gateway, doc_id: str):
         settings,
         EducationDeps(
             settings=settings, gateway=gateway,
-            retrieval=FakeRetrieval(doc_id), web_search=None,
+            retrieval=FakeRetrieval(doc_id, chunk_id), web_search=None,
         ),
     )
     await runtime.start()
@@ -304,7 +306,7 @@ async def test_profile_injected_into_qa(client):
 
     app = client._transport.app
     gateway = _qa_gateway()
-    runtime = await _qa_runtime(app, gateway, ids["doc_id"])
+    runtime = await _qa_runtime(app, gateway, ids["doc_id"], ids["chunk_id"])
     recording = RecordingRuntime(runtime)
     old_runtime, old_cache = app.state.harness, app.state.answer_cache
     app.state.harness = recording
@@ -356,7 +358,7 @@ async def test_no_profile_no_injection(client):
 
     app = client._transport.app
     gateway = _qa_gateway()
-    runtime = await _qa_runtime(app, gateway, ids["doc_id"])
+    runtime = await _qa_runtime(app, gateway, ids["doc_id"], ids["chunk_id"])
     recording = RecordingRuntime(runtime)
     old_runtime, old_cache = app.state.harness, app.state.answer_cache
     app.state.harness = recording
@@ -647,7 +649,7 @@ async def test_answer_cache_disabled_when_profile_present(client):
     await _seed_profile(uid, ids)
     spy = SpyCache()
     gateway = _qa_gateway()
-    runtime = await _qa_runtime(app, gateway, ids["doc_id"])
+    runtime = await _qa_runtime(app, gateway, ids["doc_id"], ids["chunk_id"])
     app.state.harness = runtime
     app.state.answer_cache = spy
     app.state.embedder = object()  # 仅需非 None (cacheable 判据)
@@ -666,7 +668,7 @@ async def test_answer_cache_disabled_when_profile_present(client):
     ids2 = await _seed_kb(uid2)
     spy2 = SpyCache()
     gateway2 = _qa_gateway()
-    runtime2 = await _qa_runtime(app, gateway2, ids2["doc_id"])
+    runtime2 = await _qa_runtime(app, gateway2, ids2["doc_id"], ids2["chunk_id"])
     app.state.harness = runtime2
     app.state.answer_cache = spy2
     try:

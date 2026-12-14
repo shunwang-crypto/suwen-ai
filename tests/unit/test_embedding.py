@@ -127,7 +127,7 @@ async def test_create_reranker_live_mode_returns_siliconflow():
 
 
 async def test_ollama_embedding_keeps_batch_order_and_rejects_wrong_space(monkeypatch):
-    settings = make_settings(embedding_mode="ollama", qdrant_collection="school")
+    settings = make_settings(embedding_mode="ollama", milvus_collection="school")
     provider = create_embedder(settings)
     batches = []
 
@@ -142,7 +142,7 @@ async def test_ollama_embedding_keeps_batch_order_and_rejects_wrong_space(monkey
     vectors = await provider.embed(["1", "2", "3", "4", "5"])
     assert batches == [["1", "2", "3", "4"], ["5"]]
     assert [v[0] for v in vectors] == [1, 2, 3, 4, 5]
-    assert settings.retired_chunk_collection == "school" and settings.qdrant_collection != "school"
+    assert settings.retired_chunk_collection == "school" and settings.milvus_collection != "school"
     with pytest.raises(ValueError, match="dimension"):
         await provider.embed(["9"])
 

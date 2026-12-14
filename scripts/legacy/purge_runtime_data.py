@@ -84,6 +84,7 @@ RUNTIME_TABLES = (
     "wallet_accounts",
     "wallet_ledger",
     "payment_orders",
+    "tutor_turn_receipts",
     "harness_sessions",
     "harness_context_audits",
     "checkpoints",

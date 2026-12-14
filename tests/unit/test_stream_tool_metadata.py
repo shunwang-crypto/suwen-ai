@@ -65,7 +65,10 @@ async def test_each_provider_stream_preserves_tool_metadata(monkeypatch, tmp_pat
     assert result.tool_calls[0]["function"]["name"] == "search_learning_memories"
     assert json.loads(result.tool_calls[0]["function"]["arguments"]) == {"query": "导数"}
     assert result.prompt_tokens == 20 and result.completion_tokens == 30
-    assert len(usage) == 1
+    assert len(usage) == 2
+    assert [event.usage_status for event in usage] == ["pending", "actual"]
+    assert usage[0].settlement_id == usage[1].settlement_id
+    assert usage[1].completion_tokens == 30
     assert result.credential_source == ("user" if route == "byok" else "platform")
     assert "需要历史记录" not in "".join(e.text for e in events if isinstance(e, StreamDelta))
 
@@ -142,5 +145,7 @@ async def test_cancelled_byok_tool_stream_accounts_received_arguments(monkeypatc
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert len(usage) == 1 and usage[0].completion_tokens > 0
-    assert usage[0].credential_source == "user" and usage[0].cost_cny == 0
+    assert len(usage) == 2 and usage[0].settlement_id == usage[1].settlement_id
+    assert [event.usage_status for event in usage] == ["pending", "unknown"]
+    assert usage[1].completion_tokens == 0  # No provider usage frame; fragments are not actual tokens.
+    assert usage[1].credential_source == "user" and usage[1].cost_cny == 0

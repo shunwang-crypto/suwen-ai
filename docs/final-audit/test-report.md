@@ -147,3 +147,14 @@ S5续接核验：`make test-unit TEST="tests/unit/test_cost_safety.py tests/unit
 bcrypt真实rounds12，单进程并发1，每路1次预热、5样本；旧同步hash耗时P50=183.511ms，新线程=175.966ms；5ms心跳的实际延迟P50/P95：旧183.570/186.519ms，新5.185/5.240ms。`LD_LIBRARY_PATH=项目env/lib 项目python /tmp/suwen-final-password-benchmark.py`退出0，原始样本/平台在 `/tmp/suwen-final-s6-password-performance.json`；这是局部阻塞测量，不是HTTP登录负载或P95生产改善。模型/费用0；Intel i7-14650HX、WSL2可见12逻辑CPU/约7.6GiB内存。
 
 导出功能测试真实处理3MiB来源，禁止调用整文件load，按1MiB块写临时文件；1MiB单次预算明确拒绝，原DB来源保留，未发布Redis路径。未做生产峰值内存/磁盘不足/真实MinIO压测。EOF/权限/删除/错误路径与资源预算各自标注，不声称永久删除历史备份。
+
+## S7 全量验收与修复记录
+
+首轮使用 `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530` 和Makefile串行锁：
+
+- `make test-unit`：退出2（内部pytest退出1），1157 passed、8 failed、5 warnings，268.32s，日志 `/tmp/suwen-final-s7-unit.log`。6项仍期待逻辑调用只有一个事件，改为显式验证每physical attempt的pending+actual/unknown、稳定ID及实际用量；1项旧Qdrant空间断言改为Milvus；1项运维RUNTIME_TABLES缺receipt，已补入只供离线清理的列表，未执行purge。
+- `make test-unit TEST='tests/unit/test_dsh_runtime.py tests/unit/test_embedding.py tests/unit/test_purge_runtime_data.py tests/unit/test_stream_tool_metadata.py'`：退出0，39 passed，17.63s，日志unit-corrected-targets.log；真实SDK+控制模型。
+- `make test-integration`：退出2（内部pytest退出1），376 passed、5 failed、28 skipped、191 warnings，408.13s，日志 `/tmp/suwen-final-s7-integration.log`。4项outbox断言误检查全部租户，改为只验证本次attempt全部已ack，保留其他租户未知记录；1项缓存夹具随机Chunk不在PG，改为真实已发布子块ID，权限/版本复核不放宽。
+- `make test-integration TEST='tests/integration/test_final_billing.py tests/integration/test_vlse_loop.py'`：退出0，20 passed、8 warnings，23.67s，日志integration-corrected-targets.log。
+
+后续全量重跑与最终结果继续记录于下方；不把首轮失败覆盖成通过。

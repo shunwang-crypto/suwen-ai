@@ -255,7 +255,10 @@ async def test_native_loop_records_replays_and_meters_each_model_call(tmp_path, 
 
     async with HarnessGateway(gateway) as harness:
         recorded = await harness.run_tools(request(), SCHEMA, {"web_search": search})
-    assert len(provider_calls) == 2 and len(events) == 2
+    assert len(provider_calls) == 2 and len(events) == 4
+    assert sum(event.usage_status == "pending" for event in events) == 2
+    events = [event for event in events if event.usage_status == "actual"]
+    assert len(events) == 2 and len({event.settlement_id for event in events}) == 2
     assert len({event.billing_reference for event in events}) == 2
     assert all(event.request_id == "request-a" and event.prompt_tokens == 3 for event in events)
     replay_gateway = OpenAIGateway(settings.model_copy(update={"gateway_mode": "replay"}))
@@ -343,7 +346,10 @@ async def test_native_byok_tool_rounds_do_not_use_platform_key_or_shared_cassett
     async with HarnessGateway(gateway) as harness:
         await harness.run_tools(request(), SCHEMA, {"web_search": search})
     assert keys == ["user-key", "user-key"]
-    assert len(events) == 2 and all(event.credential_source == "user" for event in events)
+    assert len(events) == 4 and all(event.credential_source == "user" for event in events)
+    assert sum(event.usage_status == "pending" for event in events) == 2
+    assert sum(event.usage_status == "actual" for event in events) == 2
+    assert len({event.settlement_id for event in events}) == 2
     assert all(event.platform_billed_cost_cny == 0 for event in events)
     assert not list(tmp_path.rglob("*.json"))
 

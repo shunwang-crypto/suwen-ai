@@ -144,7 +144,8 @@ async def test_each_attempt_has_durable_id_and_recovery_charges_known_usage_once
         assert charges[0].ref == f"attempt:{next(row.id.hex for row in rows if row.usage_status == 'actual')}"
         key = budget_key(user, await guard._now_cn())
         assert float(await redis.get(key)) == (60 if failure == "retry" else 40)
-        assert not await redis.hlen("budget:usage:outbox")
+        assert all(value is None for value in await redis.hmget("budget:usage:outbox", [item["id"] for item in result.provider_attempts]))
+        # Other tenants may have unresolved outbox entries; do not erase or claim them.
     finally:
         await runner.cleanup()
         for model in [*gateway._clients.values(), *gateway._candidate_clients.values()]:
