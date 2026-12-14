@@ -482,10 +482,14 @@ async def get_time_travel(request: Request, ctx: AuthContext = Depends(require_a
 
 
 async def _set_user_status(user_id: uuid.UUID, status: str) -> None:
+    from ..auth_lifecycle import lock_auth_user
     async with plain_session() as session:
-        user = await session.get(User, user_id)
+        await lock_auth_user(session, user_id)
+        user = await session.get(User, user_id, with_for_update=True)
         if user is None:
             raise HTTPException(status_code=404, detail="NOT_FOUND")
+        if user.status != status and status != "active":
+            user.auth_revision += 1
         user.status = status
         if status != "active":
             # 全部 refresh 撤销: 无法枚举在途 access jti, 由 deps 的状态检查
@@ -493,7 +497,7 @@ async def _set_user_status(user_id: uuid.UUID, status: str) -> None:
             await session.execute(
                 update(RefreshToken)
                 .where(RefreshToken.user_id == user_id, RefreshToken.revoked.is_(False))
-                .values(revoked=True)
+                .values(revoked=True, revoked_at=datetime.now(UTC), revocation_reason="disabled")
             )
 
 

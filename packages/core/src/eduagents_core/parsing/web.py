@@ -13,9 +13,8 @@
    (否则 302 到 169.254.169.254 就绕过了首次校验);
 4. 响应大小上限 5MB + 20s 超时 + 仅接受 HTML/文本 Content-Type。
 
-已知残余风险: DNS rebinding —— 校验用的解析结果与
-httpx 实际连接时的解析可能不同。彻底修需要自定义 transport 把已校验 IP 钉死,
-或走出网代理白名单。
+连接由受控 resolver 返回经过验证的地址，TLS仍校验原始主机名。
+按流读取并限制解压后的正文；不信任环境代理。
 """
 
 from __future__ import annotations
@@ -24,9 +23,10 @@ import asyncio
 import ipaddress
 import re
 import socket
+import zlib
 from urllib.parse import urlparse
 
-import httpx
+import aiohttp
 
 _TIMEOUT_SECONDS = 20.0
 _MAX_BYTES = 5 * 1024 * 1024
@@ -56,7 +56,7 @@ def _ip_is_internal(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if mapped is not None:
         ip = mapped
     return bool(
-        ip.is_private
+        not ip.is_global
         or ip.is_loopback
         or ip.is_link_local  # 169.254.0.0/16: 云元数据 169.254.169.254 在此
         or ip.is_reserved
@@ -105,6 +105,8 @@ async def validate_url(url: str, *, allow_private: bool = False) -> str:
     host = parsed.hostname
     if not host:
         raise WebFetchError("URL_INVALID", "网址缺少主机名")
+    if parsed.username is not None or parsed.password is not None:
+        raise WebFetchError("URL_INVALID", "网址不能包含身份凭据")
     if allow_private:
         return candidate
     for ip in await _resolve_ips(host):
@@ -113,23 +115,79 @@ async def validate_url(url: str, *, allow_private: bool = False) -> str:
     return candidate
 
 
-async def _get(client: httpx.AsyncClient, url: str, *, allow_private: bool) -> httpx.Response:
-    """手动跟随重定向: 每跳都重新过 SSRF 校验 (自动跟随会绕过首次校验)。"""
+class _SafeResolver(aiohttp.abc.AbstractResolver):
+    def __init__(self, allow_private):
+        self.allow_private = allow_private
+
+    async def resolve(self, host, port=0, family=socket.AF_UNSPEC):
+        ips = await _resolve_ips(host)
+        if not self.allow_private and any(_ip_is_internal(ip) for ip in ips):
+            raise WebFetchError("URL_HOST_NOT_ALLOWED", "该地址指向非公共地址，已拒绝")
+        # Connector connects to exactly these validated addresses. The URL
+        # retains the origin hostname for Host and certificate verification.
+        return [
+            {
+                "hostname": host,
+                "host": str(ip),
+                "port": port,
+                "family": socket.AF_INET6 if ip.version == 6 else socket.AF_INET,
+                "proto": 0,
+                "flags": socket.AI_NUMERICHOST,
+            }
+            for ip in ips
+        ]
+
+    async def close(self):
+        return None
+
+
+async def _body(response):
+    if response.content_length is not None and response.content_length > _MAX_BYTES:
+        raise WebFetchError("URL_CONTENT_TOO_LARGE", "网页内容过大，已拒绝")
+    encoding = response.headers.get("Content-Encoding", "identity").lower()
+    if encoding not in {"identity", "gzip", "deflate"}:
+        raise WebFetchError("URL_CONTENT_UNSUPPORTED", "不支持该网页压缩格式")
+    decoder = (
+        zlib.decompressobj(31 if encoding == "gzip" else 15) if encoding != "identity" else None
+    )
+    data = bytearray()
+    async for chunk in response.content.iter_chunked(65536):
+        try:
+            decoded = decoder.decompress(chunk, _MAX_BYTES - len(data) + 1) if decoder else chunk
+        except zlib.error as exc:
+            raise WebFetchError("URL_FETCH_FAILED", "网页压缩数据无效") from exc
+        data.extend(decoded)
+        if len(data) > _MAX_BYTES:
+            raise WebFetchError("URL_CONTENT_TOO_LARGE", "网页内容过大，已拒绝")
+    if decoder and (not decoder.eof or decoder.unused_data):
+        raise WebFetchError("URL_FETCH_FAILED", "网页压缩数据不完整或包含多段内容")
+    return bytes(data)
+
+
+async def _get(client: aiohttp.ClientSession, url: str, *, allow_private: bool):
+    """Every redirect is independently validated and resolved for connection."""
     current = await validate_url(url, allow_private=allow_private)
     for _ in range(_MAX_REDIRECTS + 1):
         try:
-            response = await client.get(current)
-        except httpx.HTTPError as exc:
+            async with client.get(current, allow_redirects=False) as response:
+                if response.status in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("location", "")
+                    if not location:
+                        raise WebFetchError("URL_FETCH_FAILED", "重定向缺少 Location 头")
+                    current = await validate_url(
+                        str(response.url.join(aiohttp.client_reqrep.URL(location))),
+                        allow_private=allow_private,
+                    )
+                    continue
+                if response.status >= 400:
+                    raise WebFetchError("URL_FETCH_FAILED", f"目标站点返回 HTTP {response.status}")
+                content_type = response.headers.get("content-type", "").lower()
+                if content_type and not any(t in content_type for t in _ACCEPTED_CONTENT_TYPES):
+                    raise WebFetchError("URL_CONTENT_UNSUPPORTED", "该网址不是网页正文")
+                body = await _body(response)
+                return body.decode(response.charset or "utf-8", errors="replace"), str(response.url)
+        except aiohttp.ClientError as exc:
             raise WebFetchError("URL_FETCH_FAILED", f"网页抓取失败: {type(exc).__name__}") from exc
-        if response.is_redirect:
-            location = response.headers.get("location", "")
-            if not location:
-                raise WebFetchError("URL_FETCH_FAILED", "重定向缺少 Location 头")
-            current = await validate_url(
-                str(response.url.join(location)), allow_private=allow_private
-            )
-            continue
-        return response
     raise WebFetchError("URL_FETCH_FAILED", "重定向次数过多")
 
 
@@ -188,31 +246,32 @@ async def fetch_and_extract(url: str, *, allow_private: bool = False) -> tuple[s
 
     失败一律抛 :class:`WebFetchError` (带可映射为中文的 code), 不向外漏裸异常。
     """
-    async with httpx.AsyncClient(
-        timeout=_TIMEOUT_SECONDS,
-        follow_redirects=False,
-        headers={
-            "User-Agent": _USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
-            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        },
-    ) as client:
-        response = await _get(client, url, allow_private=allow_private)
-
-    if response.status_code >= 400:
-        raise WebFetchError("URL_FETCH_FAILED", f"目标站点返回 HTTP {response.status_code}")
-    content_type = response.headers.get("content-type", "").lower()
-    if content_type and not any(t in content_type for t in _ACCEPTED_CONTENT_TYPES):
-        raise WebFetchError("URL_CONTENT_UNSUPPORTED", "该网址不是网页正文 (仅支持 HTML/文本)")
-    if len(response.content) > _MAX_BYTES:
-        raise WebFetchError("URL_CONTENT_TOO_LARGE", "网页内容过大，已拒绝")
-
-    html = response.text
-    title, body = await asyncio.to_thread(_extract_sync, html, str(response.url))
+    try:
+        async with (
+            asyncio.timeout(_TIMEOUT_SECONDS),
+            aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=_TIMEOUT_SECONDS),
+                connector=aiohttp.TCPConnector(
+                    resolver=_SafeResolver(allow_private), use_dns_cache=False, force_close=True
+                ),
+                auto_decompress=False,
+                trust_env=False,
+                headers={
+                    "User-Agent": _USER_AGENT,
+                    "Accept-Encoding": "gzip, deflate, identity",
+                    "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                },
+            ) as client,
+        ):
+            html, final_url = await _get(client, url, allow_private=allow_private)
+            title, body = await asyncio.to_thread(_extract_sync, html, final_url)
+    except TimeoutError as exc:
+        raise WebFetchError("URL_FETCH_FAILED", "网页抓取超时") from exc
     if not body:
         raise WebFetchError("URL_EXTRACT_EMPTY", "未能从该网页提取到正文内容")
     title = title or "未命名网页"
     # 正文顶部补一级标题: 下游 MarkdownParser 据此建 heading_path (引用可定位到来源)
     markdown = body if body.lstrip().startswith("#") else f"# {title}\n\n{body}"
-    markdown = f"{markdown}\n\n---\n\n> 来源: {response.url}\n"
+    markdown = f"{markdown}\n\n---\n\n> 来源: {final_url}\n"
     return title, markdown

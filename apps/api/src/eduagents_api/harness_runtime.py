@@ -168,6 +168,10 @@ class PostgresTaskStore:
         async with tenant_session(user_id) as session:
             from .learner_memory import lock_memory
             await lock_memory(session, user_id)
+            from .memory_context import invalidated
+            from .models import User
+            if await session.scalar(select(User.status).where(User.id == uuid.UUID(user_id))) != "active":
+                raise invalidated()
             outcome = await session.execute(
                 text("""
                 INSERT INTO harness_sessions
@@ -323,6 +327,10 @@ class PostgresTaskStore:
         uid = uuid.UUID(user_id)
         async with tenant_session(uid) as session:
             await lock_memory(session, uid)
+            from .memory_context import invalidated
+            from .models import User
+            if await session.scalar(select(User.status).where(User.id == uid)) != "active":
+                raise invalidated()
             row = await session.get(HarnessSession, thread_id)
             if row is None:
                 row = HarnessSession(thread_id=thread_id, tenant_id=uid, user_id=uid, kind=kind,

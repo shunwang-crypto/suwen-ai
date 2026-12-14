@@ -242,7 +242,14 @@ class Settings(BaseSettings):
     deepseek_byok_allowed_models: str = "deepseek-flash,deepseek-chat,deepseek-reasoner"
     # Production keeps the admin fault-injection surface off unless an
     # operator explicitly enables it on a private management network.
-    enable_fault_injection: bool = True
+    enable_fault_injection: bool | None = None
+    fault_injection_management_enabled: bool = False
+
+    @model_validator(mode="after")
+    def resolve_fault_injection(self):
+        if self.enable_fault_injection is None:
+            self.enable_fault_injection = self.app_env != "prod"
+        return self
 
     # Learning Core second-wave gates.  Personal FSRS parameters and numeric
     # Explain-back quality are disabled by default; shadow artifacts may be

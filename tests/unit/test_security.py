@@ -113,7 +113,7 @@ def test_assert_production_secrets_accepts_strong_secret_in_prod():
     from eduagents_api.security import assert_production_secrets
 
     assert_production_secrets(
-        Settings(_env_file=None, app_env="prod", jwt_secret="x" * 48)
+        Settings(_env_file=None, app_env="prod", jwt_secret="x" * 48, gateway_mode="live")
     )  # 不抛即通过
 
 

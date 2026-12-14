@@ -1,3 +1,11 @@
 # 架构说明
 
 S0基线：FastAPI/ARQ宿主调用Python HarnessGateway与JS Bridge，固定DeepSeek Harness SDK管理原生会话/模型工具循环；PostgreSQL保留业务状态及checkpoint，Milvus主链路，Redis调度与额度。正式依赖仍有Qdrant，主CI安装LangGraph历史extra。完整实际调用图与兼容保留清单将在S2及S7核验后填充，不把当前盘点写成已退役。
+
+## S1身份与生命周期
+
+JWT只证明签名与用户标识，当前User.status/role/auth_revision及OrgMember来自PG；Redis成员快照不再授权。认证锁顺序为用户Auth→token/User行；注销为Auth→既有Memory→Plan生命周期→User→按Org ID排序的Org锁，避免Memory写入外键与注销的反向等待。组织修改在Org锁下重新检查当前成员和admin数，数据库事务内不等待LLM。
+
+同源标签在Web Locks内刷新，单页Promise去重；不支持Web Locks时只有单页去重与一次竞争重试。auth epoch阻止清态后的旧异步结果恢复token。手动logout撤销当前refresh后继链，reset/disabled/盗用重放按用户级策略失效。长任务在模型/工具/Checkpoint边界检查账号与上下文；已经发出的文本不可撤回，不把改密等同删除原始聊天。
+
+网页抓取使用aiohttp受控resolver返回的已验证IP、原主机TLS校验、每跳重新验证、总20秒和解压后5MiB上限；不用环境代理。私人主机开关仅用于本地测试，prod拒绝开启。

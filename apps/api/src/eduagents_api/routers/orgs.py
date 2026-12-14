@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from ..auth_lifecycle import lock_auth_user
 from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited, invalidate_org_cache
 from ..models import KnowledgeBase, Org, OrgMember, User
@@ -29,6 +30,17 @@ log = get_logger("orgs")
 # 8 位免混淆邀请码字母表 (去 0/O/1/I/L)
 _CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 _CODE_LEN = 8
+
+
+async def lock_org_membership(session, org_id, user_id, *, admin=False):
+    """All membership changes serialize on the same organization row."""
+    org = await session.get(Org, org_id, with_for_update=True)
+    member = await session.get(OrgMember, (org_id, user_id), populate_existing=True)
+    if org is None or member is None:
+        raise HTTPException(status_code=404, detail="NOT_FOUND")
+    if admin and member.role != "admin":
+        raise HTTPException(status_code=403, detail="ORG_ADMIN_REQUIRED")
+    return org
 
 
 def _new_invite_code() -> str:
@@ -67,6 +79,7 @@ async def create_org(
         code = _new_invite_code()
         try:
             async with tenant_session(ctx.tenant_id) as session:
+                await lock_auth_user(session, ctx.user_id)
                 org = Org(name=body.name, invite_code=code, created_by=ctx.user_id)
                 session.add(org)
                 await session.flush()
@@ -96,7 +109,8 @@ async def join_org(
     code = body.invite_code.strip().upper()
     # is_admin GUC: 凭码定位 org 行 (用户尚非成员, 常规策略看不见该行, D14)
     async with tenant_session(ctx.tenant_id, is_admin=True) as session:
-        org = await session.scalar(select(Org).where(Org.invite_code == code))
+        await lock_auth_user(session, ctx.user_id)
+        org = await session.scalar(select(Org).where(Org.invite_code == code).with_for_update())
         if org is None:
             raise HTTPException(status_code=404, detail="INVITE_CODE_INVALID")
         existing = await session.get(OrgMember, (org.id, ctx.user_id))
@@ -195,6 +209,8 @@ async def remove_member(
     # is_admin GUC: org_members_delete 策略放行删他人行 (0003, D7 惯例);
     # service 层已先校验发起者是本 org 的 admin
     async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids, is_admin=True) as session:
+        await lock_auth_user(session, user_id)
+        await lock_org_membership(session, org_id, ctx.user_id, admin=True)
         member = await session.get(OrgMember, (org_id, user_id))
         if member is None:
             raise HTTPException(status_code=404, detail="NOT_FOUND")
@@ -216,7 +232,9 @@ async def leave_org(
     机构只剩自己时允许退出 (机构成为空壳, 解散接口是后续项)。"""
     if str(org_id) not in ctx.org_ids:
         raise HTTPException(status_code=404, detail="NOT_FOUND")
-    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
+    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids, is_admin=True) as session:
+        await lock_auth_user(session, ctx.user_id)
+        await lock_org_membership(session, org_id, ctx.user_id)
         member = await session.get(OrgMember, (org_id, ctx.user_id))
         if member is None:
             raise HTTPException(status_code=404, detail="NOT_FOUND")
@@ -253,7 +271,7 @@ async def rotate_invite_code(
             async with tenant_session(
                 ctx.tenant_id, org_ids=ctx.org_ids, is_admin=True
             ) as session:
-                org = await session.get(Org, org_id)
+                org = await lock_org_membership(session, org_id, ctx.user_id, admin=True)
                 if org is None:
                     raise HTTPException(status_code=404, detail="NOT_FOUND")
                 org.invite_code = code
@@ -278,10 +296,14 @@ async def create_org_kb(
     if str(org_id) not in ctx.admin_org_ids:
         raise HTTPException(status_code=403, detail="ORG_ADMIN_REQUIRED")
     # 写事务以 org 为 owner 开启 (RLS 写策略 owner 匹配), org 名单独查作回显
-    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
-        org = await session.get(Org, org_id)
-        org_name = org.name if org is not None else ""
-    async with tenant_session(org_id) as session:
+    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids, is_admin=True) as session:
+        await lock_auth_user(session, ctx.user_id)
+        org = await lock_org_membership(session, org_id, ctx.user_id, admin=True)
+        org_name = org.name
+        # Hold the org permission snapshot through the KB write. Tenant owner
+        # is changed only after current membership is checked under that lock.
+        from sqlalchemy import text
+        await session.execute(text("SELECT set_config('app.tenant_id',:owner,true)"), {"owner": str(org_id)})
         kb = KnowledgeBase(
             tenant_id=org_id, owner_type="org", name=body.name, subject=body.subject
         )

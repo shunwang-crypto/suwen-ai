@@ -453,7 +453,7 @@ async def test_disable_enable_user(client):
     )
     admin_h = {"Authorization": f"Bearer {r.json()['access_token']}"}
 
-    victim_id, victim_h, _ = await _register_login(client, "vic")
+    victim_id, victim_h, victim_email = await _register_login(client, "vic")
     assert (await client.get("/api/kb", headers=victim_h)).status_code == 200
 
     # 非 admin 无权封禁
@@ -471,6 +471,10 @@ async def test_disable_enable_user(client):
     # 解封恢复
     r = await client.post(f"/api/admin/users/{victim_id}/enable", headers=admin_h)
     assert r.status_code == 200
+    assert (await client.get("/api/kb", headers=victim_h)).status_code == 401
+    renewed = await client.post("/api/auth/login", json={"email": victim_email, "password": PASSWORD})
+    assert renewed.status_code == 200
+    victim_h = {"Authorization": f"Bearer {renewed.json()['access_token']}"}
     assert (await client.get("/api/kb", headers=victim_h)).status_code == 200
 
 

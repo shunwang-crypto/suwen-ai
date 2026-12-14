@@ -22,8 +22,8 @@
 | POST | /api/auth/register/email-code | `closed` 返回 `REGISTRATION_CLOSED`；其他模式接受 `{email, captcha_id, captcha_answer}`，通过图形验证码后发送 6 位邮箱验证码，202；邮箱 60 秒冷却、分钟/日限额 |
 | POST | /api/auth/register | `closed` 返回 `REGISTRATION_CLOSED`；`invite` 必须带 `{email, email_code, invite_code, password≥8, display_name?}`；`open` 忽略 `invite_code`。成功 → 201 UserOut；新用户固定 `student` 且 `email_verified_at` 非空，重复 409 EMAIL_EXISTS |
 | POST | /api/auth/login | → {access_token, expires_at} + httpOnly refresh cookie（path=/api/auth） |
-| POST | /api/auth/refresh | cookie 轮换；旧 token 重放 → 401 并撤销该用户全部 refresh token |
-| POST | /api/auth/logout | (用户) access jti 进 Redis 黑名单 + 撤销 refresh + 清 cookie → 204 |
+| POST | /api/auth/refresh | 原子消费旧cookie并创建后继；五秒内竞争请求→409 REFRESH_ALREADY_ROTATED且不返回新令牌；窗口外的轮换令牌重放→401并撤销该用户凭据 |
+| POST | /api/auth/logout | access jti进Redis黑名单；同用户锁内撤销当前refresh及其已提交后继，保留无关登录；清cookie→204 |
 | GET | /api/auth/me | (用户) → UserOut |
 
 图形验证码只用于防机器人，邮箱验证码只用于证明邮箱所有权；两者不是同一功能。普通登录不

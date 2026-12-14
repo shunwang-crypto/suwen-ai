@@ -50,6 +50,12 @@ def assert_production_secrets(settings: Settings) -> None:
             raise RuntimeError(
                 "FATAL: BYOK 已启用但 USER_MODEL_CREDENTIALS_ENCRYPTION_KEY 不是 32 字节"
             )
+    if settings.enable_fault_injection and not settings.fault_injection_management_enabled:
+        raise RuntimeError("FATAL: production fault injection requires explicit management authorization")
+    if settings.web_import_allow_private_hosts:
+        raise RuntimeError("FATAL: production web imports cannot permit private hosts")
+    if settings.gateway_mode != "live":
+        raise RuntimeError("FATAL: production model gateway must use live mode")
 
 
 def hash_password(password: str, rounds: int = 12) -> str:
@@ -69,6 +75,7 @@ def create_access_token(
     user_id: uuid.UUID,
     tenant_id: uuid.UUID,
     role: str,
+    auth_revision: int = 1,
     now: datetime | None = None,
 ) -> tuple[str, str, datetime]:
     """Returns (token, jti, expires_at). jti enables the logout blacklist."""
@@ -79,6 +86,7 @@ def create_access_token(
         "sub": str(user_id),
         "tid": str(tenant_id),
         "role": role,
+        "ar": auth_revision,
         "jti": jti,
         "iat": int(now.timestamp()),
         "exp": int(expires_at.timestamp()),

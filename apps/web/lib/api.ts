@@ -8,8 +8,10 @@ import type { TokenResponse } from "./types";
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 
 let accessToken: string | null = null;
+let authEpoch = 0;
 
 export function setAccessToken(token: string | null): void {
+  authEpoch += 1;
   accessToken = token;
 }
 
@@ -88,15 +90,35 @@ let refreshPromise: Promise<boolean> | null = null;
 export function refreshAccessToken(): Promise<boolean> {
   if (!refreshPromise) {
     refreshPromise = (async () => {
+      const epoch = authEpoch;
       try {
-        const res = await fetch(`${API_BASE}/api/auth/refresh`, {
-          method: "POST",
-          credentials: "include",
-        });
-        if (!res.ok) return false;
-        const data = (await res.json()) as TokenResponse;
-        accessToken = data.access_token;
-        return true;
+        const rotate = async () => {
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            const res = await fetch(`${API_BASE}/api/auth/refresh`, {
+              method: "POST", credentials: "include", signal: AbortSignal.timeout(10000),
+            });
+            if (res.status === 409 && attempt === 0) {
+              const error = await parseErrorResponse(res);
+              if (error.code === "REFRESH_ALREADY_ROTATED") {
+                await new Promise((resolve) => setTimeout(resolve, 100));
+                continue;
+              }
+            }
+            if (!res.ok || epoch !== authEpoch) return false;
+            const data = (await res.json()) as TokenResponse;
+            if (epoch !== authEpoch) return false;
+            accessToken = data.access_token;
+            return true;
+          }
+          return false;
+        };
+        // The HTTP-only cookie is shared across same-origin tabs. Acquire the
+        // browser lock before reading it through fetch, rather than replaying
+        // a cookie captured before another tab's successful rotation.
+        if (typeof navigator !== "undefined" && navigator.locks) {
+          return await navigator.locks.request("suwen-auth-refresh", rotate);
+        }
+        return await rotate();
       } catch {
         return false;
       }

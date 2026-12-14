@@ -28,7 +28,7 @@ from eduagents_core.config import Settings
 from eduagents_core.logging import get_logger
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
-from sqlalchemy import delete, exists, select
+from sqlalchemy import delete, exists, func, select
 
 from ..db import plain_session, tenant_session
 from ..deps import (
@@ -45,6 +45,7 @@ from ..models import (
     ErrorItem,
     KnowledgeBase,
     LearningResource,
+    OrgMember,
     PendingCleanup,
     Plan,
     Question,
@@ -85,12 +86,29 @@ async def delete_account(
         if not verify_password(body.password, user.password_hash):
             raise HTTPException(status_code=403, detail="PASSWORD_MISMATCH")
 
-    async with tenant_session(ctx.user_id) as session:
+    async with tenant_session(ctx.user_id, org_ids=ctx.org_ids) as session:
+        from ..auth_lifecycle import lock_auth_user
         from ..learner_memory import lock_memory
         from ..plan_publication import lock_plan_lifecycle
+        from .orgs import _admin_count, lock_org_membership
 
+        await lock_auth_user(session, ctx.user_id)
         await lock_memory(session, ctx.user_id)
         await lock_plan_lifecycle(session, ctx.tenant_id, ctx.user_id)
+        current = await session.get(User, ctx.user_id, with_for_update=True)
+        if current is None or current.password_hash != user.password_hash:
+            raise HTTPException(status_code=403, detail="PASSWORD_MISMATCH")
+        memberships = (await session.scalars(select(OrgMember).where(OrgMember.user_id == ctx.user_id)
+                                            .order_by(OrgMember.org_id))).all()
+        from sqlalchemy import text
+        await session.execute(text("SELECT set_config('app.is_admin','true',true)"))
+        for member in memberships:
+            await lock_org_membership(session, member.org_id, ctx.user_id)
+            if member.role == "admin" and await _admin_count(session, member.org_id) <= 1:
+                total = await session.scalar(select(func.count()).select_from(OrgMember).where(OrgMember.org_id == member.org_id))
+                if total > 1:
+                    raise HTTPException(status_code=409, detail="LAST_ADMIN")
+        await session.execute(text("SELECT set_config('app.is_admin','false',true)"))
         # reflect:{sid} 计数键在 Redis, 会话行马上级联删除 -> 先收集进 payload
         session_ids = [str(s) for s in (await session.scalars(select(ChatSession.id))).all()]
         # Deleting the source KB cascades through its documents and chunks.

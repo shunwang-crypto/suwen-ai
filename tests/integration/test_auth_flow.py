@@ -65,6 +65,18 @@ async def test_full_auth_lifecycle(client):
     refresh2 = client.cookies.get("edu_refresh")
     assert refresh2 and refresh2 != refresh1
 
+    # A recent competing browser request gets a conflict without a second
+    # successor. Outside that grace window, replay revokes all credentials.
+    from datetime import UTC, datetime, timedelta
+
+    from eduagents_api.db import plain_session
+    from eduagents_api.models import RefreshToken
+    from eduagents_api.security import hash_refresh_token
+    from sqlalchemy import select
+
+    async with plain_session() as session:
+        previous = await session.scalar(select(RefreshToken).where(RefreshToken.token_hash == hash_refresh_token(refresh1)))
+        previous.revoked_at = datetime.now(UTC) - timedelta(seconds=10)
     # 重放已轮换的旧 refresh token -> 401 (U-A3)
     client.cookies = httpx.Cookies()
     client.cookies.set("edu_refresh", refresh1, path="/api/auth")

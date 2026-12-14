@@ -123,6 +123,13 @@ async def export_user_data(ctx: dict, tenant_id: str) -> str:
     settings = ctx.get("settings") or get_settings()
     tenant_id = str(tenant_id)
 
+    async def active_owner():
+        async with plain_session() as session:
+            return await session.scalar(select(User.status).where(User.id == uuid.UUID(tenant_id))) == "active"
+
+    if not await active_owner():
+        raise RuntimeError("EXPORT_ACCOUNT_INACTIVE")
+
     # RLS 租户会话天然只见本人行，不越权。
     tables = {
         "knowledge_bases": KnowledgeBase,
@@ -301,8 +308,14 @@ async def export_user_data(ctx: dict, tenant_id: str) -> str:
     data = buf.getvalue()
 
     ts = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
-    path = f"exports/{tenant_id}/{ts}.zip"
+    operation_prefix = f"exports/{tenant_id}/{uuid.uuid4().hex}/"
+    path = f"{operation_prefix}{ts}.zip"
+    if not await active_owner():
+        raise RuntimeError("EXPORT_ACCOUNT_INACTIVE")
     await storage.save(path, data)
+    if not await active_owner():
+        await storage.delete_prefix(operation_prefix)
+        raise RuntimeError("EXPORT_ACCOUNT_INACTIVE")
 
     redis = ctx.get("redis")
     owns_redis = False

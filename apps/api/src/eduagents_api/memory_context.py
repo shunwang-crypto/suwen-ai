@@ -38,6 +38,9 @@ async def guard_context_transaction(session, state):
 
     thread, uid, _tid = identity
     await lock_memory(session, uid)
+    from .models import User
+    if await session.scalar(select(User.status).where(User.id == uid)) != "active":
+        raise invalidated()
     row = await session.get(HarnessSession, thread)
     if row is None or row.user_id != uid or row.context_generation != state.get("_context_generation"):
         raise invalidated()

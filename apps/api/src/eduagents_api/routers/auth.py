@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
+from ..auth_lifecycle import lock_auth_user
 from ..captcha import create_captcha, verify_captcha
 from ..db import plain_session
 from ..deps import AuthContext, current_user, get_app_settings
@@ -127,18 +128,12 @@ def _set_refresh_cookie(response: Response, settings: Settings, raw: str) -> Non
     )
 
 
-async def _issue_refresh(user_id, settings: Settings, rotated_from: str | None = None) -> str:
+async def _issue_refresh(user_id, settings: Settings, rotated_from: str | None = None, *, session) -> str:
     raw, token_hash = new_refresh_token()
-    async with plain_session() as session:
-        session.add(
-            RefreshToken(
-                user_id=user_id,
-                token_hash=token_hash,
-                expires_at=datetime.now(UTC)
-                + timedelta(seconds=settings.refresh_token_ttl_seconds),
-                rotated_from=rotated_from,
-            )
-        )
+    session.add(RefreshToken(user_id=user_id, token_hash=token_hash,
+        expires_at=datetime.now(UTC) + timedelta(seconds=settings.refresh_token_ttl_seconds),
+        rotated_from=rotated_from))
+    await session.flush()
     return raw
 
 
@@ -362,22 +357,25 @@ async def login(
             raise HTTPException(status_code=400, detail="CAPTCHA_INVALID")
     async with plain_session() as session:
         user = await session.scalar(select(User).where(User.email == normalize_email(str(body.email))))
-        if user is None or not verify_password(body.password, user.password_hash):
-            # 失败计数 +1, 滑动 15min 过期 (INCR 后无条件 EXPIRE)
-            await redis.incr(fail_key)
-            await redis.expire(fail_key, _LOGIN_FAIL_TTL_SECONDS)
-            log.warning(
-                "login_failed",
-                email_hash=email_hash[:16],
-                ip=request.client.host if request.client else "unknown",
-            )
+    verified_hash = user.password_hash if user is not None else None
+    if user is None or not verify_password(body.password, verified_hash):
+        # Password work and Redis I/O do not hold a database transaction.
+        await redis.incr(fail_key)
+        await redis.expire(fail_key, _LOGIN_FAIL_TTL_SECONDS)
+        log.warning("login_failed", email_hash=email_hash[:16],
+                    ip=request.client.host if request.client else "unknown")
+        raise HTTPException(status_code=401, detail="BAD_CREDENTIALS")
+    async with plain_session() as session:
+        await lock_auth_user(session, user.id)
+        user = await session.get(User, user.id, with_for_update=True)
+        if user is None or user.status != "active" or user.password_hash != verified_hash:
             raise HTTPException(status_code=401, detail="BAD_CREDENTIALS")
         token, _jti, expires_at = create_access_token(
-            settings, user_id=user.id, tenant_id=user.id, role=user.role
+            settings, user_id=user.id, tenant_id=user.id, role=user.role, auth_revision=user.auth_revision
         )
         user_id = user.id
+        raw = await _issue_refresh(user_id, settings, session=session)
     await redis.delete(fail_key)  # 成功登录清零失败计数
-    raw = await _issue_refresh(user_id, settings)
     _set_refresh_cookie(response, settings, raw)
     log.info("user_login", user_id=str(user_id))
     return TokenResponse(access_token=token, expires_at=expires_at)
@@ -402,37 +400,53 @@ async def refresh(
     token_hash = hash_refresh_token(raw)
     now = datetime.now(UTC)
     replayed_user_id = None
+    recent_rotation = False
     async with plain_session() as session:
+        owner = await session.scalar(select(RefreshToken.user_id).where(RefreshToken.token_hash == token_hash))
+        if owner is None:
+            raise HTTPException(status_code=401, detail="REFRESH_INVALID")
+        await lock_auth_user(session, owner)
+        now = datetime.now(UTC)
+        user = await session.get(User, owner, with_for_update=True)
+        if user is None or user.status != "active":
+            raise HTTPException(status_code=401, detail="REFRESH_INVALID")
         row = await session.scalar(
-            select(RefreshToken).where(RefreshToken.token_hash == token_hash)
+            select(RefreshToken).where(RefreshToken.token_hash == token_hash).with_for_update()
         )
         if row is None:
             raise HTTPException(status_code=401, detail="REFRESH_INVALID")
         if row.revoked:
+            if row.revocation_reason in {"logout", "reset", "disabled", "replay"}:
+                raise HTTPException(status_code=401, detail="REFRESH_INVALID")
             # 重放检测: 已轮换的旧 token 再次出现。撤销必须落库后才能抛 401,
             # 不能在本事务内 raise (session.begin 会把撤销一起回滚)。
-            replayed_user_id = row.user_id
+            successor = await session.scalar(select(RefreshToken.id).where(
+                RefreshToken.user_id == owner, RefreshToken.rotated_from == token_hash,
+                RefreshToken.revoked.is_(False)).limit(1))
+            recent_rotation = bool(successor and row.revoked_at and 0 <= (now - row.revoked_at).total_seconds() <= 5)
+            if not recent_rotation:
+                replayed_user_id = row.user_id
+                user.auth_revision += 1
+                await session.execute(update(RefreshToken).where(RefreshToken.user_id == owner)
+                                      .values(revoked=True, revoked_at=now, revocation_reason="replay"))
         elif row.expires_at.replace(tzinfo=UTC) < now:
             raise HTTPException(status_code=401, detail="REFRESH_INVALID")
         else:
             row.revoked = True  # rotate: old one is single-use
-            user = await session.get(User, row.user_id)
-            if user is None:
-                raise HTTPException(status_code=401, detail="REFRESH_INVALID")
+            row.revoked_at = now
+            row.revocation_reason = "rotation"
             token, _jti, expires_at = create_access_token(
-                settings, user_id=user.id, tenant_id=user.id, role=user.role
+                settings, user_id=user.id, tenant_id=user.id, role=user.role, auth_revision=user.auth_revision
             )
             user_id = user.id
+            new_raw = await _issue_refresh(user_id, settings, rotated_from=token_hash, session=session)
+    if recent_rotation:
+        # No successor plaintext is stored or returned. Concurrent browser
+        # requests retry with the cookie set by the successful rotation.
+        raise HTTPException(status_code=409, detail="REFRESH_ALREADY_ROTATED", headers={"Retry-After": "1"})
     if replayed_user_id is not None:
-        async with plain_session() as session:
-            await session.execute(
-                update(RefreshToken)
-                .where(RefreshToken.user_id == replayed_user_id)
-                .values(revoked=True)
-            )
         log.warning("refresh_replay_detected", user_id=str(replayed_user_id))
         raise HTTPException(status_code=401, detail="REFRESH_INVALID")
-    new_raw = await _issue_refresh(user_id, settings, rotated_from=token_hash)
     _set_refresh_cookie(response, settings, new_raw)
     return TokenResponse(access_token=token, expires_at=expires_at)
 
@@ -455,11 +469,20 @@ async def logout(
     raw = request.cookies.get(_REFRESH_COOKIE)
     if raw:
         async with plain_session() as session:
-            await session.execute(
-                update(RefreshToken)
-                .where(RefreshToken.token_hash == hash_refresh_token(raw))
-                .values(revoked=True)
-            )
+            token_hash = hash_refresh_token(raw)
+            owner = await session.scalar(select(RefreshToken.user_id).where(RefreshToken.token_hash == token_hash))
+            if owner is not None:
+                await lock_auth_user(session, owner)
+                # Logout consumes the current credential and any successor
+                # committed by a competing refresh, preserving other logins.
+                await session.execute(text("""WITH RECURSIVE family(token_hash) AS (
+                    SELECT token_hash FROM refresh_tokens WHERE token_hash=:hash AND user_id=:uid
+                    UNION
+                    SELECT child.token_hash FROM refresh_tokens child JOIN family parent
+                        ON child.rotated_from=parent.token_hash WHERE child.user_id=:uid
+                ) UPDATE refresh_tokens SET revoked=true,revoked_at=now(),revocation_reason='logout'
+                  WHERE user_id=:uid AND token_hash IN (SELECT token_hash FROM family)"""),
+                    {"hash": token_hash, "uid": owner})
     response.delete_cookie(_REFRESH_COOKIE, path="/api/auth")
     # 尽力拉黑 access token 的 jti: 过期 token 也接受 (它 15 分钟内可能仍在
     # 其它标签页使用剩余有效期), 签名不合法的直接忽略。
@@ -511,6 +534,10 @@ async def forgot_password(
         await _mark_service_layer(session)  # RLS: password_reset_tokens 仅服务层可写
         user = await session.scalar(select(User).where(User.email == normalize_email(str(body.email))))
         if user is not None:
+            await lock_auth_user(session, user.id)
+            user = await session.get(User, user.id, with_for_update=True, populate_existing=True)
+            if user is None or user.status != "active":
+                return None
             raw, token_hash = new_password_reset_token()
             # 旧未用 token 作废 (删除): 任一时刻每用户至多一个有效重置链接
             await session.execute(
@@ -565,20 +592,25 @@ async def reset_password(
     now = datetime.now(UTC)
     async with plain_session() as session:
         await _mark_service_layer(session)  # RLS: password_reset_tokens 仅服务层可读写
+        owner = await session.scalar(select(PasswordResetToken.user_id).where(PasswordResetToken.token_hash == token_hash))
+        if owner is None:
+            raise HTTPException(status_code=400, detail="RESET_TOKEN_INVALID")
+        await lock_auth_user(session, owner)
+        user = await session.get(User, owner, with_for_update=True)
         row = await session.scalar(
-            select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+            select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash).with_for_update()
         )
         if row is None or row.used_at is not None or row.expires_at.replace(tzinfo=UTC) < now:
             raise HTTPException(status_code=400, detail="RESET_TOKEN_INVALID")
-        user = await session.get(User, row.user_id)
         if user is None:
             raise HTTPException(status_code=400, detail="RESET_TOKEN_INVALID")
         user.password_hash = hash_password(body.new_password, settings.bcrypt_rounds)
+        user.auth_revision += 1
         row.used_at = now  # 单次性: 标记已用, 二次提交同 token 直接 400
         # 吊销全部 refresh token (复用 refresh 重放检测的全家撤销写法):
         # 改密后所有已登录会话立即失效, 盗号者手里的 cookie 变废纸
         await session.execute(
-            update(RefreshToken).where(RefreshToken.user_id == row.user_id).values(revoked=True)
+            update(RefreshToken).where(RefreshToken.user_id == row.user_id).values(revoked=True, revoked_at=now, revocation_reason="reset")
         )
         user_id = row.user_id
     # 改密成功顺手清掉登录失败计数 (用户凭新密码登录不应再被要求验证码)

@@ -155,6 +155,8 @@ def install_error_handlers(app: FastAPI) -> None:
             "SMTP_NOT_CONFIGURED": "邮件服务暂不可用，请稍后再试",
             "BAD_CREDENTIALS": "邮箱或密码错误",
             "REFRESH_INVALID": "会话已失效，请重新登录",
+            "REFRESH_ALREADY_ROTATED": "登录状态正在刷新，请稍后重试",
+            "LAST_ADMIN": "请先安排其他机构管理员，再退出或注销账号",
             # 图形验证码 + 密码找回 (routers/auth.py)
             "CAPTCHA_REQUIRED": "请先完成图形验证码",
             "CAPTCHA_INVALID": "验证码错误或已过期，请刷新后重试",

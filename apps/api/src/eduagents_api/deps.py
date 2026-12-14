@@ -4,7 +4,6 @@ import uuid
 from dataclasses import dataclass
 
 import jwt as pyjwt
-import orjson
 from eduagents_core.config import Settings, get_settings
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -58,17 +57,7 @@ async def _ensure_account_active(redis, user_id: uuid.UUID) -> None:
 async def _load_org_memberships(
     redis, user_id: uuid.UUID
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """返回 (org_ids, admin_org_ids)。缓存值损坏时回源查库。"""
-    cached = await redis.get(_org_cache_key(user_id))
-    if cached is not None:
-        try:
-            pairs = orjson.loads(cached)
-            return (
-                tuple(str(o) for o, _ in pairs),
-                tuple(str(o) for o, r in pairs if r == "admin"),
-            )
-        except (orjson.JSONDecodeError, TypeError, ValueError):
-            pass
+    """Authoritative memberships; old Redis snapshots never grant access."""
     # 循环依赖规避: db/models 延迟导入 (deps 在 db 之前被大量模块引用)
     from sqlalchemy import select
 
@@ -84,7 +73,6 @@ async def _load_org_memberships(
             )
         ).all()
     pairs = [(str(org_id), role) for org_id, role in rows]
-    await redis.setex(_org_cache_key(user_id), _ORG_CACHE_TTL, orjson.dumps(pairs))
     return (
         tuple(o for o, _ in pairs),
         tuple(o for o, r in pairs if r == "admin"),
@@ -126,14 +114,29 @@ async def current_user(
     redis = request.app.state.redis
     if jti and await redis.exists(f"bl:{jti}"):
         raise HTTPException(status_code=401, detail="TOKEN_REVOKED")
-    user_id = uuid.UUID(payload["sub"])
-    # P1-3: 封禁/注销的账号即使持有效 token 也拒绝 (60s 缓存窗口内立即生效)
-    await _ensure_account_active(redis, user_id)
+    try:
+        user_id = uuid.UUID(payload["sub"])
+        tenant_id = uuid.UUID(payload["tid"])
+        revision = int(payload.get("ar", 1))
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(status_code=401, detail="INVALID_TOKEN") from None
+    if tenant_id != user_id:
+        raise HTTPException(status_code=401, detail="INVALID_TOKEN")
+    from .db import plain_session
+    from .models import User
+
+    async with plain_session() as session:
+        user = await session.get(User, user_id)
+        if user is None or user.status != "active":
+            raise HTTPException(status_code=403, detail="ACCOUNT_DISABLED")
+        if user.auth_revision != revision:
+            raise HTTPException(status_code=401, detail="TOKEN_REVOKED")
+        role = user.role
     org_ids, admin_org_ids = await _load_org_memberships(redis, user_id)
     ctx = AuthContext(
         user_id=user_id,
-        tenant_id=uuid.UUID(payload["tid"]),
-        role=payload.get("role", "student"),
+        tenant_id=tenant_id,
+        role=role,
         jti=jti,
         org_ids=org_ids,
         admin_org_ids=admin_org_ids,
