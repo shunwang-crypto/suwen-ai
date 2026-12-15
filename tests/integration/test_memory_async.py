@@ -188,6 +188,34 @@ async def test_reflection_preserves_hostile_quotes_and_rejects_cross_course_attr
         assert (await session.get(LearnerMemoryCursor, uuid.UUID(sid))).status == "done"
 
 
+async def test_reflection_includes_late_current_course_after_500_unrelated_concepts(client):
+    user, _ = await _register_login(client, "memory-vocabulary-scope")
+    kc_id, sid, ids, kb_id, _ = await seed_messages(user, 1)
+    uid = uuid.UUID(user)
+    async with tenant_session(user) as session:
+        older = KnowledgeBase(tenant_id=uid, name="较早的无关课程", subject="other")
+        session.add(older)
+        await session.flush()
+        session.add_all([
+            KnowledgeComponent(tenant_id=uid, kb_id=older.id,
+                               canonical_name=f"无关概念{i}", aliases=[],
+                               created_at=datetime.now(UTC) - timedelta(days=1))
+            for i in range(501)
+        ])
+        source = await session.get(ChatMessage, uuid.UUID(ids[0]))
+        source.meta_json = {"kb_ids": [kb_id]}
+    gateway = ExtractionGateway()
+    assert await reflect_session({}, user, user, sid, gateway) == "recorded:1"
+    payload = json.loads(gateway.requests[0].messages[1].content)
+    concepts = payload["knowledge_components"]
+    assert len(concepts) <= 500
+    assert any(item["kc_id"] == kc_id for item in concepts)
+    assert all(item["kb_id"] == kb_id for item in concepts)
+    async with tenant_session(user) as session:
+        memory = await session.scalar(select(LearnerInsight).where(LearnerInsight.user_id == uid))
+        assert str(memory.kc_id) == kc_id and str(memory.source_message_id) == ids[0]
+
+
 async def test_extraction_stops_after_three_failed_attempts_until_a_new_target(client):
     user, _ = await _register_login(client, "memory-retry-budget")
     _, sid, _, kb, _ = await seed_messages(user, 1)

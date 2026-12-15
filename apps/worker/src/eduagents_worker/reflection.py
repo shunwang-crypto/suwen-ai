@@ -31,6 +31,7 @@ _PROMPTS_DIR = Path(__file__).resolve().parents[4] / "prompts"
 MAX_TURNS = 5  # 每个有界批次最多五条学生消息片段，成功后持久推进
 _MAX_INSIGHTS = 5
 _MAX_MSG_CHARS = 2000  # 长消息按片段推进，不跳过后续正文
+_MAX_VOCAB = 500  # 有界模型输入；先按消息课程和原话选取，不能按创建时间截断
 _MIN_KC_MATCH_LEN = 2  # 归一化后过短的 KC 名不参与子串匹配 (防单字误伤)
 # Dialogue insights are memory signals only. Keep the policy weight explicit so
 # evaluation code cannot accidentally treat them as quiz/review evidence.
@@ -137,6 +138,31 @@ def grounded_insight_rows(insights, vocab, messages, *, extraction_after=None, k
         if prior is None or (row["observed_at"], row["source_message_id"]) > (prior["observed_at"], prior["source_message_id"]):
             latest[event] = row
     return list(latest.values())
+
+
+def select_model_vocabulary(vocab, messages, kc_scopes):
+    """Select bounded input from the already authorized vocabulary.
+
+    Scoped batches use only their attributed courses. Unscoped sources retain
+    access to visible concepts, with quoted names/aliases ahead of older unrelated
+    concepts. The caller retains the full vocabulary for ambiguity verification.
+    """
+    from eduagents_core.kc.types import normalize_kc_name
+
+    source_scopes = [set((message.meta_json or {}).get("kb_ids") or []) for message in messages]
+    courses = set().union(*source_scopes) if source_scopes else set()
+    scoped_only = bool(source_scopes) and all(source_scopes)
+    texts = [normalize_kc_name(message.content) for message in messages]
+    candidates = [item for item in vocab if not scoped_only or kc_scopes.get(item[0]) in courses]
+
+    def priority(item):
+        kc_id, name, aliases = item
+        keys = {normalize_kc_name(value) for value in [name, *aliases] if isinstance(value, str)}
+        keys = {key for key in keys if len(key) >= _MIN_KC_MATCH_LEN}
+        matches = sum(any(key in content for key in keys) for content in texts)
+        return (-matches, -int(kc_scopes.get(kc_id) in courses), kc_id)
+
+    return sorted(candidates, key=priority)[:_MAX_VOCAB]
 
 
 async def _claim_reflection(tenant_id, user_id, session_id):
@@ -255,7 +281,7 @@ async def reflect_session(ctx: dict, tenant_id: str, user_id: str, session_id: s
         payload = {
             "knowledge_components": [
                 {"kc_id": kc_id, "kc_name": name, "aliases": aliases, "kb_id": scopes[kc_id]}
-                for kc_id, name, aliases in vocab[:500]
+                for kc_id, name, aliases in select_model_vocabulary(vocab, messages, scopes)
             ],
             "messages": [
                 {"source_message_id": str(message.id),
