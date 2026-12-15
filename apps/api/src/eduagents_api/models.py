@@ -26,6 +26,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, REAL, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from .schema_history import register_initial_history
+
 
 class Base(DeclarativeBase):
     pass
@@ -77,16 +79,6 @@ TENANT_TABLES = [
 ]
 
 
-class Organization(Base):
-    """M0 遗留占位表 (users.org_id 的 FK 目标), 已被 Wave3 的 Org/OrgMember 取代。
-    保留仅为不动 users 表结构; 无任何读写路径, 见 decisions.md D14。"""
-
-    __tablename__ = "organizations"
-    id: Mapped[uuid.UUID] = _uuid_pk()
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    created_at: Mapped[datetime] = _created_at()
-
-
 class Org(Base):
     """机构 (企业后台共享知识库的所有者主体, Wave3)。
 
@@ -129,9 +121,6 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     auth_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="student")
-    org_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=True
-    )
     # 账号生命周期 (0003, P1-3 封禁): active|disabled; 非 active 一律 403 ACCOUNT_DISABLED
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="active", server_default="active"
@@ -1393,7 +1382,7 @@ class LearnerMemoryCursor(Base):
 
 
 class LearnerMemoryPolicy(Base):
-    """Extraction revision; legacy fingerprint storage remains empty after 0044."""
+    """Extraction revision; event receipts and scoped boundaries govern deletion."""
 
     __tablename__ = "learner_memory_policies"
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -1402,9 +1391,6 @@ class LearnerMemoryPolicy(Base):
     tenant_id: Mapped[uuid.UUID] = _tenant_col()
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     extraction_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    blocked_fingerprints: Mapped[list] = mapped_column(
-        JSONB, nullable=False, default=list, server_default="[]"
-    )
     updated_at: Mapped[datetime] = _created_at()
 
 
@@ -1763,3 +1749,6 @@ class TutorTurnReceipt(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     result: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+register_initial_history(Base.metadata)

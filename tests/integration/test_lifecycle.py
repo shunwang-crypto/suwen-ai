@@ -192,8 +192,7 @@ async def test_account_deletion_wipes_all_tables(client):
             )
         )
         s.add(UserPreference(user_id=uid, tenant_id=uid, interests=["天文"]))
-        s.add(LearnerMemoryPolicy(user_id=uid, tenant_id=uid, revision=1,
-                                  blocked_fingerprints=["a" * 64]))
+        s.add(LearnerMemoryPolicy(user_id=uid, tenant_id=uid, revision=1))
         s.add(
             UsageLog(
                 tenant_id=uid, request_id="req-del", user_id=uid,

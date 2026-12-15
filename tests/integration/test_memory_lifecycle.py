@@ -94,7 +94,7 @@ async def test_deleting_latest_leaves_null_head_without_reviving_history_but_all
         head = await session.get(LearnerMemoryHead, (uuid.UUID(user), f"kc:{kc}"))
         assert head.current_id is None
         policy = await session.get(LearnerMemoryPolicy, uuid.UUID(user))
-        assert policy.extraction_after is None and policy.blocked_fingerprints == []
+        assert policy.extraction_after is None
         receipts = (await session.scalars(select(LearnerMemoryEvent))).all()
         assert len(receipts) == 3 and not hasattr(receipts[0], "text")
     assert (await write(user, kc, messages[2]))["inserted"] == 1

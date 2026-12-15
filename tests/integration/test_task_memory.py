@@ -77,7 +77,7 @@ async def test_correction_revision_obsolescence_and_delete_block_reextraction(cl
     assert (await client.delete(path, headers=headers)).status_code == 204
     async with tenant_session(user) as session:
         policy = await session.get(LearnerMemoryPolicy, uuid.UUID(user))
-        assert policy.extraction_after is None and policy.blocked_fingerprints == []
+        assert policy.extraction_after is None
         report = {}
         await persist_learner_insights(session, _ctx(uuid.UUID(user)), [
             {"kc_id": kc_id, "kind": "confused", "text": original,

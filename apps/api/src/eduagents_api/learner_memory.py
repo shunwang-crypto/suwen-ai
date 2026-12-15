@@ -63,20 +63,18 @@ async def lock_memory(session, user_id):
 
 
 async def revise_memory(session, ctx, *, memory_ids=None, all_memory=False,
-                        stop_old_extraction=False, rejected_text=None):
+                        stop_old_extraction=False):
     """Caller holds lock_memory. Extraction revision is not context generation."""
     policy = await session.get(LearnerMemoryPolicy, ctx.user_id)
     if policy is None:
         policy = LearnerMemoryPolicy(
-            tenant_id=ctx.tenant_id, user_id=ctx.user_id, revision=0, blocked_fingerprints=[]
+            tenant_id=ctx.tenant_id, user_id=ctx.user_id, revision=0
         )
         session.add(policy)
     policy.revision += 1
     policy.updated_at = datetime.now(UTC)
     if stop_old_extraction:
         policy.extraction_after = policy.updated_at
-    # Source receipts/scoped boundaries replace permanent text fingerprints.
-    policy.blocked_fingerprints = []
     await session.flush()
     from .memory_context import invalidate_contexts
 

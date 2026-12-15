@@ -40,7 +40,7 @@ def test_memory_backfill_null_head_and_context_rollback_keep_business_state():
                 assert await conn.fetchval("SELECT status FROM learner_insights WHERE id=$1", uuid.UUID(old)) == "obsolete"
                 assert str(await conn.fetchval("SELECT kb_id FROM learner_insights WHERE id=$1", uuid.UUID(current))) == kb
                 assert await conn.fetchval("SELECT count(*) FROM learner_memory_events") == 2
-                assert await conn.fetchval("SELECT blocked_fingerprints::text FROM learner_memory_policies") == "[]"
+                assert not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='learner_memory_policies' AND column_name='blocked_fingerprints')")
                 assert await conn.fetchval("SELECT dependency_tracking FROM harness_sessions WHERE thread_id=$1", thread) is False
                 await conn.execute("DELETE FROM learner_insights WHERE id=$1", uuid.UUID(current))
                 assert await conn.fetchval("SELECT current_id FROM learner_memory_heads WHERE scope_key=$1", f"kc:{kc}") is None
