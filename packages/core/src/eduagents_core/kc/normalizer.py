@@ -10,6 +10,7 @@ import math
 from uuid import uuid4
 
 from ..embedding.base import EmbeddingProvider
+from ..embedding.providers import embed_documents_compat
 from .types import KcEntry, KcVocabulary
 
 
@@ -45,8 +46,8 @@ class KcNormalizer:
         if hit is not None:
             return hit.kc_id, False
 
-        # b) embedding 余弦归并
-        vector = (await self._embedder.embed([name]))[0]
+        # b) embedding 余弦归并 (对称短语归并统一使用无指令原文编码)
+        vector = (await embed_documents_compat(self._embedder, [name]))[0]
         await self._ensure_entry_embeddings()
         best_entry: KcEntry | None = None
         best_score = -1.0
@@ -77,6 +78,8 @@ class KcNormalizer:
         missing = [e for e in self.vocab.entries if e.embedding is None]
         if not missing:
             return
-        vectors = await self._embedder.embed([e.canonical_name for e in missing])
+        vectors = await embed_documents_compat(
+            self._embedder, [e.canonical_name for e in missing]
+        )
         for entry, vector in zip(missing, vectors, strict=True):
             entry.embedding = vector

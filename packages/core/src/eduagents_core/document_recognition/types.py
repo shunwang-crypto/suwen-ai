@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 PdfExtractionMethod = Literal["native_text", "scanned", "mixed", "failed"]
 PdfRecognitionStatus = Literal["ready", "failed"]
@@ -26,6 +26,11 @@ class PdfRecognitionPolicy:
     vision_concurrency: int = 2
     page_timeout_seconds: float = 45.0
     document_timeout_seconds: float = 300.0
+    mineru_api_url: str = ""
+    mineru_api_key: str = ""
+    mineru_basic_enabled: bool = True
+    mineru_timeout_seconds: float = 240.0
+    vision_chart_supplement: bool = False
 
     @classmethod
     def from_settings(cls, settings, *, max_pages: int | None = None) -> PdfRecognitionPolicy:
@@ -54,6 +59,13 @@ class PdfRecognitionPolicy:
             vision_concurrency=settings.pdf_vision_concurrency,
             page_timeout_seconds=settings.pdf_page_timeout_seconds,
             document_timeout_seconds=settings.pdf_document_timeout_seconds,
+            mineru_api_url=getattr(settings, "mineru_api_url", ""),
+            mineru_api_key=getattr(settings, "mineru_api_key", ""),
+            mineru_basic_enabled=bool(getattr(settings, "mineru_basic_enabled", True)),
+            mineru_timeout_seconds=float(
+                getattr(settings, "mineru_timeout_seconds", settings.pdf_document_timeout_seconds)
+            ),
+            vision_chart_supplement=bool(getattr(settings, "pdf_vision_chart_supplement", False)),
         )
 
 
@@ -70,6 +82,7 @@ class PdfPageInspection:
     image_area_ratio: float
     drawing_count: int
     warning_code: str | None = None
+    native_markdown: str = ""
 
 
 @dataclass(frozen=True)
@@ -84,9 +97,12 @@ class PdfPageResult:
     extraction_method: PdfExtractionMethod
     recognition_status: PdfRecognitionStatus
     markdown: str = ""
+    elements: tuple[Any, ...] = field(default_factory=tuple)
     native_text_chars: int = 0
     image_count: int = 0
     vision_used: bool = False
+    mineru_used: bool = False
+    parser_tier: str | None = None
     confidence: float | None = None
     warning_code: str | None = None
     error_code: str | None = None
@@ -100,6 +116,10 @@ class PdfPageResult:
             "image_count": self.image_count,
             "vision_used": self.vision_used,
         }
+        if self.mineru_used:
+            value["mineru_used"] = True
+        if self.parser_tier:
+            value["parser_tier"] = self.parser_tier
         if self.confidence is not None:
             value["confidence"] = self.confidence
         if self.warning_code:

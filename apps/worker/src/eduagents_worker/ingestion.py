@@ -333,6 +333,7 @@ async def _parse_pdf(
         inspect_pdf,
         recognize_pdf,
     )
+    from eduagents_core.document_recognition.mineru_client import page_needs_basic_mode
     from eduagents_core.parsing.base import ParsedDocument
     from eduagents_core.parsing.md_structure import parse_markdown_elements
 
@@ -340,8 +341,20 @@ async def _parse_pdf(
     try:
         inspection = await asyncio.to_thread(inspect_pdf, data, policy)
         methods = {page.extraction_method for page in inspection.pages}
-        needs_vision = bool(methods & {"scanned", "mixed"})
-        if needs_vision:
+        needs_recognition = bool(methods & {"scanned", "mixed"}) or (
+            bool(policy.mineru_api_url.strip() and policy.mineru_basic_enabled)
+            and any(
+                page.extraction_method != "failed"
+                and page_needs_basic_mode(
+                    extraction_method=page.extraction_method,
+                    native_text=page.native_text,
+                    image_count=page.image_count,
+                    drawing_count=page.drawing_count,
+                )
+                for page in inspection.pages
+            )
+        )
+        if needs_recognition:
             await _set_status_checked(
                 doc_id,
                 tenant_id,
@@ -368,7 +381,10 @@ async def _parse_pdf(
 
     elements = []
     for page in recognized.successful_pages:
-        elements.extend(parse_markdown_elements(page.markdown, page=page.page_number))
+        if page.elements:
+            elements.extend(page.elements)
+        else:
+            elements.extend(parse_markdown_elements(page.markdown, page=page.page_number))
     if not elements:
         from eduagents_core.parsing.base import ParseError
 
@@ -389,10 +405,13 @@ async def _parse_pdf(
     if failed_pages:
         page_list = "、".join(str(page) for page in failed_pages[:20])
         warning = f"部分页面未能识别：第 {page_list} 页"
-    if methods == {"native_text"}:
+    used_mineru = any(page.mineru_used for page in recognized.successful_pages)
+    if methods == {"native_text"} and not used_mineru:
         backend = "pdf-native"
+    elif used_mineru and methods == {"native_text"}:
+        backend = "pdf-mineru"
     elif methods <= {"scanned", "failed"}:
-        backend = "pdf-vision"
+        backend = "pdf-mineru" if used_mineru else "pdf-vision"
     else:
         backend = "pdf-mixed"
     parsed = ParsedDocument(
@@ -413,7 +432,7 @@ async def ingest_document(
     from eduagents_api.db import tenant_session
     from eduagents_api.models import Chunk, Document, PendingCleanup
     from eduagents_core.chunking.base import chunk_document
-    from eduagents_core.embedding.providers import create_embedder
+    from eduagents_core.embedding.providers import create_embedder, embed_documents_compat
     from eduagents_core.parsing.base import ParseError
     from eduagents_core.parsing.registry import get_parser
     from eduagents_core.storage import create_storage
@@ -702,7 +721,7 @@ async def ingest_document(
             return "missing"
         embedder = create_embedder(settings)
         texts = [f"{meta['heading_path']}\n{text}" for _, text, meta in child_rows]
-        dense_vectors = await embedder.embed(texts)
+        dense_vectors = await embed_documents_compat(embedder, texts)
         points = [
             VectorPoint(
                 id=str(child_id),

@@ -10,8 +10,6 @@ services:
       - '127.0.0.1:${OLLAMA_EMBEDDING_PORT:-11434}:11434'
     volumes:
       - embedding_models:/root/.ollama
-    cpus: ${OLLAMA_EMBEDDING_CPUS:-3}
-    mem_limit: ${OLLAMA_EMBEDDING_MEMORY_LIMIT:-3g}
     healthcheck:
       test: [CMD, ollama, list]
       interval: 10s

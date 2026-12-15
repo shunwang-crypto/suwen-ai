@@ -1,8 +1,9 @@
 """Dense embedding providers (M2).
 
 - StubEmbedder: 确定性哈希向量, 零网络, dev/CI 专用 (embedding_mode=stub)。
-- SiliconFlowEmbedder: OpenAI 兼容 /embeddings 端点 (BGE-M3), embedding_mode=live。
-- OllamaEmbedder: 共享本机 Ollama 服务，按四条一批串行生成 BGE-M3 向量。
+- SiliconFlowEmbedder: OpenAI 兼容 /embeddings 端点, embedding_mode=live。
+- OllamaEmbedder: 共享 Ollama 服务, 默认 qwen3-embedding:0.6b (1024维),
+  按官方规范区分 Query 指令编码与 Document 原文编码。
 - create_embedder: 按 settings.embedding_mode 选择实现。
 """
 
@@ -31,7 +32,58 @@ from .base import EmbeddingProvider
 _MAX_RETRIES = 3
 _BACKOFF_BASE_SECONDS = 0.5
 _REQUEST_TIMEOUT_SECONDS = 30.0
+DEFAULT_QWEN3_RETRIEVAL_INSTRUCTION = (
+    "Given a web search query, retrieve relevant passages that answer the query"
+)
 log = get_logger("embedding_provider")
+
+
+def is_instruction_aware_embedding_model(model: str) -> bool:
+    lowered = (model or "").strip().lower()
+    return "qwen3-embedding" in lowered or "qwen3_embedding" in lowered
+
+
+def format_embedding_query(
+    query: str,
+    *,
+    model: str,
+    instruction: str = DEFAULT_QWEN3_RETRIEVAL_INSTRUCTION,
+) -> str:
+    """Apply official Qwen3-Embedding query instruction prefix (`Instruct: ...\\nQuery:...`).
+
+    Documents must NEVER carry an instruction prefix. Non-instruction models
+    (such as BGE-M3) pass raw query text unchanged.
+    """
+    if not is_instruction_aware_embedding_model(model):
+        return query
+    task = (instruction or DEFAULT_QWEN3_RETRIEVAL_INSTRUCTION).strip()
+    if query.startswith("Instruct: ") and "\nQuery:" in query:
+        return query
+    return f"Instruct: {task}\nQuery:{query}"
+
+
+async def embed_documents_compat(embedder: Any, texts: list[str]) -> list[list[float]]:
+    method = getattr(embedder, "embed_documents", None)
+    if callable(method):
+        return await method(texts)
+    return await embedder.embed(texts)
+
+
+async def embed_queries_compat(
+    embedder: Any,
+    texts: list[str],
+    *,
+    instruction: str | None = None,
+) -> list[list[float]]:
+    method = getattr(embedder, "embed_queries", None)
+    if callable(method):
+        if instruction is not None:
+            try:
+                return await method(texts, instruction=instruction)
+            except TypeError:
+                return await method(texts)
+        return await method(texts)
+    return await embedder.embed(texts)
 
 
 async def _settle_reservation(reservation, input_tokens=None):
@@ -135,6 +187,14 @@ class StubEmbedder:
     async def embed(self, texts: list[str]) -> list[list[float]]:
         return [self._embed_one(t) for t in texts]
 
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return await self.embed(texts)
+
+    async def embed_queries(
+        self, texts: list[str], *, instruction: str | None = None
+    ) -> list[list[float]]:
+        return await self.embed(texts)
+
     def _embed_one(self, text: str) -> list[float]:
         acc = [0.0] * self.dim
         for token in jieba.lcut(text):
@@ -154,7 +214,7 @@ class StubEmbedder:
 
 
 class SiliconFlowEmbedder:
-    """SiliconFlow BGE-M3, OpenAI 兼容 POST {base_url}/embeddings。
+    """OpenAI 兼容 POST {base_url}/embeddings。
 
     批量 ≤32 一批; 429/5xx 指数退避重试 3 次; 响应按 data[].index 排序,
     保证返回向量与输入文本一一对应。
@@ -165,6 +225,7 @@ class SiliconFlowEmbedder:
     def __init__(self, settings: Settings) -> None:
         self.dim = settings.embedding_dim
         self._model = settings.embedding_model
+        self._instruction = settings.embedding_query_instruction
         self._url = settings.embedding_base_url.rstrip("/") + "/embeddings"
         self._headers = {"Authorization": f"Bearer {settings.embedding_api_key}"}
 
@@ -185,6 +246,18 @@ class SiliconFlowEmbedder:
                 vectors.extend([float(x) for x in item["embedding"]] for item in items)
         return vectors
 
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return await self.embed(texts)
+
+    async def embed_queries(
+        self, texts: list[str], *, instruction: str | None = None
+    ) -> list[list[float]]:
+        task = instruction if instruction is not None else self._instruction
+        formatted = [
+            format_embedding_query(text, model=self._model, instruction=task) for text in texts
+        ]
+        return await self.embed(formatted)
+
 
 class OllamaEmbedder:
     """Small serial batches sent to the configured Ollama embedding server."""
@@ -192,6 +265,7 @@ class OllamaEmbedder:
     def __init__(self, settings: Settings):
         self.dim = settings.embedding_dim
         self.model = settings.embedding_model
+        self._instruction = settings.embedding_query_instruction
         self.url = settings.ollama_embedding_url + "/api/embed"
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
@@ -219,6 +293,18 @@ class OllamaEmbedder:
                     raise ValueError("Unexpected Ollama embedding count, dimension or value")
                 vectors.extend(values)
         return vectors
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return await self.embed(texts)
+
+    async def embed_queries(
+        self, texts: list[str], *, instruction: str | None = None
+    ) -> list[list[float]]:
+        task = instruction if instruction is not None else self._instruction
+        formatted = [
+            format_embedding_query(text, model=self.model, instruction=task) for text in texts
+        ]
+        return await self.embed(formatted)
 
 
 def create_embedder(settings: Settings) -> EmbeddingProvider:

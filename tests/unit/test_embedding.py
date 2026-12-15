@@ -11,9 +11,11 @@ import pytest
 import xxhash
 from eduagents_core.config import Settings
 from eduagents_core.embedding.providers import (
+    DEFAULT_QWEN3_RETRIEVAL_INSTRUCTION,
     SiliconFlowEmbedder,
     StubEmbedder,
     create_embedder,
+    format_embedding_query,
 )
 from eduagents_core.embedding.rerankers import (
     SiliconFlowReranker,
@@ -142,9 +144,35 @@ async def test_ollama_embedding_keeps_batch_order_and_rejects_wrong_space(monkey
     vectors = await provider.embed(["1", "2", "3", "4", "5"])
     assert batches == [["1", "2", "3", "4"], ["5"]]
     assert [v[0] for v in vectors] == [1, 2, 3, 4, 5]
-    assert settings.retired_chunk_collection == "school" and settings.milvus_collection != "school"
+    assert settings.embedding_model == "qwen3-embedding:0.6b"
+    assert settings.milvus_collection == "school_ollama_qwen3_emb_06b_v1"
+    assert settings.retired_chunk_collection == "school"
     with pytest.raises(ValueError, match="dimension"):
         await provider.embed(["9"])
+
+
+async def test_qwen3_embedding_separates_query_instruction_from_raw_documents(monkeypatch):
+    settings = make_settings(embedding_mode="ollama", milvus_collection="course")
+    provider = create_embedder(settings)
+    recorded_inputs: list[list[str]] = []
+
+    def respond(request):
+        batch = json.loads(request.content)["input"]
+        recorded_inputs.append(batch)
+        return httpx.Response(200, json={"embeddings": [[0.25] * 1024 for _ in batch]})
+
+    factory = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: factory(transport=httpx.MockTransport(respond), **kw))
+
+    await provider.embed_documents(["第一章 导数\n导数是变化率"])
+    await provider.embed_queries(["导数的几何意义是什么？"])
+
+    assert recorded_inputs[0] == ["第一章 导数\n导数是变化率"]
+    assert recorded_inputs[1] == [
+        f"Instruct: {DEFAULT_QWEN3_RETRIEVAL_INSTRUCTION}\nQuery:导数的几何意义是什么？"
+    ]
+    # BGE-M3 or non-Qwen models must never receive Qwen3 query prefixes
+    assert format_embedding_query("导数", model="bge-m3:latest") == "导数"
 
 
 @pytest.mark.parametrize("resident", [4096, 2048, 0])

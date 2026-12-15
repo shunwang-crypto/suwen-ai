@@ -30,6 +30,7 @@ from weakref import WeakValueDictionary
 from ..config import Settings
 from ..education.prompts import load_prompt_bundle
 from ..embedding.base import EmbeddingProvider
+from ..embedding.providers import embed_queries_compat
 from ..logging import get_logger
 from ..vectorstore.base import VectorPoint
 
@@ -102,6 +103,7 @@ class AnswerCache:
         self._space = settings.embedding_mode if settings.embedding_mode == "stub" else hashlib.sha256(
             f"kb-source-review-v4:{load_prompt_bundle(settings.education_prompt_version).identity['sha256']}:"
             f"{settings.embedding_mode}:{settings.embedding_model}:"
+            f"{settings.embedding_query_instruction}:"
             f"{settings.embedding_dim}:{settings.standard_model}".encode()
         ).hexdigest()[:16]
         self._dim = settings.embedding_dim
@@ -199,7 +201,7 @@ class AnswerCache:
         embedder: EmbeddingProvider,
     ) -> CacheHit | None:
         # L2 语义命中: 同租户同库同版本 filter + 余弦阈值 + 数字/否定词复核
-        [vector] = await embedder.embed([normalize_query(query)])
+        [vector] = await embed_queries_compat(embedder, [normalize_query(query)])
         await self.ensure_ready()
         points = await self._milvus.search_dense(
             tenant_id, kb_id, vector, 3,
@@ -275,7 +277,7 @@ class AnswerCache:
                 ex=L1_TTL_SECONDS,
             )
         normalized = normalize_query(query)
-        [vector] = await embedder.embed([normalized])
+        [vector] = await embed_queries_compat(embedder, [normalized])
         await self.ensure_ready()
         # 同一租户、知识库版本和归一化问题使用相同 ID。
         point_id = str(

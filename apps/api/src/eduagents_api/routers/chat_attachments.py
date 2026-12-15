@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import tempfile
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from eduagents_core.parsing.base import ParsedDocument, ParseError
+from eduagents_core.parsing.base import ParsedDocument
 from eduagents_core.parsing.registry import get_parser
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from sqlalchemy import delete, func, select
@@ -92,22 +93,96 @@ def _render_document(parsed: ParsedDocument) -> str:
     return "\n\n".join(part for part in parts if part.strip()).strip()
 
 
+_SUBPROCESS_PARSE_CODE = """
+import asyncio
+import sys
+from pathlib import Path
+from eduagents_core.config import get_settings
+from eduagents_core.document_recognition import PdfRecognitionPolicy, recognize_pdf
+from eduagents_core.parsing.base import Element, ParsedDocument, ParseError
+from eduagents_core.parsing.registry import get_parser
+from eduagents_api.routers.chat_attachments import _render_document
+
+def _main() -> int:
+    path = Path(sys.argv[1])
+    suffix = sys.argv[2]
+    try:
+        if suffix == ".pdf":
+            settings = get_settings()
+            policy = PdfRecognitionPolicy.from_settings(settings)
+            if policy.mineru_api_url.strip() and policy.mineru_basic_enabled:
+                result = asyncio.run(
+                    recognize_pdf(
+                        path.read_bytes(),
+                        policy=policy,
+                        gateway=None,
+                        vision_model="",
+                        tenant_id="attachment",
+                        user_id="attachment",
+                    )
+                )
+                elements: list[Element] = []
+                for page in result.pages:
+                    if page.recognition_status != "ready":
+                        continue
+                    if page.elements:
+                        elements.extend(page.elements)
+                    elif page.markdown.strip():
+                        md_parser = get_parser(".md")
+                        tmp_md = path.with_suffix(".page.md")
+                        try:
+                            tmp_md.write_text(page.markdown, encoding="utf-8")
+                            sub = md_parser.parse(tmp_md)
+                            for el in sub.elements:
+                                elements.append(
+                                    Element(type=el.type, text=el.text, page=page.page_number, level=el.level)
+                                )
+                        finally:
+                            tmp_md.unlink(missing_ok=True)
+                if elements:
+                    text = _render_document(ParsedDocument(elements=elements, page_count=result.page_count))
+                    sys.stdout.buffer.write(text.encode("utf-8"))
+                    return 0
+        parsed = get_parser(suffix).parse(path)
+    except ParseError:
+        return 2
+    except Exception:
+        return 3
+    text = _render_document(parsed)
+    sys.stdout.buffer.write(text.encode("utf-8"))
+    return 0
+
+raise SystemExit(_main())
+"""
+
+
 async def extract_attachment_document(filename: str, data: bytes, max_chars: int) -> str:
-    """文档解析提取具名入口 (chat_attachments 与 error_imports 共用)。"""
+    """文档解析提取具名入口 (独立子进程隔离执行，不在 FastAPI 请求线程内直接解析文档)。"""
     suffix = Path(filename).suffix.lower()
-    parser = get_parser(suffix)
+    get_parser(suffix)
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(data)
         tmp_path = Path(tmp.name)
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        _SUBPROCESS_PARSE_CODE,
+        str(tmp_path),
+        suffix,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
     try:
-        parsed = await asyncio.wait_for(asyncio.to_thread(parser.parse, tmp_path), timeout=120)
+        stdout, _stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
     except TimeoutError:
+        proc.kill()
+        await proc.wait()
         raise HTTPException(status_code=408, detail="CHAT_ATTACHMENT_PARSE_TIMEOUT") from None
-    except ParseError as exc:
-        raise HTTPException(status_code=422, detail="CHAT_ATTACHMENT_PARSE_FAILED") from exc
     finally:
         tmp_path.unlink(missing_ok=True)
-    text = _render_document(parsed)
+    if proc.returncode != 0:
+        raise HTTPException(status_code=422, detail="CHAT_ATTACHMENT_PARSE_FAILED")
+    text = stdout.decode("utf-8", errors="replace").strip()
     if not text:
         raise HTTPException(status_code=422, detail="CHAT_ATTACHMENT_EMPTY_TEXT")
     if len(text) > max_chars:

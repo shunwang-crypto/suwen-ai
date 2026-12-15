@@ -18,6 +18,8 @@ ACTIVE_DOCUMENTS = (
     "docs/final-audit/test-report.md",
     "docs/final-audit/learning-index.md",
     "docs/final-audit/migration-and-rollback.md",
+    "docs/final-audit/server-migration-20261214.md",
+    "docs/final-audit/mineru-qwen3-upgrade-20261215.md",
 )
 
 _LINK_RE = re.compile(r"!?\[[^\]]*\]\(\s*(<[^>]+>|[^\s)]+)")

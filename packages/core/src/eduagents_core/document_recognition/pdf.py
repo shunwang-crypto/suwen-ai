@@ -10,6 +10,7 @@ from collections.abc import Iterable
 import pymupdf
 
 from .markdown import normalize_page_markdown
+from .mineru_client import MineruPageOutput, page_needs_basic_mode, parse_pdf_via_mineru_api
 from .types import (
     PdfExtractionMethod,
     PdfInspection,
@@ -18,7 +19,7 @@ from .types import (
     PdfRecognitionPolicy,
     PdfRecognitionResult,
 )
-from .vision import recognize_page_image
+from .vision import describe_page_chart, recognize_page_image
 
 
 def _safe_error_code(exc: BaseException) -> str:
@@ -103,6 +104,68 @@ def _selected_page_numbers(page_count: int, selected_pages: Iterable[int] | None
     return sorted(values)
 
 
+def _extract_lightweight_markdown(page: pymupdf.Page, fallback_text: str) -> str:
+    """Extract lightweight native Markdown while preserving font-size heading hierarchy."""
+    try:
+        text_dict = page.get_text("dict", sort=True)
+    except Exception:
+        return fallback_text
+    blocks = text_dict.get("blocks") or []
+    size_weights: Counter[float] = Counter()
+    parsed_blocks: list[list[tuple[float, str]]] = []
+    for block in blocks:
+        if block.get("type") != 0:
+            continue
+        block_lines: list[tuple[float, str]] = []
+        for line in block.get("lines") or []:
+            spans = line.get("spans") or []
+            parts: list[str] = []
+            span_weights: Counter[float] = Counter()
+            for span in spans:
+                txt = str(span.get("text") or "")
+                if not txt.strip():
+                    parts.append(txt)
+                    continue
+                parts.append(txt)
+                sz = round(float(span.get("size") or 0.0), 1)
+                n_chars = len(_visible_chars(txt))
+                if sz > 0 and n_chars > 0:
+                    size_weights[sz] += n_chars
+                    span_weights[sz] += n_chars
+            joined = "".join(parts).strip()
+            if joined:
+                line_size = span_weights.most_common(1)[0][0] if span_weights else 0.0
+                block_lines.append((line_size, joined))
+        if block_lines:
+            parsed_blocks.append(block_lines)
+    if not parsed_blocks or not size_weights:
+        return fallback_text
+
+    body_size = size_weights.most_common(1)[0][0]
+    rendered_blocks: list[str] = []
+    for block_lines in parsed_blocks:
+        rendered_lines: list[str] = []
+        for line_size, line_text in block_lines:
+            ratio = (line_size / body_size) if body_size > 0 else 1.0
+            is_heading_candidate = (
+                len(line_text) <= 120
+                and not line_text.endswith(("。", "；", "，", ".", ";", ","))
+                and ratio >= 1.15
+            )
+            if is_heading_candidate:
+                level = 1 if ratio >= 1.50 else 2 if ratio >= 1.22 else 3
+                prefix = "#" * level
+                cleaned = line_text.lstrip("#").strip()
+                if cleaned:
+                    rendered_lines.append(f"\n{prefix} {cleaned}\n")
+                    continue
+            rendered_lines.append(line_text)
+        block_md = "\n".join(rendered_lines).strip()
+        if block_md:
+            rendered_blocks.append(block_md)
+    return "\n\n".join(rendered_blocks).strip() or fallback_text
+
+
 def inspect_pdf(
     data: bytes,
     policy: PdfRecognitionPolicy,
@@ -172,6 +235,9 @@ def inspect_pdf(
                 drawing_count=drawing_count,
                 policy=policy,
             )
+            native_md = (
+                _extract_lightweight_markdown(page, text) if method == "native_text" else ""
+            )
             pages.append(
                 PdfPageInspection(
                     page_number=page_number,
@@ -185,6 +251,7 @@ def inspect_pdf(
                     image_area_ratio=image_ratio,
                     drawing_count=drawing_count,
                     warning_code=warning,
+                    native_markdown=native_md,
                 )
             )
         return PdfInspection(page_count=page_count, pages=tuple(pages))
@@ -237,89 +304,223 @@ async def recognize_pdf(
     inspection: PdfInspection | None = None,
     request_namespace: str = "",
 ) -> PdfRecognitionResult:
-    """Recognize selected pages with bounded, partial-failure semantics."""
+    """Recognize selected pages with tiered CPU parsing and bounded vision fallback.
+
+    Tiered routing:
+    - Plain native-text pages use lightweight text-layer extraction (0 model calls).
+    - Scanned, mixed, complex-table, or mathematical formula pages use MinerU 4.x
+      ONNX Basic mode via its isolated out-of-process HTTP service when configured.
+    - Vision API is no longer the default whole-page transcriber when MinerU Basic
+      succeeds; it is retained only as an on-demand supplement for complex charts
+      and as a fallback when MinerU is unavailable or fails on a page.
+    """
     if inspection is None:
         inspection = await asyncio.to_thread(
             inspect_pdf, data, policy, selected_pages=selected_pages
         )
-    visual_pages = [
-        page for page in inspection.pages if page.extraction_method in {"scanned", "mixed"}
+    basic_candidates = [
+        page
+        for page in inspection.pages
+        if page.extraction_method != "failed"
+        and page_needs_basic_mode(
+            extraction_method=page.extraction_method,
+            native_text=page.native_text,
+            image_count=page.image_count,
+            drawing_count=page.drawing_count,
+        )
     ]
-    if policy.max_vision_pages > 0 and len(visual_pages) > policy.max_vision_pages:
-        raise ValueError("PDF_VISION_PAGE_LIMIT_EXCEEDED")
+    use_mineru = bool(policy.mineru_api_url.strip() and policy.mineru_basic_enabled)
+    if not use_mineru:
+        visual_pages = [
+            page for page in inspection.pages if page.extraction_method in {"scanned", "mixed"}
+        ]
+        if policy.max_vision_pages > 0 and len(visual_pages) > policy.max_vision_pages:
+            raise ValueError("PDF_VISION_PAGE_LIMIT_EXCEEDED")
+
     semaphore = asyncio.Semaphore(max(1, policy.vision_concurrency))
     namespace = request_namespace or hashlib.sha256(data).hexdigest()
 
-    def page_request_id(page_number: int) -> str:
+    def page_request_id(page_number: int, prefix: str = "pdfocr") -> str:
         digest = hashlib.sha256(
             f"{tenant_id}\0{user_id}\0{namespace}\0{page_number}".encode()
         ).hexdigest()
-        return f"pdfocr-{digest[:56]}"
-
-    async def one(page: PdfPageInspection) -> PdfPageResult:
-        if page.extraction_method == "native_text":
-            markdown = normalize_page_markdown(
-                page.native_text, page.page_number, page.extraction_method
-            )
-            return PdfPageResult(
-                page_number=page.page_number,
-                extraction_method=page.extraction_method,
-                recognition_status="ready" if markdown else "failed",
-                markdown=markdown,
-                native_text_chars=page.native_text_chars,
-                image_count=page.image_count,
-                warning_code=page.warning_code,
-                error_code=None if markdown else "PDF_PAGE_EMPTY",
-            )
-        if page.extraction_method == "failed":
-            return PdfPageResult(
-                page_number=page.page_number,
-                extraction_method="failed",
-                recognition_status="failed",
-                native_text_chars=page.native_text_chars,
-                image_count=page.image_count,
-                warning_code=page.warning_code,
-                error_code=page.warning_code or "PDF_PAGE_EMPTY",
-            )
-        try:
-            async with semaphore:
-                image = await asyncio.to_thread(render_pdf_page, data, page.page_number, policy)
-                markdown = await recognize_page_image(
-                    gateway,
-                    image,
-                    page_number=page.page_number,
-                    extraction_method=page.extraction_method,
-                    vision_model=vision_model,
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    timeout_seconds=policy.page_timeout_seconds,
-                    request_id=page_request_id(page.page_number),
-                )
-            if not markdown:
-                raise ValueError("PDF_PAGE_EMPTY")
-            return PdfPageResult(
-                page_number=page.page_number,
-                extraction_method=page.extraction_method,
-                recognition_status="ready",
-                markdown=markdown,
-                native_text_chars=page.native_text_chars,
-                image_count=page.image_count,
-                vision_used=True,
-                warning_code=page.warning_code,
-            )
-        except Exception as exc:
-            return PdfPageResult(
-                page_number=page.page_number,
-                extraction_method=page.extraction_method,
-                recognition_status="failed",
-                native_text_chars=page.native_text_chars,
-                image_count=page.image_count,
-                vision_used=True,
-                warning_code=page.warning_code,
-                error_code=_safe_error_code(exc),
-            )
+        return f"{prefix}-{digest[:56]}"
 
     async def run() -> PdfRecognitionResult:
+        mineru_outputs: dict[int, MineruPageOutput] = {}
+        mineru_failed_code: str | None = None
+        if use_mineru and basic_candidates:
+            try:
+                mineru_outputs = await parse_pdf_via_mineru_api(
+                    data,
+                    api_url=policy.mineru_api_url,
+                    api_key=policy.mineru_api_key,
+                    pages=[page.page_number for page in basic_candidates],
+                    tier="basic",
+                    timeout_seconds=min(policy.mineru_timeout_seconds, policy.document_timeout_seconds),
+                )
+            except Exception as exc:  # noqa: BLE001 — fall back to vision / native
+                mineru_failed_code = _safe_error_code(exc)
+
+        # Count how many pages still require full-page vision fallback
+        vision_fallback_pages = [
+            page
+            for page in inspection.pages
+            if page.extraction_method in {"scanned", "mixed"}
+            and (
+                page.page_number not in mineru_outputs
+                or not mineru_outputs[page.page_number].elements
+            )
+        ]
+        if (
+            vision_fallback_pages
+            and policy.max_vision_pages > 0
+            and len(vision_fallback_pages) > policy.max_vision_pages
+        ):
+            raise ValueError("PDF_VISION_PAGE_LIMIT_EXCEEDED")
+
+        vision_budget_lock = asyncio.Lock()
+        vision_calls_made = 0
+
+        async def can_spend_vision() -> bool:
+            nonlocal vision_calls_made
+            async with vision_budget_lock:
+                if policy.max_vision_pages > 0 and vision_calls_made >= policy.max_vision_pages:
+                    return False
+                vision_calls_made += 1
+                return True
+
+        async def one(page: PdfPageInspection) -> PdfPageResult:
+            if page.extraction_method == "failed":
+                return PdfPageResult(
+                    page_number=page.page_number,
+                    extraction_method="failed",
+                    recognition_status="failed",
+                    native_text_chars=page.native_text_chars,
+                    image_count=page.image_count,
+                    warning_code=page.warning_code,
+                    error_code=page.warning_code or "PDF_PAGE_EMPTY",
+                )
+
+            mineru_page = mineru_outputs.get(page.page_number)
+            if mineru_page is not None and mineru_page.elements and mineru_page.markdown:
+                elements = list(mineru_page.elements)
+                markdown = mineru_page.markdown
+                vision_used = False
+                if (
+                    mineru_page.has_complex_visual
+                    and policy.vision_chart_supplement
+                    and vision_model
+                    and gateway is not None
+                    and await can_spend_vision()
+                ):
+                    try:
+                        async with semaphore:
+                            image = await asyncio.to_thread(
+                                render_pdf_page, data, page.page_number, policy
+                            )
+                            supplement = await describe_page_chart(
+                                gateway,
+                                image,
+                                page_number=page.page_number,
+                                vision_model=vision_model,
+                                tenant_id=tenant_id,
+                                user_id=user_id,
+                                timeout_seconds=policy.page_timeout_seconds,
+                                request_id=page_request_id(page.page_number, "pdfchart"),
+                            )
+                        if supplement:
+                            from ..parsing.base import Element
+
+                            note = f"[图表语义补充] {supplement}"
+                            elements.append(Element(type="paragraph", text=note, page=page.page_number))
+                            markdown = f"{markdown}\n\n{note}"
+                            vision_used = True
+                    except Exception:  # noqa: BLE001 — chart supplement is optional
+                        pass
+                return PdfPageResult(
+                    page_number=page.page_number,
+                    extraction_method=page.extraction_method,
+                    recognition_status="ready",
+                    markdown=markdown,
+                    elements=tuple(elements),
+                    native_text_chars=page.native_text_chars,
+                    image_count=page.image_count,
+                    vision_used=vision_used,
+                    mineru_used=True,
+                    parser_tier=mineru_page.tier,
+                    warning_code=page.warning_code,
+                )
+
+            if page.extraction_method == "native_text":
+                markdown = normalize_page_markdown(
+                    page.native_markdown or page.native_text,
+                    page.page_number,
+                    page.extraction_method,
+                )
+                return PdfPageResult(
+                    page_number=page.page_number,
+                    extraction_method=page.extraction_method,
+                    recognition_status="ready" if markdown else "failed",
+                    markdown=markdown,
+                    native_text_chars=page.native_text_chars,
+                    image_count=page.image_count,
+                    parser_tier="lightweight",
+                    warning_code=page.warning_code or mineru_failed_code,
+                    error_code=None if markdown else "PDF_PAGE_EMPTY",
+                )
+
+            # Fallback to platform vision transcription when MinerU is disabled or failed/empty
+            if gateway is None or not vision_model:
+                return PdfPageResult(
+                    page_number=page.page_number,
+                    extraction_method=page.extraction_method,
+                    recognition_status="failed",
+                    native_text_chars=page.native_text_chars,
+                    image_count=page.image_count,
+                    vision_used=False,
+                    warning_code=page.warning_code,
+                    error_code=mineru_failed_code or "PDF_VISION_MODEL_UNAVAILABLE",
+                )
+            try:
+                async with semaphore:
+                    image = await asyncio.to_thread(render_pdf_page, data, page.page_number, policy)
+                    markdown = await recognize_page_image(
+                        gateway,
+                        image,
+                        page_number=page.page_number,
+                        extraction_method=page.extraction_method,
+                        vision_model=vision_model,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        timeout_seconds=policy.page_timeout_seconds,
+                        request_id=page_request_id(page.page_number),
+                    )
+                if not markdown:
+                    raise ValueError("PDF_PAGE_EMPTY")
+                return PdfPageResult(
+                    page_number=page.page_number,
+                    extraction_method=page.extraction_method,
+                    recognition_status="ready",
+                    markdown=markdown,
+                    native_text_chars=page.native_text_chars,
+                    image_count=page.image_count,
+                    vision_used=True,
+                    parser_tier="vision_fallback",
+                    warning_code=page.warning_code,
+                )
+            except Exception as exc:
+                return PdfPageResult(
+                    page_number=page.page_number,
+                    extraction_method=page.extraction_method,
+                    recognition_status="failed",
+                    native_text_chars=page.native_text_chars,
+                    image_count=page.image_count,
+                    vision_used=True,
+                    warning_code=page.warning_code,
+                    error_code=_safe_error_code(exc),
+                )
+
         pages = tuple(await asyncio.gather(*(one(page) for page in inspection.pages)))
         failed = [str(page.page_number) for page in pages if page.recognition_status == "failed"]
         warnings = (f"PDF_PARTIAL_PAGE_FAILURE:{','.join(failed)}",) if failed else ()

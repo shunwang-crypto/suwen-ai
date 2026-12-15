@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlparse
@@ -423,21 +424,42 @@ class Settings(BaseSettings):
     tavily_api_key: str = ""
 
     # --- embeddings / rerank (M2) ---
-    # stub: 离线确定性向量。live: SiliconFlow。ollama: 本地 BGE-M3。
+    # stub: 离线确定性向量。live: OpenAI兼容端点。ollama: 本地 qwen3-embedding:0.6b (1024维)。
     embedding_mode: Literal["live", "stub", "ollama"] = "stub"
     embedding_api_key: str = ""
     embedding_base_url: str = "https://api.siliconflow.cn/v1"
-    embedding_model: str = "BAAI/bge-m3"
+    embedding_model: str = "Qwen/Qwen3-Embedding-0.6B"
     embedding_dim: int = Field(default=1024, ge=1)
+    embedding_query_instruction: str = (
+        "Given a web search query, retrieve relevant passages that answer the query"
+    )
+    ollama_embedding_model: str = "qwen3-embedding:0.6b"
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_embedding_base_url: str = ""
     ollama_embedding_require_gpu: bool | None = None
     ollama_chat_model: str = ""
     ollama_require_gpu: bool = False
 
+    # --- MinerU out-of-process document parsing service ---
+    mineru_api_url: str = ""
+    mineru_api_key: str = ""
+    mineru_basic_enabled: bool = True
+    mineru_timeout_seconds: float = Field(default=240.0, gt=0)
+    pdf_vision_chart_supplement: bool = False
+
     @property
     def ollama_embedding_url(self) -> str:
         return (self.ollama_embedding_base_url or self.ollama_base_url).rstrip("/")
+
+    @property
+    def ollama_collection_suffix(self) -> str:
+        model_tag = (self.ollama_embedding_model or "").strip().lower()
+        if "bge-m3" in model_tag or "bge_m3" in model_tag:
+            return "_ollama_bge_m3_v1"
+        if "qwen3-embedding:0.6b" in model_tag or "qwen3_embedding" in model_tag:
+            return "_ollama_qwen3_emb_06b_v1"
+        slug = re.sub(r"[^a-z0-9]+", "_", model_tag).strip("_") or "default"
+        return f"_ollama_{slug}_v1"
 
     @property
     def vector_collection(self) -> str:
@@ -448,9 +470,14 @@ class Settings(BaseSettings):
         if self.vector_store_backend == "milvus" and self.milvus_retired_collection:
             return self.milvus_retired_collection
         if self.embedding_mode == "ollama":
-            retired = self.vector_collection.removesuffix("_ollama_bge_m3_v1")
-            if retired != self.vector_collection:
-                return retired
+            for suffix in (
+                self.ollama_collection_suffix,
+                "_ollama_qwen3_emb_06b_v1",
+                "_ollama_bge_m3_v1",
+            ):
+                retired = self.vector_collection.removesuffix(suffix)
+                if retired != self.vector_collection:
+                    return retired
         return None
 
     @model_validator(mode="after")
@@ -477,12 +504,22 @@ class Settings(BaseSettings):
                 setattr(self, f"{tier}_enable_thinking", None)
         if self.embedding_mode == "ollama":
             # A different embedding space needs its own index even at the same dimension.
-            self.embedding_model = "bge-m3:latest"
+            if self.embedding_model and self.embedding_model not in {
+                "Qwen/Qwen3-Embedding-0.6B",
+                "BAAI/bge-m3",
+            }:
+                self.ollama_embedding_model = self.embedding_model
+            self.embedding_model = self.ollama_embedding_model
             self.embedding_dim = 1024
-            suffix = "_ollama_bge_m3_v1"
+            suffix = self.ollama_collection_suffix
+            known_suffixes = (
+                suffix,
+                "_ollama_qwen3_emb_06b_v1",
+                "_ollama_bge_m3_v1",
+            )
             for field in ("qdrant_collection", "milvus_collection"):
                 collection = getattr(self, field)
-                if not collection.endswith(suffix):
+                if not any(collection.endswith(s) for s in known_suffixes):
                     setattr(self, field, collection + suffix)
         return self
 

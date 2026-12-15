@@ -5,6 +5,7 @@ import time
 
 from eduagents_core.config import Settings
 from eduagents_core.embedding.base import EmbeddingProvider, Reranker, SparseEncoder
+from eduagents_core.embedding.providers import embed_queries_compat
 from eduagents_core.logging import get_logger
 from eduagents_core.retrieval.base import RetrievalResult, RetrievedChunk, rrf_fuse
 from eduagents_core.retrieval.evidence import select_evidence
@@ -96,7 +97,7 @@ class RetrievalService:
 
         async def dense():
             started = time.monotonic()
-            vector = (await self._embedder.embed([query]))[0]
+            vector = (await embed_queries_compat(self._embedder, [query]))[0]
             timings["embedding"] = (time.monotonic() - started) * 1000
             started = time.monotonic()
             hits = await validated_search(lambda limit: self._store.search_dense(tenant_id, kb_ids, vector, limit))

@@ -338,7 +338,13 @@ WORKER_MAX_JOBS=1
 
 ~~~bash
 docker compose -p suwen-ai-embedding -f compose.embedding.yml up -d --wait
-docker compose -p suwen-ai-embedding -f compose.embedding.yml exec ollama ollama pull bge-m3:latest
+docker compose -p suwen-ai-embedding -f compose.embedding.yml exec ollama ollama pull qwen3-embedding:0.6b
+~~~
+
+独立 PDF 结构化解析服务（`MinerU 4.x` ONNX Basic，纯 CPU 无 GPU 依赖）使用 `compose.mineru.yml` 启动：
+
+~~~bash
+docker compose -p suwen-ai-mineru -f compose.mineru.yml up -d --build
 ~~~
 
 服务默认绑定服务器回环地址 11434。应用端可以通过 SSH 转发连接。
@@ -564,7 +570,7 @@ make migrate-legacy
 否则包含输出预留；请求本身超过TPM预留会拒绝。Redis使用自身时间原子领取一分钟配额和并发lease，
 实际usage校正估算，取消/异常结束释放lease，缺usage保留估算。API/Worker启动均初始化此协调器。
 Ollama Embedding 与远端 Embedding/Rerank 都经过同一尝试边界，模型规则须使用实际模型名
-（默认本地为 `bge-m3:latest`）。响应JSON解析失败或冷却通知失败也执行结算；冷却失败记录错误，
+（默认本地为 `qwen3-embedding:0.6b`）。响应JSON解析失败或冷却通知失败也执行结算；冷却失败记录错误，
 保留供应商原错误。结算独立任务最多5秒，首个取消等待有限清理后传播，二次取消可立即返回，
 清理任务仍在自身期限内结束；进程崩溃或Redis不可用时最终依赖lease过期。
 流式请求使用一个绝对截止时间，每次读取增量在当前Task中绑定期限，避免代际检查切换Task后

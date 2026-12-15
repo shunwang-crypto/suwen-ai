@@ -506,7 +506,7 @@ async def execute_plan(
     validate_execute_budget(plan, max_cost_cny)
     if not plan.candidates:
         return 0
-    from eduagents_core.embedding.providers import create_embedder
+    from eduagents_core.embedding.providers import create_embedder, embed_documents_compat
 
     embedder = create_embedder(settings)
     store = _store(settings)
@@ -517,7 +517,7 @@ async def execute_plan(
     async def write_batch(batch: tuple[RepairCandidate, ...]) -> None:
         async with semaphore:
             texts = [embedding_text(candidate) for candidate in batch]
-            dense = await embedder.embed(texts)
+            dense = await embed_documents_compat(embedder, texts)
             if len(dense) != len(batch):
                 raise RepairContractError("EMBEDDING_RESULT_COUNT_MISMATCH")
             points: list[VectorPoint] = []

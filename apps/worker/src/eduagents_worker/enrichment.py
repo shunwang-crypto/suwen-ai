@@ -124,7 +124,7 @@ async def enrich_document(
     """
     from eduagents_api.db import tenant_session
     from eduagents_api.models import Chunk, Document, KcEdge, KnowledgeBase, KnowledgeComponent
-    from eduagents_core.embedding.providers import create_embedder
+    from eduagents_core.embedding.providers import create_embedder, embed_documents_compat
     from eduagents_core.kc import (
         KcEntry,
         KcNormalizer,
@@ -585,7 +585,7 @@ async def enrich_document(
                 return f"{prefix_text}{child['heading_path']}\n{child['text']}"
 
             texts = [embedding_text(child) for child in enriched]
-            vectors = await embedder.embed(texts)
+            vectors = await embed_documents_compat(embedder, texts)
             store = create_vector_store(settings)
             points = [
                 VectorPoint(

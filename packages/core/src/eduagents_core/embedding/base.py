@@ -4,12 +4,16 @@ from typing import Protocol
 
 
 class EmbeddingProvider(Protocol):
-    """dense 向量提供者。live=SiliconFlow BGE-M3; stub=确定性哈希向量 (dev/CI)。
+    """dense 向量提供者。ollama=本地 qwen3-embedding:0.6b; live=OpenAI 兼容端点; stub=确定性哈希向量。
     实现见 embedding/providers.py, 按 settings.embedding_mode 由工厂选择。"""
 
     dim: int
 
     async def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]: ...
+
+    async def embed_queries(self, texts: list[str]) -> list[list[float]]: ...
 
 
 class SparseEncoder(Protocol):

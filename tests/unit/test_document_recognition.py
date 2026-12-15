@@ -297,3 +297,152 @@ def test_disguised_and_damaged_pdf_are_rejected_with_stable_codes():
         inspect_pdf(b"not a pdf", _policy())
     with pytest.raises(ValueError, match="PDF_DAMAGED"):
         inspect_pdf(b"%PDF-broken", _policy())
+
+
+@pytest.mark.asyncio
+async def test_mineru_basic_parses_complex_pages_without_default_vision_and_falls_back_on_error(monkeypatch):
+    import io
+    import json
+    import zipfile
+
+    import httpx
+    from eduagents_core.document_recognition import mineru_client
+
+    structured_payload = {
+        "pages": [
+            {
+                "page_idx": 1,
+                "blocks": [
+                    {"type": "paragraph_title", "level": 2, "content": "2.1 矩阵与表格"},
+                    {"type": "table", "content": "| A | B |\n| --- | --- |\n| 1 | 2 |"},
+                    {"type": "equation", "content": "\\sum_{i=1}^{n} x_i"},
+                ],
+            }
+        ],
+        "extensions": {"mineru": {"tier": "basic", "parse_mode": "ocr"}},
+    }
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        zf.writestr("structured_content.json", json.dumps(structured_payload, ensure_ascii=False))
+    zip_bytes = zip_buf.getvalue()
+    mineru_calls = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        mineru_calls.append((request.method, request.url.path, request.content))
+        if request.method == "POST" and request.url.path == "/v1/tasks":
+            body = json.loads(request.content)
+            return httpx.Response(
+                202,
+                json={
+                    "task_id": "job_test_1",
+                    "status": "waiting-file",
+                    "files": [
+                        {
+                            "file_id": "file_1",
+                            "file_name": body["files"][0]["file_name"],
+                            "status": "waiting-file",
+                            "upload": {"url": "http://mineru.local/v1/tasks/job_test_1/uploads/file_1"},
+                        }
+                    ],
+                },
+            )
+        if request.method == "PUT":
+            return httpx.Response(200, json={"status": "pending"})
+        if request.method == "GET" and request.url.path == "/v1/tasks/job_test_1":
+            return httpx.Response(
+                200,
+                json={
+                    "task_id": "job_test_1",
+                    "status": "completed",
+                    "files": [{"file_id": "file_1", "status": "completed", "result_url": "/v1/files/file_1/content"}],
+                },
+            )
+        if request.method == "GET" and request.url.path == "/v1/files/file_1/content":
+            return httpx.Response(200, content=zip_bytes)
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        mineru_client.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(respond), **kw),
+    )
+
+    # Page 1 is plain native text (lightweight path); Page 2 is scanned (routed to MinerU Basic)
+    gateway = FakeVisionGateway([])
+    result = await recognize_pdf(
+        _pdf("native", "scanned"),
+        policy=_policy(mineru_api_url="http://mineru.local", max_vision_pages=1),
+        gateway=gateway,
+        vision_model="fake-vision",
+        tenant_id="tenant",
+        user_id="user",
+    )
+
+    # Zero vision API calls made because page 1 used lightweight native text and page 2 used MinerU Basic
+    assert gateway.requests == []
+    assert result.pages[0].mineru_used is False
+    assert result.pages[0].parser_tier == "lightweight"
+    assert result.pages[1].mineru_used is True
+    assert result.pages[1].parser_tier == "basic"
+    assert result.pages[1].vision_used is False
+    assert [el.type for el in result.pages[1].elements] == ["heading", "table", "formula"]
+    assert all(el.page == 2 for el in result.pages[1].elements)
+    # Verify only page 2 was sent in page_range to MinerU
+    post_payload = json.loads(mineru_calls[0][2])
+    assert post_payload["files"][0]["page_range"] == "2"
+
+    # When MinerU service fails, vision fallback activates seamlessly
+    def broken_respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"error": "unavailable"})
+
+    monkeypatch.setattr(
+        mineru_client.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(broken_respond), **kw),
+    )
+    fallback_gateway = FakeVisionGateway(["## 视觉兜底识别成功"])
+    fallback_result = await recognize_pdf(
+        _pdf("native", "scanned"),
+        policy=_policy(mineru_api_url="http://mineru.local", max_vision_pages=1),
+        gateway=fallback_gateway,
+        vision_model="fake-vision",
+        tenant_id="tenant",
+        user_id="user",
+    )
+    assert len(fallback_gateway.requests) == 1
+    assert fallback_result.pages[1].vision_used is True
+    assert fallback_result.pages[1].mineru_used is False
+    assert "视觉兜底识别成功" in fallback_result.markdown
+
+
+@pytest.mark.asyncio
+async def test_lightweight_native_pdf_preserves_font_size_heading_hierarchy():
+    doc = pymupdf.open()
+    page = doc.new_page(width=500, height=700)
+    page.insert_text((40, 80), "Chapter 1 Differential Calculus", fontsize=18)
+    page.insert_text((40, 115), "1.1 Critical Points and Monotonicity", fontsize=14)
+    page.insert_textbox(
+        pymupdf.Rect(40, 140, 460, 520),
+        (
+            "Let f be continuous on [a, b] and differentiable on (a, b). "
+            "If the first derivative remains strictly positive on (a, b), then f is strictly increasing. "
+        )
+        * 6,
+        fontsize=11,
+    )
+    data = doc.tobytes()
+    doc.close()
+
+    result = await recognize_pdf(
+        data,
+        policy=_policy(mineru_api_url="http://mineru.local"),
+        gateway=FakeVisionGateway([]),
+        vision_model="",
+        tenant_id="tenant",
+        user_id="user",
+    )
+    assert result.pages[0].parser_tier == "lightweight"
+    assert result.pages[0].mineru_used is False
+    assert "# Chapter 1 Differential Calculus" in result.markdown
+    assert "## 1.1 Critical Points and Monotonicity" in result.markdown

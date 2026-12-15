@@ -110,8 +110,9 @@ BKT。Explain-back 只写 observation-only 反馈记录；对话反思和辅导�
 | 组件 | 职责 | 当前边界 |
 |---|---|---|
 | Next.js Web | 学生、教师、管理员界面和同源 API 访问 | 不保存权威业务状态 |
-| FastAPI API | 鉴权、邮箱所有权验证、权限、状态机、SSE、事务和业务契约 | 同步请求不承担长耗时摄取；邮件统一经 EmailSender |
-| ARQ Worker | 文档摄取、题目识别、导出、清理、报告等异步任务 | 本地开发时与 API 分进程启动；知识增强 claim 同时保存 `enrich_job_id` 与 `Document.version`，旧版本任务不能回写新分块/KC或提交终态 |
+| FastAPI API | 鉴权、邮箱所有权验证、权限、状态机、SSE、事务和业务契约 | 同步请求不承担长耗时摄取，聊天附件也在独立子进程解析，不在请求线程直接解析文档 |
+| ARQ Worker | 文档摄取、题目识别、导出、清理、报告等异步任务 | 与 API 分进程启动；知识增强 claim 同时保存 `enrich_job_id` 与 `Document.version`，旧版本任务不能回写新分块/KC或提交终态 |
+| MinerU Basic 服务 | 扫描件、复杂表格、数学公式 PDF 页面的独立受限结构化解析容器 | ARM64/x86 ONNX CPU Basic 模式（无 GPU 默认依赖）；普通文字页走轻量路径，视觉模型仅作图表补充与失败兜底 |
 | PostgreSQL | 关系数据、状态机、审计、RLS、多租户 | migration 使用独立高权限连接 |
 | Redis | 限流、预算、缓存、任务队列、虚拟时钟 | 不是长期事实存储 |
 | Milvus | 文档 Dense、原生 BM25 全文检索和独立答案缓存向量 | HNSW 使用 COSINE；BM25 Function + Jieba Analyzer + SPARSE_INVERTED_INDEX/BM25；两路均带租户和知识库过滤 |
@@ -174,18 +175,22 @@ tenant/KB/doc、子块原文、embedding 状态和发布代际。Dense/BM25 候�
 
 ~~~mermaid
 flowchart LR
-    CHILD[父子分块中的子块] --> EMB[BGE-M3 Dense]
+    CHILD["父子分块中的子块 (无前缀原文)"] --> EMB["Qwen3-Embedding 0.6B Dense (1024维)"]
     CHILD --> TEXT[heading_path + 子块原文]
     EMB --> HNSW[HNSW / COSINE]
     TEXT --> FUNC[Jieba Analyzer + BM25 Function]
     FUNC --> IDX[SPARSE_INVERTED_INDEX / BM25]
-    Q[原始 Query] --> QE[BGE-M3 Query Embedding]
+    Q[原始 Query] --> QE["Qwen3-Embedding 0.6B Query (带官方检索指令)"]
     Q --> IDX
     QE --> HNSW
     HNSW --> RRF[RRF]
     IDX --> RRF
     RRF --> RERANK[现有 Rerank / 引文选择 / final_k]
 ~~~
+
+默认本地/服务器 Embedding 统一采用 Ollama `qwen3-embedding:0.6b`（1024 维），严格区分
+Document 编码（原始文本无前缀）与 Query 编码（`Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:<query>`），
+并在 RAG 集合名、语义答案缓存空间及 LearnerMemory 命名空间同步隔离向量模型版本，禁止跨模型混用旧向量。
 
 之前的 Milvus 稀疏路径由 Python 用固定 avgdl=512 编码 TF/长度近似，并以 IP 排序，
 没有真实语料 IDF。现在入库只写 Dense、原始检索文本和 payload，Milvus Function 生成

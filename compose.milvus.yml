@@ -16,7 +16,6 @@ services:
       - '127.0.0.1:${MILVUS_PORT:-19530}:19530'
     volumes:
       - milvus_data:/var/lib/milvus
-    mem_limit: ${MILVUS_MEMORY_LIMIT:-4g}
     healthcheck:
       test: [CMD, curl, -f, 'http://127.0.0.1:9091/healthz']
       start_period: 30s
@@ -29,6 +28,8 @@ configs:
     content: |
       listen-client-urls: http://127.0.0.1:2379
       advertise-client-urls: http://127.0.0.1:2379
+      heartbeat-interval: 1
+      election-timeout: 5
       quota-backend-bytes: 4294967296
       auto-compaction-mode: revision
       auto-compaction-retention: '1000'

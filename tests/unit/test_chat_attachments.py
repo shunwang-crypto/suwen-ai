@@ -2,7 +2,11 @@ from types import SimpleNamespace
 
 import pytest
 from eduagents_api.routers.chat import _document_excerpts
-from eduagents_api.routers.chat_attachments import _render_document, validate_attachment_file
+from eduagents_api.routers.chat_attachments import (
+    _render_document,
+    extract_attachment_document,
+    validate_attachment_file,
+)
 from eduagents_core.gateway.base import message_text
 from eduagents_core.parsing.base import Element, ParsedDocument
 from fastapi import HTTPException
@@ -58,3 +62,24 @@ def test_message_text_omits_image_data_urls():
         },
     ]
     assert message_text(content) == "请分析图片"
+
+
+@pytest.mark.asyncio
+async def test_extract_attachment_document_parses_pdf_in_isolated_subprocess():
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=500)
+    page.insert_text((36, 80), "Chapter 2 Linear Systems", fontsize=18)
+    page.insert_textbox(
+        pymupdf.Rect(36, 115, 360, 420),
+        "Gaussian elimination reduces a matrix to row echelon form. " * 6,
+        fontsize=11,
+    )
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    extracted = await extract_attachment_document("handout.pdf", pdf_bytes, max_chars=20_000)
+    assert "[第 1 页]" in extracted
+    assert "Chapter 2 Linear Systems" in extracted
+    assert "Gaussian elimination" in extracted

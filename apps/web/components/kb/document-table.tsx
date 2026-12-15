@@ -182,6 +182,11 @@ export function DocumentTable({
                         扫描识别
                       </span>
                     )}
+                    {doc.parse_backend === "pdf-mineru" && (
+                      <span className="shrink-0 rounded-full bg-indigo-50 px-1.5 py-0.5 text-caption font-medium text-indigo-700">
+                        结构化解析
+                      </span>
+                    )}
                     {doc.parse_backend === "pdf-mixed" && (
                       <span className="shrink-0 rounded-full bg-amber-50 px-1.5 py-0.5 text-caption font-medium text-amber-700">
                         混合 PDF

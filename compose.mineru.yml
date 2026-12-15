@@ -1,0 +1,36 @@
+services:
+  mineru:
+    image: suwen-ai-mineru:4.4.6
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.mineru
+    ipc: host
+    restart: unless-stopped
+    environment:
+      MINERU_HOME: /mineru-home
+      MINERU_MODEL_SMALL_BACKEND: onnx
+      OMP_NUM_THREADS: ${MINERU_OMP_NUM_THREADS:-2}
+      MKL_NUM_THREADS: ${MINERU_OMP_NUM_THREADS:-2}
+      OPENBLAS_NUM_THREADS: ${MINERU_OMP_NUM_THREADS:-2}
+    command:
+      - sh
+      - -ec
+      - |
+        mkdir -p /mineru-home/models
+        if [ ! -f /mineru-home/config.yaml ]; then
+          printf 'model:\n  base_dir: /mineru-home/models\n  source: auto\n  small_backend: onnx\n  onnx_device: cpu\n' > /mineru-home/config.yaml
+        fi
+        exec nice -n 10 mineru-kit api-server --host 0.0.0.0 --port 18600 --tier basic --concurrency 1 --disable-image-analysis
+    ports:
+      - '127.0.0.1:${MINERU_PORT:-18600}:18600'
+    volumes:
+      - mineru_home:/mineru-home
+    healthcheck:
+      test: [CMD, curl, -fsS, 'http://127.0.0.1:18600/v1/health']
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+volumes:
+  mineru_home:

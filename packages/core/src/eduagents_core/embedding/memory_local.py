@@ -18,3 +18,9 @@ class LocalMemoryEmbedder:
     async def embed(self, texts):
         async with self.slots:
             return await asyncio.to_thread(lambda: [vector.tolist() for vector in self.model.embed(texts)])
+
+    async def embed_documents(self, texts):
+        return await self.embed(texts)
+
+    async def embed_queries(self, texts, *, instruction=None):
+        return await self.embed(texts)

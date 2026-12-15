@@ -14,6 +14,7 @@ from eduagents_core.education.memory import (
     latest_observations,
     recall,
 )
+from eduagents_core.embedding.providers import embed_documents_compat, embed_queries_compat
 from eduagents_core.logging import get_logger
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.orm import undefer
@@ -45,6 +46,7 @@ async def create_learner_memory(settings: Settings, embedder=None) -> LearnerMem
     embedding_namespace = repr((
         settings.memory_semantic_mode, settings.embedding_mode, settings.embedding_model,
         settings.embedding_dim, settings.ollama_embedding_url, settings.embedding_base_url,
+        settings.embedding_query_instruction,
         getattr(embedder, "model_name", ""),
     ))
     return LearnerMemoryService(
@@ -222,10 +224,13 @@ class LearnerMemoryService:
         return isinstance(vector, (list, tuple)) and bool(vector) and all(
             type(v) in (int, float) and math.isfinite(v) for v in vector)
 
-    async def embed_texts(self, texts):
+    async def embed_texts(self, texts, *, is_query: bool = False):
         async with asyncio.timeout(self.timeout):
             async with self._embedding_slots:
-                vectors = await self.embedder.embed(texts)
+                if is_query:
+                    vectors = await embed_queries_compat(self.embedder, texts)
+                else:
+                    vectors = await embed_documents_compat(self.embedder, texts)
                 if len(vectors) != len(texts) or not all(self.valid_vector(v) for v in vectors):
                     raise ValueError("Invalid learner memory embeddings")
                 return vectors
@@ -321,7 +326,7 @@ class LearnerMemoryService:
         query_vector = None
         try:
             async with asyncio.timeout(self.timeout):
-                [query_vector] = await self.embed_texts([query])
+                [query_vector] = await self.embed_texts([query], is_query=True)
                 for item in repairs:
                     await self.precompute_memory(tid, uid, item["id"], item["revision"])
                 if repairs:
