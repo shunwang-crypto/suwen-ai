@@ -244,3 +244,86 @@ UUID 命名集合。结果为 **26 passed、0 skipped、18 warnings，120.96 秒
 没有重新测量完整教材质量或后台并发性能；固定 MinerU 公共 API 无结果删除接口，
 远程取消不等于删除历史解析结果。旧 BGE 权重及集合已删除且没有备份，不存在旧向量回滚；
 若将来切换模型，必须建立新版本集合并重新编码。本次未替换 Ollama。
+
+## 六、同一用户新增 AI Agent 教材后的真实试用
+
+2026-12-15（Asia/Shanghai）。用户选择优先补充“AI Agent 应用开发”，沿用服务器唯一用户，
+没有新建账号、删除原教材、修改业务源码或调用付费模型。
+
+通过正式 `POST /api/kb/{kb_id}/documents?enrichment=headings` 上传 7 份 Markdown，
+ARQ 使用已有结构化解析、父子分块、Qwen Document Embedding、Milvus 原生 BM25 与版本发布链路。
+其中 6 份来自 Harness `dsh-v0.2.2-rc.2` 的官方中文资料，固定上游 Commit
+`ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c`，与项目 SDK `0.2.2rc2` 对应：Python SDK、工具、
+会话、Conversation 组装、Compaction、Agent 生命周期；另一份为当前项目工程架构说明。
+新增原文件合计 203539 字节，源地址及 SHA256 保存在私有 `sources.json`。
+
+| 实际数据 | 上传前 | 上传后 |
+| --- | --- | --- |
+| 当前用户全部文档 | 25 | 32 |
+| AI Agent 课程文档 | 4 | 11，全部 ready / published_version=1 |
+| AI Agent 课程有效子块 | 16 | 354 |
+| PG 全部父子块 | 5055 | 5510 |
+| Milvus 实际教材点数 | 3428 | 3766 |
+| AI Agent kb_version | 1 | 8 |
+
+Milvus 点数来自完整 ID/Scope/Payload/Dense 扫描，与 PG 当前已发布子块 ID 集合完全相等。
+`get_collection_stats` 在本次观察时仍返回 3428，不能拿延迟更新的统计条数判断新增向量丢失。
+原有 3428 点完整指纹仍为 `f4e29950218d8b5efdb9f176fc38b15f6872e43dc1e152da00dd367ead9b4dbb`，
+没有重新编码旧教材；独立答案缓存 2 点的指纹也未改变。实际向量审计和就绪检查均为 ok，
+缺失、多余、错误租户及文档不一致均为 0。用户仍为 1 个，正式计划 1 个，Harness 会话 14 个，
+LearnerInsight 0 条。
+
+### 试用条件与检索结果
+
+选取 8 个原有资料问题、14 个新增 API/机制细节问题。每题标注一个指定文档和一段能够支持
+关键事实的原文。上传前后使用同一组 22 题、同一 Qwen 模型、candidate_k=64、final_k=8，
+关闭 Rerank 与 local evidence，分别执行 Dense-only、BM25-only、RRF。每条路径重复三轮，
+轮换路径顺序；每路径先执行一次不计时预热。每阶段 198 次检索，每路径延迟样本 n=66；
+质量结果只取第一轮的 22 个不同问题，不将重复执行当成额外评测题。
+
+| 路径 | 原有8题指定原文 Hit@8 前→后 | 新增14题指定原文 Hit@8 前→后 | 原有题 MRR@8 前→后 | 新增题 MRR@8 后 | P50/P95 ms 前→后 |
+| --- | --- | --- | --- | --- | --- |
+| Dense-only | 8/8 → 8/8 | 0/14 → 14/14 | 0.8750 → 0.7750 | 0.7585 | 182.54/212.55 → 188.76/218.23 |
+| BM25-only | 8/8 → 8/8 | 0/14 → 13/14 | 0.8542 → 0.8542 | 0.8089 | 18.77/21.02 → 24.42/26.20 |
+| RRF | 8/8 → 8/8 | 0/14 → 14/14 | 0.9375 → 0.9375 | 0.7917 | 192.44/227.26 → 208.34/242.01 |
+
+全部 396 次检索无请求/路由错误，无返回范围错误。上传后另有 3 项错误租户、未授权查看者、
+错误知识库负例通过。真实 HTTP 检索调试接口 3 次为 200，各打开前两个引用，共 6 次均为 200；
+对已发布 SDK 文档再次上传，返回原 Document ID 和原 version，未产生重复文档。
+
+新题上传前的 0/14 表示指定新资料尚未存在，不等于旧系统一定无法回答这些问题。
+此处的 Hit/MRR 是指定文档中已标注原文的命中指标，没有完整相关 Chunk 标注，不计算
+Recall/nDCG，也不能当作最终模型回答准确率。共有多份资料可能支持同一答案，旧指定原文
+排序后移不必然表示最终答案质量下降。本次没有生成付费聊天回答。
+
+### 实际失败与排序变化
+
+- `new04`：“工具取消是否能硬终止同一个进程里的工具代码？” 指定英文原文为
+  `cannot hard-kill same-process code`。BM25 将指定原文排在稀疏候选第 34，指定文档首次排第 9，
+  超出 Top-8；Dense 原文排第 7，RRF 融合后排第 3。中文提问与英文 JSDoc 的词项差异是本例
+  需要继续评测的因素，不能据此断言所有中文技术问题都需要同一种处理。
+- `old01` 的原“同一个调用 ID”证据在 Dense 中由第 1 后移至第 5，Dense 原有题 MRR 下降；
+  RRF 原有题 MRR 保持 0.9375。新增资料扩大覆盖，也会增加相似候选的竞争。
+- RRF P50 在本轮观察中由 192.44 增至 208.34 ms。服务器为同一 4 核 ARM64 CPU、无 GPU，
+  仍运行其他服务；这是预热和重复查询条件下的观察值，不是隔离负载下的因果性能结论。
+
+数据库各新增文档 created_at 至最后 updated_at 的批次跨度为 192.88 秒，包含排队、解析、
+Embedding 与发布，不是纯 Embedding 时间。上传控制会话期间发生中断，ARQ 继续完成全部
+7 份入库；完整后台查询与 CPU 收据未收集到，不报告后台 P50/P95 或入库期间 CPU 峰值。
+
+### 数据库客户端为空的排查实录
+
+应用数据库为 `eduagents`，角色 `edu_app`。未设置 `app.tenant_id` 时，documents、chunks、
+knowledge_bases、plans 均返回 0；在现有用户的事务上下文中分别返回 32、5510、3、1。
+截图打开的 `assessment_submissions` 是作答提交表，授权查询下也为 0，上传教材不会写入它。
+查看教材应打开 documents/chunks。数据库 GUI 的多个编辑器可能使用不同连接，事务级设置
+只对当前事务有效；在连接初始化查询中设置当前用户上下文并重连，可用于本用户的表格查看。
+没有关闭 RLS、增加 BYPASSRLS 权限或调整业务权限。
+
+私有原始记录与可复现操作脚本：
+`/home/shunw/.local/share/eduagents-migration/20261215-doc-growth/` 中的
+`run_growth.py`、`verify.py`、`summarize.py`、`cases.json`、`sources.json`、
+`baseline.json`、`after.json`、`verification.json` 和 `comparison.json`。
+服务器保留 baseline/after/verification 收据于当前 release 的父目录
+`document-growth-20261215/`。上传前 baseline 无法在已经扩容的当前 Collection 原样重跑；
+报告保留原始测量结果，不为复现实验删除当前用户教材。
