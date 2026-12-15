@@ -107,6 +107,8 @@ def match_insights(
 
 def grounded_insight_rows(insights, vocab, messages, *, extraction_after=None, kc_scopes=None):
     """Accept only exact quotes from a real, current student source message."""
+    from eduagents_core.kc.types import normalize_kc_name
+
     latest = {}
     for item in insights[:_MAX_INSIGHTS]:
         evidence = item.get("evidence") if isinstance(item, dict) else None
@@ -127,7 +129,14 @@ def grounded_insight_rows(insights, vocab, messages, *, extraction_after=None, k
         source_kbs = (getattr(source, "meta_json", None) or {}).get("kb_ids") or []
         source_vocab = [kc for kc in vocab if not source_kbs or kc_scopes is None
                         or kc_scopes.get(kc[0]) in source_kbs]
-        matches = [row for kc in source_vocab for row in match_insight_rows([item], [kc])]
+        target = normalize_kc_name(item.get("kc_name", "")) if isinstance(item.get("kc_name"), str) else ""
+        exact = [kc for kc in source_vocab if normalize_kc_name(kc[1]) == target]
+        aliases = [kc for kc in source_vocab if any(normalize_kc_name(alias) == target
+                   for alias in kc[2] if isinstance(alias, str))]
+        # A canonical "工具参数与执行" must not become ambiguous merely because
+        # "工具" is another concept. True same-name/alias collisions still fail.
+        candidates = exact or aliases or source_vocab
+        matches = [row for kc in candidates for row in match_insight_rows([item], [kc])]
         if len(matches) != 1:
             continue  # A same-name KC across courses requires an attributed source.
         row = matches[0]

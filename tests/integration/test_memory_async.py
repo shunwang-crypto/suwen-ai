@@ -216,6 +216,32 @@ async def test_reflection_includes_late_current_course_after_500_unrelated_conce
         assert str(memory.kc_id) == kc_id and str(memory.source_message_id) == ids[0]
 
 
+async def test_reflection_exact_concept_is_not_rejected_as_generic_prefix(client):
+    user, _ = await _register_login(client, "memory-exact-concept")
+    kc_id, sid, ids, kb_id, _ = await seed_messages(user, 1)
+    uid = uuid.UUID(user)
+    async with tenant_session(user) as session:
+        concept = await session.get(KnowledgeComponent, uuid.UUID(kc_id))
+        concept.canonical_name = "工具参数与执行"
+        source = await session.get(ChatMessage, uuid.UUID(ids[0]))
+        source.content = "我在工具参数与执行中仍不明白权限检查"
+        session.add(KnowledgeComponent(tenant_id=uid, kb_id=uuid.UUID(kb_id),
+                                       canonical_name="工具", aliases=[]))
+
+    class Gateway:
+        async def chat(self, request):
+            data = json.loads(request.messages[1].content)
+            message = data["messages"][0]
+            return ChatResult(json.dumps({"insights": [{"kc_name": "工具参数与执行", "signal": "confused",
+                "evidence": message["content"], "source_message_id": message["source_message_id"]}]}, ensure_ascii=False),
+                "fixture", "cheap", 1, 1, 0, 0, "stub")
+
+    assert await reflect_session({}, user, user, sid, Gateway()) == "recorded:1"
+    async with tenant_session(user) as session:
+        memory = await session.scalar(select(LearnerInsight).where(LearnerInsight.user_id == uid))
+        assert str(memory.kc_id) == kc_id and str(memory.source_message_id) == ids[0]
+
+
 async def test_extraction_stops_after_three_failed_attempts_until_a_new_target(client):
     user, _ = await _register_login(client, "memory-retry-budget")
     _, sid, _, kb, _ = await seed_messages(user, 1)

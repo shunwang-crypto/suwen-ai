@@ -97,6 +97,22 @@ def test_unscoped_vocabulary_selection_does_not_hide_cross_course_ambiguity():
                                   "evidence": message.content}], vocab, [message], kc_scopes=scopes) == []
 
 
+def test_grounding_prefers_exact_concept_and_alias_over_generic_prefix():
+    from datetime import UTC, datetime
+
+    vocab = [("generic", "工具", []), ("specific", "工具参数与执行", ["工具执行参数"])]
+    message = SimpleNamespace(id="source", role="user", content="我还不懂工具参数与执行",
+                              meta_json={"kb_ids": ["course"]}, created_at=datetime.now(UTC))
+    scopes = {item[0]: "course" for item in vocab}
+    for name in ["工具参数与执行", "工具执行参数"]:
+        rows = grounded_insight_rows([{"kc_name": name, "signal": "confused",
+                                      "evidence": message.content}], vocab, [message], kc_scopes=scopes)
+        assert len(rows) == 1 and rows[0]["kc_id"] == "specific"
+    ambiguous = [*vocab, ("duplicate", "工具参数与执行", [])]
+    assert grounded_insight_rows([{"kc_name": "工具参数与执行", "signal": "confused",
+                                  "evidence": message.content}], ambiguous, [message]) == []
+
+
 async def test_reflection_keeps_untrusted_student_and_vocabulary_text_in_user_data(monkeypatch):
     import importlib
 
