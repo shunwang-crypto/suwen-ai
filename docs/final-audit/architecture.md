@@ -105,3 +105,10 @@ Worker startup创建export_slots和tutor_runtime_state，ARQ每job浅拷贝ctx�
 实际增量链：Chat写入本人消息和kb_ids → request_reflection持久目标 → ARQ reflect_session → 用户Advisory Lock下认领游标范围/租约 → 读取有权限的完整KC词表 → select_model_vocabulary按课程与原话选择有界模型词表 → System提取规则 + User结构化原话/词表 → grounded_insight_rows先精确名称/别名、再唯一兼容匹配并核验真实来源 → 同一事务复核Revision、来源事件、删除边界，更新Memory Head并推进游标 → 既有ARQ Embedding → 召回复核有效状态与版本 → Harness注册依赖后提供上下文。模型/Embedding请求仍位于持锁事务之外，记忆不直接更新BKT/FSRS。
 
 修改前按全库创建时间截断和宽子串歧义检查，可能丢失当前课程观察；修改后只改变提取的候选选择与精确归因，保持游标、事件幂等、Head、权限、删除协议和原生上下文代际。上下文配置恢复到1,000,000 tokens；不把token窗口描述为100MB内存。服务器API/Worker采用同一补丁镜像f9f704c，两次升级都未改变已有archive/state/pending哈希。
+
+
+## 0052 数据库历史结构退役
+
+正式恢复使用HarnessSession及context_generation，不再保留旧LangGraph SQL checkpoint四表。聊天权威为ChatSession/ChatMessage，删除无调用路径的chat_threads/thread_id。机构权威为Org/OrgMember，删除旧Organization/users.org_id。校准按真实预测及作答即时计算，删除旧聚合表；Memory幂等和撤销依赖Event/Head/Boundary，移除无效指纹列；FSRS卡片/事件保持，删除旧MasteryRecord空stability列。
+
+当前60张表（含Alembic），现有业务表、RLS、正式学习数据和原生归档保留。旧0001所需历史DDL元数据置于独立schema_history，未映射进当前User/Memory接口，并从autogenerate排除；不是保留旧业务路径。0052在短暂停写及表锁下确认无业务内容才删除，兼容回滚只恢复0051应用/旧Alembic需要的字段，不重新引入废弃Runtime。

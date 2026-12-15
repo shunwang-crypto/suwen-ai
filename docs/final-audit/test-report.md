@@ -284,3 +284,32 @@ Python为 `/home/shunw/miniforge3/envs/eduagents/bin/python`，LD_LIBRARY_PATH �
 空表的实际解释：旧checkpoints/checkpoint_blobs/checkpoint_writes/chat_threads不属于新Harness主链；orgs/org_members/organizations、registration_invites、eval_runs等本用户未使用相应授权功能；fsrs_params需要独立调参而不是一次复习；metacognition_calibrations不是每次预测必写。使用edu_app在SQL客户端浏览时，必须在同一事务设置本人app.tenant_id，否则RLS默认看不到租户表。没有为凑非空直接SQL灌入业务数据。
 
 边界：本轮不是全模块真实质量评测，也没有验证密码登录。此前已done但零洞察的历史提取范围不会自动回放；本次只对新消息范围验证修复。依赖撤销不能收回已经显示的文本，也不等于删除原聊天。临时测试PG/Redis和本轮SSH测试隧道在交付前关闭，业务服务只保留服务器端。完整报告包不包含Cookie、Token、env、用户导出正文或被删除Memory的原文。
+
+
+## 本轮0052：真实Schema退役与数据保留
+
+源码Commit `8d45b6fb61b143ae57b0a6093e9d4b1a30310bcc`。用户授权删除无用表/列后，先核对实际服务器存量、源码引用和FK，未按空表名单直接删除。管理员审查与原学生RLS可见性不同：orgs实际有1行，属于现有共享机构功能，保留。
+
+| 删除项 | 实际存量 / 当前用途 |
+|---|---|
+| organizations / users.org_id | 0行 / 全NULL；旧占位机构模型，当前使用orgs/org_members |
+| chat_threads / chat_messages.thread_id | 0行 / 全NULL；无当前读写路径，聊天通过ChatSession及Harness恢复 |
+| metacognition_calibrations | 0行；当前校准由真实predictions/attempts按需计算 |
+| checkpoints / checkpoint_blobs / checkpoint_writes | 均0行；退出正式LangGraph主链 |
+| checkpoint_migrations | 10条整数版本metadata；没有聊天或业务状态 |
+| mastery_records.stability | 全NULL、无当前ORM映射；FSRS使用卡片和review event字段 |
+| learner_memory_policies.blocked_fingerprints | 空列表；幂等/删除已改用来源事件、Head、范围Boundary |
+
+测试均使用Python `/home/shunw/miniforge3/envs/eduagents/bin/python`、对应LD_LIBRARY_PATH和显式open注册测试配置。PG为本机独立postgres:18-alpine临时容器44777端口；fixture另建一次性eduagents_test_*数据库和Redis。测试不连接生产PG。Milvus通过SSH23195端口连接服务器，仅创建/删除本轮独立测试Collection。
+
+| 实际命令 | 结果 | 日志 |
+|---|---|---|
+| `INTEGRATION=1 MIGRATION_TESTS=1 python -m pytest tests/integration/test_migration_0052.py tests/integration/test_migration_memory_lifecycle.py tests/integration/test_migration_0048.py -q --tb=short` | 7 passed，28.87s；从零升级、数据保留、0051兼容回退、非空旧表/指纹/未知metadata原子拒绝、真实旧writer交错 | /tmp/suwen-schema-migrations.log |
+| `python -m pytest tests/unit/test_reflection.py tests/unit/test_learner_insights.py tests/unit/test_task_memory.py tests/unit/test_plan_memory_prefetch.py tests/unit/test_formal_dependencies.py -q --tb=short` | 38 passed，12.70s | /tmp/suwen-schema-unit.log |
+| `INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:23195 python -m pytest tests/integration/test_memory_lifecycle.py tests/integration/test_memory_context.py tests/integration/test_insights_flow.py tests/integration/test_task_memory.py tests/integration/test_lifecycle.py tests/integration/test_auth_flow.py tests/integration/test_preferences_flow.py tests/integration/test_org_kb.py -q --tb=short` | 47 passed、32 warnings，143.41s；PG/RLS、Memory撤销/归档/正式学情、认证注销、共享课程和真实Milvus | /tmp/suwen-schema-business-regression.log |
+| `python -m ruff check`（本轮全部改动Python文件） | All checks passed | 工具输出 |
+| 真实服务器只读Smoke | 唯一学生授权会话：auth/kb/plans/profile/insights/wallet/tutor入口/报告200，admin403；无模型调用 | schema-cleanup/smoke.json |
+
+实际部署：API/Worker停止写入后，以临时管理员env在新镜像执行Alembic升级，最终head0052、镜像suwen-ai-backend:8d45b6f、ready=ok。59张保留业务表数据哈希一致，22条原生会话archive/state/pending哈希一致；全部保留表行数与最初管理员审查一致。数据仍为1用户、1机构、34文档、5717 Chunk、18 ChatSession、56 Message、1 Plan、1 Memory、3 Attempt、4 ErrorItem、7 MasteryLog；没有删除原文或用户历史。初次验证脚本SQL NULL解析错误触发自动业务回滚，修正后升级成功，详见migration-and-rollback，不虚报一次成功。
+
+当前ORM不再映射Organization/Users.org_id/blocked_fingerprints；旧0001重放所需定义单独放schema_history并排除自动Schema差异。历史测试中原blocked_fingerprints断言改为当前列不存在及删除水位不扩大，保留来源事件防复活、权限和原生会话测试。没有新增Runtime、MCP或简历改动。临时测试容器和SSH转发在完成后关闭。

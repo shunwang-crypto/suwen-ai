@@ -110,3 +110,10 @@
 | 未覆盖功能 | 保留边界 | 原Plan阅读任务未强制解锁；新草案未批准；未做管理员/教师提权、删号、清空历史、真实支付或全质量评测 |
 
 运行镜像suwen-ai-backend:f9f704c，API/Worker一致、ready=ok。无需新增Schema迁移、重算教材向量或修改Runtime。详细命令、失败记录、最终表行数及成本见test-report新增章节。
+
+
+## 0052 Schema清理完成
+
+用户已授权删除无用结构。已在服务器删除7张旧表和4个无效列，head0052、API/Worker镜像8d45b6f、ready=ok。59张保留业务表数据哈希及22条Harness会话archive/state/pending哈希保持；用户/机构/课程/教材/正式Plan/BKT/FSRS/Memory均保留。
+
+7项迁移与并发、38项单元、47项真实PG/Milvus业务回归通过。Schema仅移除明确废弃且无业务内容的结构和旧版本metadata，未删除仍有正式调用链的空表。完整删除清单、初次验证脚本失败与重试、测试命令、业务回滚边界见test-report和migration-and-rollback。

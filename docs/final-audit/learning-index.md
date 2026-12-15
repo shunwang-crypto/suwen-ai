@@ -802,7 +802,7 @@ async def persist_learner_insights(
 - **入口函数签名与入参/返回**：
   - `LearnerMemoryService.search(self, state: dict, query: str, kc_names: list[str], limit: int = 4) -> dict`（`A/learner_memory.py`）
   - `latest_observations(items: list[dict], *, now=None) -> list[dict]`（`C/education/memory.py`）
-  - `revise_memory(session, ctx, *, memory_ids=None, all_memory=False, stop_old_extraction=False, rejected_text=None)`（`A/learner_memory.py`）
+  - `revise_memory(session, ctx, *, memory_ids=None, all_memory=False, stop_old_extraction=False)`（`A/learner_memory.py`）
 - **调用链（Caller → Callee）**：
   - 读取与注入：Agent 调用 `search_learning_memories`（或计划 `prepare_context` 预取）→ `LearnerMemoryService.search` → 查 PG `LearnerInsight + KnowledgeComponent + LearnerMemoryHead`（按绑定 `kb_ids` 过滤课程范围，个性化关闭时直接返回 `disabled: True`）→ 词法 `recall`（英文词 + 中文二元切分 + KC 名精确加权）+ 语义余弦打分（优先读已由 ARQ `embed_learner_memory` 预算好的 PG `REAL[]` 向量，仅在词法零命中时最多有界补算 `max_query_repairs=2` 条）→ `_validate_result`（在 `lock_memory` 下二次校验每条命中记忆的 `revision`、有效状态与 `LearnerMemoryHead.current_id` 仍为当前值）→ `register_dependencies` 在返回给模型前原子将 `{memory_id: revision}` 写入当前 `harness_sessions.memory_dependencies`。
   - 删除与纠正：用户在画像页删除单条记忆或清空记忆（`routers/profile.py`）→ 持有 `lock_memory` → 更新 `LearnerMemoryHead`（单删最新状态时将 `current_id` 置空并写范围边界 `LearnerMemoryBoundary`，**绝不回退指向已被替代的旧观察**）→ `revise_memory` → `invalidate_contexts`：只精确递增依赖了该 `memory_id`（或 `all_memory=True` 时该用户全部）的 `harness_sessions.context_generation` 并标记 `context_invalidated = true`。
@@ -833,25 +833,23 @@ async def persist_learner_insights(
 
 **完整核心定义、真实签名与直接调用**（固定源码版，可逐行走读）：
 
-- [revise_memory](../../apps/api/src/eduagents_api/learner_memory.py#L63)：`async def revise_memory(session, ctx, *, memory_ids=None, all_memory=False, stop_old_extraction=False, rejected_text=None)`；完整定义 `apps/api/src/eduagents_api/learner_memory.py:63–81`，读取 `git show 175b20629ef91b75d8a96cd57ce4287474bae396:apps/api/src/eduagents_api/learner_memory.py` 的对应行。
+- [revise_memory](../../apps/api/src/eduagents_api/learner_memory.py#L65)：`async def revise_memory(session, ctx, *, memory_ids=None, all_memory=False, stop_old_extraction=False)`；完整定义 `apps/api/src/eduagents_api/learner_memory.py:65–81`，读取 `git show 8d45b6f:apps/api/src/eduagents_api/learner_memory.py` 的对应行。
   直接调用（AST列出，包含条件分支）：`datetime.now`、`LearnerMemoryPolicy`、`session.add`、`session.flush`、`invalidate_contexts`。
 
 ```python
 async def revise_memory(session, ctx, *, memory_ids=None, all_memory=False,
-                        stop_old_extraction=False, rejected_text=None):
+                        stop_old_extraction=False):
     """Caller holds lock_memory. Extraction revision is not context generation."""
     policy = await session.get(LearnerMemoryPolicy, ctx.user_id)
     if policy is None:
         policy = LearnerMemoryPolicy(
-            tenant_id=ctx.tenant_id, user_id=ctx.user_id, revision=0, blocked_fingerprints=[]
+            tenant_id=ctx.tenant_id, user_id=ctx.user_id, revision=0
         )
         session.add(policy)
     policy.revision += 1
     policy.updated_at = datetime.now(UTC)
     if stop_old_extraction:
         policy.extraction_after = policy.updated_at
-    # Source receipts/scoped boundaries replace permanent text fingerprints.
-    policy.blocked_fingerprints = []
     await session.flush()
     from .memory_context import invalidate_contexts
 
@@ -2464,7 +2462,8 @@ def evaluate(cases, *, recall_fn=recall):
 | [apps/api/src/eduagents_api/metacognition.py](../../apps/api/src/eduagents_api/metacognition.py) | Deterministic confidence calibration for quiz predictions. | `prediction_probability`, `confidence_snapshot`, `compute_calibration`, `_cutoff`, `calibration_summary`（共5） | tests/unit/test_learning_core_contracts.py; tests/unit/test_metacognition.py |
 | [apps/api/src/eduagents_api/middleware.py](../../apps/api/src/eduagents_api/middleware.py) | 参照模块名称及所列入口；功能属于API业务/鉴权 | `RequestBodyLimitMiddleware`, `RequestContextMiddleware`, `ContentModerationMiddleware`, `install_error_handlers`（共4） | tests/unit/test_wallet.py; tests/unit/test_final_resources.py; tests/unit/test_cost_safety.py |
 | [apps/api/src/eduagents_api/model_credentials.py](../../apps/api/src/eduagents_api/model_credentials.py) | BYOK credential encryption, validation and request-scoped resolution. | `CredentialConfigError`, `decode_master_key`, `_aad`, `encrypt_api_key`, `decrypt_api_key`, `validate_api_key`, `allowed_models`, `validate_models`（共12） | tests/unit/test_model_credentials.py; tests/integration/test_model_credentials_flow.py |
-| [apps/api/src/eduagents_api/models.py](../../apps/api/src/eduagents_api/models.py) | 参照模块名称及所列入口；功能属于API业务/鉴权 | `Base`, `_uuid_pk`, `_tenant_col`, `_created_at`, `Organization`, `Org`, `OrgMember`, `User`（共63） | tests/unit/test_plan_concepts.py; tests/unit/test_purge_runtime_data.py; tests/unit/test_preferences.py |
+| [apps/api/src/eduagents_api/models.py](../../apps/api/src/eduagents_api/models.py) | 参照模块名称及所列入口；功能属于API业务/鉴权 | `Base`, `_uuid_pk`, `_tenant_col`, `_created_at`, `Org`, `OrgMember`, `User`, `UserModelCredential`（共62） | tests/unit/test_plan_concepts.py; tests/unit/test_purge_runtime_data.py; tests/unit/test_preferences.py |
+| [apps/api/src/eduagents_api/schema_history.py](../../apps/api/src/eduagents_api/schema_history.py) | 仅供冻结0001重放的历史DDL元数据；不参与当前ORM，autogenerate排除 | `register_initial_history` | tests/integration/test_migration_0052.py |
 | [apps/api/src/eduagents_api/ocr_confidence.py](../../apps/api/src/eduagents_api/ocr_confidence.py) | Server-owned field confidence contract for structured question OCR. | `_entry`, `clean_field_confidence`, `evaluate_question_eligibility`（共3） | tests/unit/test_ocr_confidence.py |
 | [apps/api/src/eduagents_api/payments.py](../../apps/api/src/eduagents_api/payments.py) | 支付通道抽象 (0006): PaymentProvider 协议 + MockPaymentProvider (演示通道)。 | `PaymentProvider`, `MockPaymentProvider`, `create_payment_provider`（共3） | tests/unit/test_wallet.py |
 | [apps/api/src/eduagents_api/plan_adjust.py](../../apps/api/src/eduagents_api/plan_adjust.py) | F3 "计划是活的": 任务状态 + 依据学情建议补强任务并在确认后应用。 | `PlanTaskAttributionError`, `new_task_id`, `task_identity`, `_stages`, `iter_tasks`, `task_status`, `plan_schedule_snapshot`, `compute_task_locks`（共29） | tests/unit/test_plan_task_locks.py; tests/unit/test_plan_task_status.py; tests/unit/test_next_actions.py |

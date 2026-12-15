@@ -64,3 +64,18 @@ EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-migration TEST='tests
 旧Milvus→BM25生产迁移尚未执行。可执行版本化迁移/receipt/增量差异与IP回退步骤见development的Milvus迁移章节；先停写、复制同模型Dense并验证ID/归属/数量/检索，旧集合保持只读，切配置前不能删除。切换后有新增/删除/重建时需可靠追平再回切；本任务没有为生产冻结写入或删除数据。
 
 历史Qdrant backend的Outbox在正式Worker拒绝并保留失败记录，须获批离线extra处理真实存量；不能直接改done。旧Checkpoint只迁移合法owner的业务state/pending；未知原生Archive通过公开新Session保守恢复，未实现或声称不透明日志解析。单条Memory撤销、删除聊天、关闭个性化分别遵循现有产品语义；已输出内容/已下载导出/外部供应商/WAL备份不是同步擦除范围。
+
+
+## 0052：按用户授权退役空历史结构
+
+本轮用户明确允许删除不需要的表、列。服务器使用PG管理员连接绕过RLS核对存量：organizations/chat_threads/metacognition_calibrations/checkpoints/checkpoint_blobs/checkpoint_writes均0行，checkpoint_migrations仅10条整数版本号；users.org_id、chat_messages.thread_id、mastery_records.stability均NULL，learner_memory_policies.blocked_fingerprints均空。当前Org/OrgMember、正式Plan发布表、FSRS表、Memory Head/Receipt/Boundary、原生Harness表仍有业务路径，全部保留。
+
+新迁移 [0052](../../alembic/versions/0052_retire_unused_schema.py) 不改写旧迁移。以5秒lock_timeout、30秒statement_timeout取得相关表ACCESS EXCLUSIVE锁，再在同一事务检查所有待删结构；row_security=off使受FORCE RLS约束的错误角色明确失败，不能把隐藏数据当空。任一历史业务行或有效旧列值中止整个迁移；checkpoint版本表只接受单列整数v。先删除入向FK列，再DROP TABLE；没有CASCADE或自动清空业务行。
+
+执行前暂停API/Worker；新镜像升级完成后，两者同时使用8d45b6f，ready=ok。最终0051→0052前后59张保留业务表的数据哈希全部一致，22条Harness archive/state/pending哈希一致，唯一用户、1个机构、34份教材、5717条Chunk、56条聊天消息、现有Plan、记忆和正式作答均保持。表总数67→60，Alembic版本表保留。没有备份或删除历史用户内容，没有调用付费模型。临时管理员env文件在部署finally中删除，管理员凭据不写入运行配置。
+
+`schema_history.py`只保留0001所需的unmapped organizations/Users.org_id历史DDL元数据，避免改写0001；User当前映射和查询没有org_id，autogenerate排除migration_only对象。0014以后已被Source Event、Head和Boundary替代的blocked_fingerprints，从当前ORM及revise_memory旧赋空逻辑移除。FSRS真正的卡片与事件稳定性字段未删除。
+
+可执行业务回滚：暂停API/Worker，使用0052镜像与管理员连接执行`python -m alembic downgrade 0051`，再恢复`suwen-ai-backend:f9f704c`并检查ready。downgrade恢复旧应用/旧Alembic所需的空organizations、users.org_id FK和空blocked_fingerprints；不重新建立外部SDK或旧原型留下的6张表及两个无映射列。需要离线旧LangGraph时应使用其官方setup初始化，当前正式项目不恢复旧Runtime，也不构造native Session归档。回滚不恢复已经退役的版本号metadata，没有历史业务内容被删除。独立PG升级/拒绝/并发/回退测试7项通过。
+
+首次部署在已通过数据/会话校验后，验证脚本误解析SQL NULL结果而报错，自动回退0051并恢复f9f704c；回退按上述业务兼容语义不重建外部旧表。修正空结果解析后再次完成0052。最终保留表行数也与第一次管理员审查全部一致，不把该脚本失败当作生产业务缺陷或省略记录。
