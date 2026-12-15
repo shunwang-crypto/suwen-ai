@@ -212,3 +212,75 @@ Prompt控制评测promotion_eligible=false，原因holdout_contract_or_quality_v
 6000事件且无订阅读取的buffer微基准：旧保留6000、Python tracemalloc峰值3,022,360bytes；当前溢出后断开订阅、保留1个75chars终止事件，峰值285,425bytes。生产者继续并保存最终业务结果；不证明跨实例SSE原协程恢复。完整CPU/RAM/连接池/磁盘与真实LLM负载未执行。
 
 bcrypt round12的冷/热局部测量见S6；真实SDK启动/归档5样本见S3，当前总耗时略慢，未声称整体性能提升。
+
+
+## 2026-12-15：唯一用户真实项目体验与 Memory 补修
+
+基线 `1b28885a837c7c46d73024f0dda3d2d41de3233a`，course-learning；服务器原业务镜像 `0761a9a`。本轮用户授权使用现有在线模型。保持唯一学生账号、现有教材、原活动 Plan；未修改密码、未删除原账号或聊天、未修改简历。密码查询仅确认邮箱 agent-demo@eduagents.cn 和 bcrypt 存储，未找到明文；浏览器采用官方 refresh 会话并在结束时登出，不能算密码登录通过。
+
+### 实际缺陷和修改
+
+1. `reflection.py` 将按创建时间排序的可见 KC 直接截断前500个。实际722个KC，前500来自旧数学/D2L课程；当前“工具参数与执行”位于565，模型无法看到它。新增 `select_model_vocabulary`：全批消息均带课程时限制到授权的消息课程；大词表按原话中名称/别名匹配优先并稳定限500；来源核验仍保留完整词表。Commit `68ab406ba7ab45d2793fdc83f36d67bb6d459406`。
+2. 真实模型体验发现同课“工具”和“工具参数与执行”被子串规则同时匹配，明确名称被误判歧义。`grounded_insight_rows` 优先精确 canonical、其次精确 alias，再采用唯一的兼容匹配；真实同名歧义继续拒绝。Commit `f9f704c70726e1b77deacbe4d9bbd153f00902a0`。
+3. 服务器遗留测试配置 HARNESS_CONTEXT_WINDOW_TOKENS=8192 已移除，回到固定 SDK/项目默认1,000,000 tokens。不是100MB内存设置。本轮没有新增CPU/内存硬配额，也没有改造 Compaction、Runtime 或日志格式。
+
+无需 Schema 迁移、重新 Embedding 或 Milvus 业务集合迁移。API/Worker 最终镜像均为 `suwen-ai-backend:f9f704c`，实际源码 SHA256 `b2ffc54aeb80f9288b11dcfa78346d2cbf16e280697e0dd101a4a4d1714b60f7`；ready=ok。两次补丁部署分别对20/21条 Harness记录验证 archive/state/pending 哈希全部保持一致，没有全量清空归档。
+
+### 本轮真实工程测试
+
+Python为 `/home/shunw/miniforge3/envs/eduagents/bin/python`，LD_LIBRARY_PATH 指向同环境lib。PG采用本机全新 postgres:18-alpine 临时容器、44767随机端口、独立edu/edu_app角色；fixture再创建每轮独立数据库与Redis容器，结束删除本轮资源。没有测试生产PG数据。注册配置显式REGISTRATION_MODE=open、PUBLIC_REGISTRATION=true、APP_ENV=dev，模型/Embedding为测试受控模式。
+
+| 实际命令（其余为上述隔离环境） | 结果 | 原始日志 |
+|---|---|---|
+| `INTEGRATION=1 python -m pytest tests/integration/test_memory_async.py -k late_current_course -q --tb=short`（恢复旧词表表达式复现） | 1 failed、13 deselected，8.01s；模型输入中缺当前KC | /tmp/suwen-experience-memory-before.log |
+| `INTEGRATION=1 python -m pytest tests/integration/test_memory_async.py -k generic_prefix -q --tb=short`（精确匹配补修前） | 1 failed、14 deselected；no_match而非recorded:1 | /tmp/suwen-experience-memory-prefix-before.log |
+| `INTEGRATION=1 python -m pytest tests/unit/test_reflection.py tests/integration/test_memory_async.py tests/integration/test_insights_flow.py -q --tb=short` | 28 passed、1 warning，20.45s | /tmp/suwen-experience-memory-exact-accepted.log |
+| `INTEGRATION=1 python -m pytest tests/integration/test_memory_async.py tests/integration/test_memory_lifecycle.py tests/integration/test_memory_context.py tests/integration/test_plan_memory_prefetch.py tests/integration/test_task_memory.py -q --tb=short` | 49 passed、1 failed、6 warnings，110.29s；未指定Milvus，唯一失败明确连接127.0.0.1:1，Memory已正常召回 | /tmp/suwen-experience-memory-regression.log |
+| `INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:23195 python -m pytest tests/integration/test_task_memory.py -k chat_entry_points -q --tb=short` | 1 passed、5 deselected、3 warnings，18.73s；经SSH使用服务器真实Milvus，仅fixture临时Collection | /tmp/suwen-experience-memory-milvus-regression.log |
+| `python -m ruff check apps/worker/src/eduagents_worker/reflection.py tests/unit/test_reflection.py tests/integration/test_memory_async.py` | All checks passed | 工具输出 |
+
+先前一次混合执行为24 passed/2 failed：单元测试首次导入services时缓存了测试Session桩，污染后续PG测试，已先加载原依赖并重跑26项通过；添加精确匹配回归后28项通过。不移除失败断言，不放宽业务锁或权限。最初单项测试继承关闭注册的部署配置返回403，调整的是独立测试环境。以上结果不与此前S0–S7全量计数混算。
+
+### 唯一用户实际操作
+
+执行器为本机私有目录 `~/.local/share/eduagents-migration/20261215-project-experience/run.py`，通过SSH调用服务器API；phase持久记录ID，逐步保留错误。真实用户 `91ec9742-8c32-4a3b-9040-39cc95e53d7b`、AI Agent课程 `80935721-476e-46ba-b6fa-6f54ffce5170`。
+
+| Phase / 操作 | 实际结果 |
+|---|---|
+| preflight | 23/23：健康、账户、课程/教材/KC、既有Plan、钱包、学情等；学生访问admin/teacher接口403 |
+| chat | 8/8：普通聊天、同Session原生恢复、五轮课程问答及原文引用打开、无教材依据的问题拒答 |
+| resources | 6/6：上传练习资料、ARQ真实模型提取3题、人工核验、正式作答与重复核验；形成2道错题 |
+| quiz / practice | 3/3 + 6/6：蓝图暂停、确认生成3题、重放同Quiz；演示作答2/3正确，含真实模型主观题评分；置信校准sample_n=3、Brier=0.25；错题复习、变式及重放无重复业务记录 |
+| plan | 2/2：两天每天30分钟的目标生成25/25分钟草案，未被45分钟偏好覆盖；停awaiting_confirmation，原活动Plan未被替换 |
+| tutor | 4/4：手工题目草案确认、两轮ARQ辅导、同线程恢复、重放不增加Receipt |
+| growth | 10/10接口步骤：反讲、KC讲解、报告刷新/读取、推荐、反馈、钱包；最初支付请求20元不是合法面额，后续使用配置允许的10元mock通道验证 |
+| Memory第一次真实体验 | 五条新消息完成，但提取no_match；后续5个依赖步骤失败，原报告保留，不能当通过。由此发现精确名称/通用前缀缺陷 |
+| memory_retry（第二次补修后） | 7/7：仅推进本次Session的新消息范围，未重置全用户游标；实际提取2条，召回新观察、跨课程无结果、纠正revision1→2、旧revision返回409、删除本次新增历史观察后当前纠正保留、会话继续；正式mastery_log未变化 |
+| PDF、反馈评价、导出 | 一页PDF实际解析188字符并绑定聊天消息，附件聊天完成；回答评价good落库；ARQ导出2,601,125字节、45个条目，CRC全通过；ZIP含1条Memory、3次作答、1条偏好、22条Harness记录 |
+| mock支付 / 报告 | 当前APP_ENV=dev、payment_provider=mock：10元模拟订单确认，额度10→20，重复确认409且不双入账，未接触真实支付；Memory控制后报告重新生成completed |
+| 浏览器 | Chromium/Playwright：13页只读初检、8项实际交互复测全部通过；包含materials→courses、课程4个tab、保存原学习偏好、已作答练习历史、成长真实证据；0 pageerror/0 HTTP5xx，logout204 |
+
+浏览器早期等待不足、网络空闲条件及重复“成长”标题的strict locator产生过工具失败，均保留日志；改为等待实际内容后通过，无Web源码修改。PDF检查最初误期待API不存在的status字段、评价使用了非法up值、用量查询误用created_at而非at：这是体验脚本错误，已用持久PDF正文/绑定、good评价和正确SQL复核；不计作生产缺陷或悄悄改写原报告。
+
+原Plan阅读任务本轮未完成：没有可直接完成的未锁阅读任务，未强制解锁、未伪造完成证据。新Plan未批准以保留原活动计划。未执行管理员/教师提权、邀请发信、真实支付、删号、清空历史或全用户关闭个性化。
+
+### 最终数据与费用
+
+| 表 | 体验前 | 本轮结束 |
+|---|---:|---:|
+| chat_sessions / chat_messages | 12 / 22 | 18 / 56 |
+| quizzes / questions / attempts | 0 / 0 / 0 | 1 / 8 / 3 |
+| learning_resources / assessment_attempts / assessment_answers | 0 / 0 / 0 | 2 / 1 / 3 |
+| error_items / fsrs_review_events | 0 / 0 | 4 / 1 |
+| mastery_records / mastery_log / learning_events | 0 / 0 / 0 | 1 / 7 / 7 |
+| learner_insights / learner_memory_heads / learner_memory_cursors | 0 / 0 / 0 | 1 / 1 / 2 |
+| tutor_problem_drafts / tutor_turn_receipts | 0 / 0 | 1 / 2 |
+| metacognition_predictions / explain_backs / answer_ratings / feedback | 0 / 0 / 0 / 0 | 3 / 1 / 1 / 1 |
+| payment_orders / wallet_ledger | 0 / 1 | 1 / 2 |
+| harness_sessions / learning_report_snapshots | 14 / 1 | 22 / 1 |
+
+唯一用户仍为1人，原34份教材和5717条Chunk保留。UsageLog从106→204，本轮98条actual物理调用，全部为live DeepSeek Flash；报告供应商成本合计2.123750元，无pending/unknown。服务器既有LOCAL_UNLIMITED_USAGE=true，因此平台钱包没有扣除模型费用；20元余额来自原10元加10元mock充值。此成本是应用按供应商用量计算的记录，未核对供应商账单，不等于真实充值金额或教学收益。
+
+空表的实际解释：旧checkpoints/checkpoint_blobs/checkpoint_writes/chat_threads不属于新Harness主链；orgs/org_members/organizations、registration_invites、eval_runs等本用户未使用相应授权功能；fsrs_params需要独立调参而不是一次复习；metacognition_calibrations不是每次预测必写。使用edu_app在SQL客户端浏览时，必须在同一事务设置本人app.tenant_id，否则RLS默认看不到租户表。没有为凑非空直接SQL灌入业务数据。
+
+边界：本轮不是全模块真实质量评测，也没有验证密码登录。此前已done但零洞察的历史提取范围不会自动回放；本次只对新消息范围验证修复。依赖撤销不能收回已经显示的文本，也不等于删除原聊天。临时测试PG/Redis和本轮SSH测试隧道在交付前关闭，业务服务只保留服务器端。完整报告包不包含Cookie、Token、env、用户导出正文或被删除Memory的原文。

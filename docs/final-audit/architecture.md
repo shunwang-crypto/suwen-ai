@@ -96,3 +96,12 @@ MilvusStore按endpoint共享client；探针对象不建立每次独立client，�
 请求体在JSON解码和multipart spool前按既有最大单文件上限+1MiB开销控制，包含chunked传输；默认50MiB文件对应51MiB请求。开发资源上传显式0保留既有语义，production拒绝无限资源上传配置。这个HTTP资源预算与SDK token窗口/100MiB归档是不同维度。
 
 Worker startup创建export_slots和tutor_runtime_state，ARQ每job浅拷贝ctx时仍共享对象；不能在job副本内首次创建后假设Worker全局共享。关停通过共享runtime_state回收SDK runtime。答案缓存v4含当前Prompt Bundle内容指纹，实验override不进入共享cache；旧v3命名空间失效，旧条目只沿既有TTL/清理生命周期保留。
+
+
+## 2026-12-15 Memory提取补修与实际运行链
+
+正式数据层仍为服务器PostgreSQL/Redis/Milvus，教材Embedding仍为已部署的Qwen3-Embedding:0.6B；本次没有引入新的向量库或Agent Runtime。运行模型为现有在线DeepSeek Flash。
+
+实际增量链：Chat写入本人消息和kb_ids → request_reflection持久目标 → ARQ reflect_session → 用户Advisory Lock下认领游标范围/租约 → 读取有权限的完整KC词表 → select_model_vocabulary按课程与原话选择有界模型词表 → System提取规则 + User结构化原话/词表 → grounded_insight_rows先精确名称/别名、再唯一兼容匹配并核验真实来源 → 同一事务复核Revision、来源事件、删除边界，更新Memory Head并推进游标 → 既有ARQ Embedding → 召回复核有效状态与版本 → Harness注册依赖后提供上下文。模型/Embedding请求仍位于持锁事务之外，记忆不直接更新BKT/FSRS。
+
+修改前按全库创建时间截断和宽子串歧义检查，可能丢失当前课程观察；修改后只改变提取的候选选择与精确归因，保持游标、事件幂等、Head、权限、删除协议和原生上下文代际。上下文配置恢复到1,000,000 tokens；不把token窗口描述为100MB内存。服务器API/Worker采用同一补丁镜像f9f704c，两次升级都未改变已有archive/state/pending哈希。
