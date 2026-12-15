@@ -180,3 +180,67 @@ python -m scripts.delete_retired_milvus_vectors \
 ```
 
 本次没有重跑完整教材相关性评测或真实付费聊天，不声称修复后性能提高。当前 PostgreSQL Schema 仍为 0051，无新的 Schema 迁移。
+
+### 最终部署与真实检索检查
+
+修复源码提交及服务器 API/Worker 的 `CODE_VERSION`：
+`0761a9aedb1d261dd472d261cfc7efd906301bd8`，已推送 `origin/course-learning`。
+API/Worker 镜像为 `suwen-ai-backend:0761a9a`；后续报告提交不改变业务源码或镜像。
+活动源码目录为 `/home/ubuntu/suwen-ai-app/current`，指向本次 repair release。
+
+最终 `/api/health/ready` 为 `ok`；PostgreSQL、Redis、Milvus、Worker 和向量审计均正常。
+漂移、缺失、多余、错误租户、文档不一致及审计错误均为 0。当前仅一个用户，保留
+3 个知识库、25 份文档、5055 个父子块、1 个正式计划及 14 个 Harness 会话。
+全部苏问运行容器 `Memory=0`、`NanoCpus=0`；Ollama 仅有 `qwen3-embedding:0.6b`。
+
+真实检索直接在新部署 API 容器中调用同一 `RetrievalService`、Qwen Embedder、MilvusStore
+及 PostgreSQL `validate_vector_candidates`。每库选取一个已发布子块的标题或正文片段作为
+连通性查询，关闭 Rerank 与 local evidence，未调用 Chat 或付费模型。
+
+| 知识库 | Dense-only | BM25-only | RRF | 错误租户 / 未授权查看者 / 错误知识库 |
+| --- | --- | --- | --- | --- |
+| AI Agent 应用开发 | 返回 3 条，权限合法 | 返回 3 条，权限合法 | 返回 3 条，权限合法 | 全部返回空 |
+| 深度学习 · 动手学深度学习 | 返回 3 条，权限合法 | 返回 3 条，权限合法 | 返回 3 条，权限合法 | 全部返回空 |
+| 高等数学讲义 | 返回 3 条，权限合法 | 返回 3 条，权限合法 | 返回 3 条，权限合法 | 全部返回空 |
+
+共 9 次正常路径和 9 次权限负例通过，检索错误为 0。单次耗时仅记录于私有收据，
+不是 P50/P95 或质量评测。首轮临时 smoke 脚本在断言处退出，未生成成功收据，不计通过；
+后续检查显式使用 `tenant_session` 读取 RLS 保护的知识库，并逐路记录结果及失败状态。
+
+服务器操作收据位于 `/home/ubuntu/suwen-ai-app/current` 所指源码目录的父目录：
+`retired-vector-cleanup.json`、`deployment-verification.json`、`native-tests.log`、
+`live-retrieval-verification.json`。收据不包含数据库凭据或教材原文。
+
+真实 PG/Milvus 测试的最终 pytest 参数为：
+
+```bash
+INTEGRATION=1 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 \
+python -m pytest -q -p no:cacheprovider -o asyncio_mode=auto \
+  tests/integration/test_embedding_reencode.py::test_real_retired_deletion_preserves_current_data_and_protects_alias \
+  tests/integration/test_memory_async.py \
+  tests/integration/test_pdf_recognition_ingestion.py \
+  tests/unit/test_milvus_store.py
+```
+
+此命令在一次性测试容器中执行，PG/Redis 由测试 fixture 建立独立资源，Milvus 使用
+UUID 命名集合。结果为 **26 passed、0 skipped、18 warnings，120.96 秒**。
+此前前三项重编码集成测试为 3 passed；首轮缺失 asyncio 配置产生的 4 个 setup error、
+随后一次清理测试查询缺少 limit 的失败均已记录并修正，没有把失败运行算作通过。
+
+### 本次真实调用链与源码定位
+
+| 入口及用途 | 当前源码与关键函数 |
+| --- | --- |
+| 教材检索 | `main.lifespan` → `RetrievalService.retrieve` → `embed_queries_compat` / `MilvusStore.search_sparse` → RRF → PG 当前版本与权限复核；Qwen Query 带检索指令，BM25 接收原始 Query |
+| 模型空间校验 | [config.py](../../packages/core/src/eduagents_core/config.py#L485) 的 `validate_embedding_collection`、`configure_models`；[milvus_store.py](../../packages/core/src/eduagents_core/vectorstore/milvus_store.py#L92) 的 `_ensure_ready`、`_row`、`_search` |
+| 重新编码 | [reencode_milvus_embeddings.py](../../scripts/reencode_milvus_embeddings.py#L166) 的 `reencode` → 停写检查 → 已发布 PG 子块 → 模型 digest 与可信日志核验 → Document Embedding → 版本化目标集合 → 全量复核；本次没有再次全量编码 |
+| 旧向量删除 | [delete_retired_milvus_vectors.py](../../scripts/delete_retired_milvus_vectors.py#L24) 的 `delete_retired` → 显式名称和别名保护 → 停写检查 → 当前集合指纹 → 删除旧集合 → 当前指纹复核 |
+| 聊天附件 | [chat_attachments.py](../../apps/api/src/eduagents_api/routers/chat_attachments.py#L211) 的 `extract_attachment_document` → 独立进程 → `recognize_pdf` → MinerU；取消/超时触发进程组退出和临时输入清理 |
+| 远程取消 | [mineru_client.py](../../packages/core/src/eduagents_core/document_recognition/mineru_client.py#L255) 的 `parse_pdf_via_mineru_api` → 公开任务 API → 超时/取消时公开 cancel API |
+| 编码兼容 | [providers.py](../../packages/core/src/eduagents_core/embedding/providers.py#L73) 的 `embed_queries_compat` 在调用前检查签名，方法内部 TypeError 原样传播 |
+| 历史评测复核 | [benchmark_reporting.py](../../eval/benchmark_reporting.py#L30) 的 `summarize_chat`、`correct_record` 和 [run_mineru_embedding_benchmark.py](../../eval/run_mineru_embedding_benchmark.py) 的默认离线入口 |
+
+未解决的边界：没有重新验证付费聊天的 HARNESS_PROTOCOL_ERROR 归因与答案支持度；
+没有重新测量完整教材质量或后台并发性能；固定 MinerU 公共 API 无结果删除接口，
+远程取消不等于删除历史解析结果。旧 BGE 权重及集合已删除且没有备份，不存在旧向量回滚；
+若将来切换模型，必须建立新版本集合并重新编码。本次未替换 Ollama。
