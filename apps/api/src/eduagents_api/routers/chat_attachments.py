@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
 import sys
 import tempfile
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from eduagents_core.config import get_settings
+from eduagents_core.logging import get_logger
 from eduagents_core.parsing.base import ParsedDocument
 from eduagents_core.parsing.registry import get_parser
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
@@ -19,6 +23,7 @@ from ..schemas import ChatAttachmentOut
 from ..uploads import read_chat_attachment
 
 router = APIRouter(prefix="/api/chat/attachments", tags=["chat"])
+log = get_logger("chat_attachments")
 
 _DOCUMENT_SUFFIXES = {".pdf", ".docx", ".pptx", ".md", ".txt"}
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
@@ -95,13 +100,36 @@ def _render_document(parsed: ParsedDocument) -> str:
 
 _SUBPROCESS_PARSE_CODE = """
 import asyncio
+import os
+import signal
 import sys
 from pathlib import Path
+
+# Keep the result pipe separate from Python and native-library diagnostics.
+_OUTPUT = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
+os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+
 from eduagents_core.config import get_settings
 from eduagents_core.document_recognition import PdfRecognitionPolicy, recognize_pdf
 from eduagents_core.parsing.base import Element, ParsedDocument, ParseError
 from eduagents_core.parsing.registry import get_parser
 from eduagents_api.routers.chat_attachments import _render_document
+
+async def _recognize(data, policy):
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    loop.add_signal_handler(signal.SIGTERM, task.cancel)
+    try:
+        return await recognize_pdf(data, policy=policy, gateway=None, vision_model="",
+                                   tenant_id="attachment", user_id="attachment")
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+
+def _output(text):
+    if len(text) > int(sys.argv[3]):
+        return 4
+    _OUTPUT.write(text.encode("utf-8"))
+    return 0
 
 def _main() -> int:
     path = Path(sys.argv[1])
@@ -111,16 +139,7 @@ def _main() -> int:
             settings = get_settings()
             policy = PdfRecognitionPolicy.from_settings(settings)
             if policy.mineru_api_url.strip() and policy.mineru_basic_enabled:
-                result = asyncio.run(
-                    recognize_pdf(
-                        path.read_bytes(),
-                        policy=policy,
-                        gateway=None,
-                        vision_model="",
-                        tenant_id="attachment",
-                        user_id="attachment",
-                    )
-                )
+                result = asyncio.run(_recognize(path.read_bytes(), policy))
                 elements: list[Element] = []
                 for page in result.pages:
                     if page.recognition_status != "ready":
@@ -141,19 +160,52 @@ def _main() -> int:
                             tmp_md.unlink(missing_ok=True)
                 if elements:
                     text = _render_document(ParsedDocument(elements=elements, page_count=result.page_count))
-                    sys.stdout.buffer.write(text.encode("utf-8"))
-                    return 0
+                    return _output(text)
         parsed = get_parser(suffix).parse(path)
     except ParseError:
         return 2
     except Exception:
         return 3
     text = _render_document(parsed)
-    sys.stdout.buffer.write(text.encode("utf-8"))
-    return 0
+    return _output(text)
 
 raise SystemExit(_main())
 """
+
+
+async def _stop_parse_process(proc):
+    if proc.returncode is not None:
+        return
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=5)
+    except TimeoutError:
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except ProcessLookupError:
+            pass
+        await proc.wait()
+
+
+async def _parse_output(stream, limit, *, discard_overflow=False):
+    result = bytearray()
+    while block := await stream.read(65536):
+        if len(result) + len(block) > limit:
+            if not discard_overflow:
+                raise HTTPException(status_code=413, detail="CHAT_ATTACHMENT_TEXT_TOO_LARGE")
+            result.extend(block[:max(0, limit - len(result))])
+        else:
+            result.extend(block)
+    return bytes(result)
 
 
 async def extract_attachment_document(filename: str, data: bytes, max_chars: int) -> str:
@@ -163,24 +215,36 @@ async def extract_attachment_document(filename: str, data: bytes, max_chars: int
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(data)
         tmp_path = Path(tmp.name)
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
-        _SUBPROCESS_PARSE_CODE,
-        str(tmp_path),
-        suffix,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    proc = None
     try:
-        stdout, _stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", _SUBPROCESS_PARSE_CODE, str(tmp_path), suffix, str(max_chars),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            start_new_session=os.name == "posix",
+        )
+        # Use the configured document deadline, including MinerU's own deadline.
+        async with asyncio.timeout(get_settings().pdf_document_timeout_seconds):
+            stdout, stderr, _ = await asyncio.gather(
+                _parse_output(proc.stdout, max_chars * 4 + 65536),
+                _parse_output(proc.stderr, 16384, discard_overflow=True), proc.wait(),
+            )
     except TimeoutError:
-        proc.kill()
-        await proc.wait()
         raise HTTPException(status_code=408, detail="CHAT_ATTACHMENT_PARSE_TIMEOUT") from None
+    except OSError as exc:
+        log.warning("attachment_parser_unavailable", error_type=type(exc).__name__)
+        raise HTTPException(status_code=503, detail="CHAT_ATTACHMENT_PARSER_UNAVAILABLE") from None
     finally:
-        tmp_path.unlink(missing_ok=True)
+        try:
+            if proc is not None:
+                cleanup = asyncio.create_task(_stop_parse_process(proc))
+                await asyncio.shield(cleanup)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+    if proc.returncode == 4:
+        raise HTTPException(status_code=413, detail="CHAT_ATTACHMENT_TEXT_TOO_LARGE")
     if proc.returncode != 0:
+        log.warning("attachment_parse_failed", suffix=suffix, exit_code=proc.returncode,
+                    stderr_bytes=len(stderr))
         raise HTTPException(status_code=422, detail="CHAT_ATTACHMENT_PARSE_FAILED")
     text = stdout.decode("utf-8", errors="replace").strip()
     if not text:

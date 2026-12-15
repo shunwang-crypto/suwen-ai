@@ -146,7 +146,7 @@ async def test_ollama_embedding_keeps_batch_order_and_rejects_wrong_space(monkey
     assert [v[0] for v in vectors] == [1, 2, 3, 4, 5]
     assert settings.embedding_model == "qwen3-embedding:0.6b"
     assert settings.milvus_collection == "school_ollama_qwen3_emb_06b_v1"
-    assert settings.retired_chunk_collection == "school"
+    assert settings.retired_chunk_collection is None
     with pytest.raises(ValueError, match="dimension"):
         await provider.embed(["9"])
 

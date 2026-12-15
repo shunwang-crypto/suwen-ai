@@ -83,3 +83,14 @@ async def test_extract_attachment_document_parses_pdf_in_isolated_subprocess():
     assert "[第 1 页]" in extracted
     assert "Chapter 2 Linear Systems" in extracted
     assert "Gaussian elimination" in extracted
+
+
+async def test_parser_python_and_native_diagnostics_do_not_enter_document_text(monkeypatch):
+    from eduagents_api.routers import chat_attachments
+
+    code = chat_attachments._SUBPROCESS_PARSE_CODE.replace(
+        "        parsed = get_parser(suffix).parse(path)",
+        "        print('python-diagnostic')\n        os.write(1, b'native-diagnostic')\n        parsed = get_parser(suffix).parse(path)",
+    )
+    monkeypatch.setattr(chat_attachments, "_SUBPROCESS_PARSE_CODE", code)
+    assert await extract_attachment_document("test.txt", b"original text", max_chars=1000) == "original text"

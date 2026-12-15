@@ -454,9 +454,9 @@ class Settings(BaseSettings):
     @property
     def ollama_collection_suffix(self) -> str:
         model_tag = (self.ollama_embedding_model or "").strip().lower()
-        if "bge-m3" in model_tag or "bge_m3" in model_tag:
+        if model_tag in {"bge-m3", "bge-m3:latest"}:
             return "_ollama_bge_m3_v1"
-        if "qwen3-embedding:0.6b" in model_tag or "qwen3_embedding" in model_tag:
+        if model_tag == "qwen3-embedding:0.6b":
             return "_ollama_qwen3_emb_06b_v1"
         slug = re.sub(r"[^a-z0-9]+", "_", model_tag).strip("_") or "default"
         return f"_ollama_{slug}_v1"
@@ -467,8 +467,10 @@ class Settings(BaseSettings):
 
     @property
     def retired_chunk_collection(self) -> str | None:
-        if self.vector_store_backend == "milvus" and self.milvus_retired_collection:
-            return self.milvus_retired_collection
+        if self.vector_store_backend == "milvus":
+            # Retirement is an explicit deployment choice. An empty setting
+            # must not resurrect an index derived from a collection suffix.
+            return self.milvus_retired_collection or None
         if self.embedding_mode == "ollama":
             for suffix in (
                 self.ollama_collection_suffix,
@@ -479,6 +481,16 @@ class Settings(BaseSettings):
                 if retired != self.vector_collection:
                     return retired
         return None
+
+    def validate_embedding_collection(self, collection: str) -> None:
+        if self.embedding_mode != "ollama":
+            return
+        # Also called by MilvusStore: model_copy does not run validators.
+        match = re.search(r"_ollama_([a-z0-9_]+?)_v\d+(?:_|$)", collection)
+        if match:
+            expected = self.ollama_collection_suffix.removeprefix("_ollama_").removesuffix("_v1")
+            if match.group(1) != expected:
+                raise ValueError("Embedding model and Milvus collection belong to different vector spaces")
 
     @model_validator(mode="after")
     def configure_models(self):
@@ -504,23 +516,23 @@ class Settings(BaseSettings):
                 setattr(self, f"{tier}_enable_thinking", None)
         if self.embedding_mode == "ollama":
             # A different embedding space needs its own index even at the same dimension.
-            if self.embedding_model and self.embedding_model not in {
-                "Qwen/Qwen3-Embedding-0.6B",
-                "BAAI/bge-m3",
-            }:
-                self.ollama_embedding_model = self.embedding_model
+            aliases = {"Qwen/Qwen3-Embedding-0.6B": "qwen3-embedding:0.6b", "BAAI/bge-m3": "bge-m3:latest"}
+            requested = aliases.get(self.embedding_model.strip(), self.embedding_model.strip())
+            if "ollama_embedding_model" in self.model_fields_set:
+                if "embedding_model" in self.model_fields_set and requested and requested != self.ollama_embedding_model:
+                    raise ValueError("EMBEDDING_MODEL conflicts with OLLAMA_EMBEDDING_MODEL; clear or align both settings")
+            elif "embedding_model" in self.model_fields_set and requested:
+                self.ollama_embedding_model = requested
             self.embedding_model = self.ollama_embedding_model
             self.embedding_dim = 1024
             suffix = self.ollama_collection_suffix
-            known_suffixes = (
-                suffix,
-                "_ollama_qwen3_emb_06b_v1",
-                "_ollama_bge_m3_v1",
-            )
             for field in ("qdrant_collection", "milvus_collection"):
                 collection = getattr(self, field)
-                if not any(collection.endswith(s) for s in known_suffixes):
+                self.validate_embedding_collection(collection)
+                if not re.search(r"_ollama_([a-z0-9_]+?)_v\d+(?:_|$)", collection) and not collection.endswith(suffix):
                     setattr(self, field, collection + suffix)
+            if self.milvus_answer_cache_collection:
+                self.validate_embedding_collection(self.milvus_answer_cache_collection)
         return self
 
     rerank_mode: Literal["live", "stub"] = "stub"

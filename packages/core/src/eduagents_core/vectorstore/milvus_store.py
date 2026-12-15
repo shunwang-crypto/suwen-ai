@@ -34,6 +34,7 @@ def _match(field: str, value: str | list[str] | int) -> str:
 
 class MilvusStore:
     def __init__(self, settings: Settings, *, answer_cache: bool = False) -> None:
+        self._settings = settings
         self._endpoint = (settings.milvus_uri, settings.milvus_token)
         self._dim = settings.embedding_dim
         self._answer_cache = answer_cache
@@ -65,6 +66,7 @@ class MilvusStore:
         await asyncio.to_thread(self._probe, timeout)
 
     def _probe(self, timeout: float) -> None:
+        self._settings.validate_embedding_collection(self._collection)
         client = self._client
         if self._collection in client.list_collections(timeout=timeout):
             self._validate_schema(client.describe_collection(self._collection, timeout=timeout))
@@ -88,6 +90,7 @@ class MilvusStore:
         await asyncio.to_thread(self._ensure_ready)
 
     def _ensure_ready(self) -> None:
+        self._settings.validate_embedding_collection(self._collection)
         client = self._client
         collection = self._collection
         if not self._has_collection(collection):
@@ -164,6 +167,7 @@ class MilvusStore:
                 raise ValueError("Milvus analyzer differs; use a versioned collection migration")
 
     def _row(self, point: VectorPoint) -> dict:
+        self._settings.validate_embedding_collection(self._collection)
         if len(point.dense) != self._dim:
             raise ValueError(f"Chunk {point.id} dense dimension does not match the collection")
         doc_id = point.payload.get("doc_id", "") if self._answer_cache else point.payload["doc_id"]
@@ -351,6 +355,7 @@ class MilvusStore:
             raise
 
     def _search(self, field, vector, filter_expression, limit) -> list[SearchHit]:
+        self._settings.validate_embedding_collection(self._collection)
         if not self._has_collection(self._collection):
             return []
         params = {"ef": max(64, limit)} if field == "dense" else {}

@@ -20,10 +20,12 @@ from typing import Any
 
 import httpx
 
+from ..logging import get_logger
 from ..parsing.base import Element
 from .markdown import normalize_page_markdown
 
 _POLL_INTERVAL_SECONDS = 0.5
+log = get_logger("mineru_client")
 _TABLE_PIPE_RE = re.compile(r"^\|.*\|$", re.MULTILINE)
 _COMPLEX_TEXT_RE = re.compile(
     r"(\$\$"
@@ -281,7 +283,9 @@ async def parse_pdf_via_mineru_api(
         "output_formats": ["default"],
         "tier": tier,
     }
-    deadline = time.monotonic() + max(5.0, timeout_seconds)
+    if timeout_seconds <= 0:
+        raise ValueError("PDF_INVALID_TIMEOUT")
+    deadline = time.monotonic() + timeout_seconds
     http_timeout = httpx.Timeout(min(60.0, max(10.0, timeout_seconds)), connect=10.0)
 
     async with httpx.AsyncClient(
@@ -290,52 +294,80 @@ async def parse_pdf_via_mineru_api(
         follow_redirects=False,
         trust_env=False,
     ) as client:
-        create_resp = await client.post("/v1/tasks", json=payload, headers=headers)
-        if create_resp.status_code >= 400:
-            raise ValueError("PDF_MINERU_TASK_REJECTED")
-        task = create_resp.json()
-        task_id = task.get("task_id")
-        files = task.get("files") or []
-        if not isinstance(task_id, str) or not task_id or not files:
-            raise ValueError("PDF_MINERU_INVALID_RESPONSE")
-        file_entry = files[0]
-        file_id = file_entry.get("file_id")
-        if file_entry.get("status") == "waiting-file" or task.get("status") == "waiting-file":
-            upload_info = file_entry.get("upload") or {}
-            upload_url = upload_info.get("url") or f"/v1/tasks/{task_id}/uploads/{file_id}"
-            upload_headers = {**headers, **(upload_info.get("headers") or {})}
-            upload_headers.setdefault("Content-Type", "application/octet-stream")
-            up_resp = await client.put(upload_url, content=data, headers=upload_headers)
-            if up_resp.status_code >= 400:
-                raise ValueError("PDF_MINERU_UPLOAD_FAILED")
-
-        while True:
-            if time.monotonic() >= deadline:
+        state = {"task_id": None, "terminal": False}
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                return await _submit_and_read(client, payload, data, headers, page_list, tier,
+                                              deadline, state)
+        finally:
+            # Cancellation and I/O failure must also release the remote CPU job.
+            if state["task_id"] and not state["terminal"]:
+                cleanup = asyncio.create_task(_cancel_task(client, state["task_id"], headers))
                 try:
-                    await client.post(f"/v1/tasks/{task_id}/cancel", headers=headers)
-                except Exception:  # noqa: BLE001
-                    pass
-                raise TimeoutError("PDF_PAGE_RECOGNITION_TIMEOUT")
-            status_resp = await client.get(f"/v1/tasks/{task_id}", headers=headers)
-            if status_resp.status_code >= 400:
-                raise ValueError("PDF_MINERU_STATUS_FAILED")
-            snapshot = status_resp.json()
-            status = snapshot.get("status")
-            if status in {"completed", "partial"}:
-                file_snap = (snapshot.get("files") or [{}])[0]
-                result_url = file_snap.get("result_url")
-                if not isinstance(result_url, str) or not result_url:
-                    raise ValueError("PDF_MINERU_RESULT_MISSING")
-                res_resp = await client.get(result_url, headers=headers)
-                if res_resp.status_code >= 400:
-                    raise ValueError("PDF_MINERU_DOWNLOAD_FAILED")
-                with zipfile.ZipFile(io.BytesIO(res_resp.content)) as zf:
-                    if "structured_content.json" not in zf.namelist():
-                        raise ValueError("PDF_MINERU_STRUCTURED_MISSING")
-                    structured = json.loads(zf.read("structured_content.json").decode("utf-8"))
-                return parse_mineru_structured_json(
-                    structured, requested_pages=page_list, default_tier=tier
-                )
-            if status in {"failed", "canceled"}:
-                raise ValueError("PDF_MINERU_PARSE_FAILED")
-            await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    # Finish before the HTTP client's context exits, even if
+                    # the owner receives a second cancellation.
+                    await cleanup
+                    raise
+
+
+async def _cancel_task(client, task_id, headers):
+    try:
+        async with asyncio.timeout(3):
+            response = await client.post(f"/v1/tasks/{task_id}/cancel", headers=headers)
+            if response.status_code not in (404, 409):
+                response.raise_for_status()
+    except Exception as exc:
+        log.warning("mineru_cancel_failed", task_id=task_id, error_type=type(exc).__name__)
+
+
+async def _submit_and_read(client, payload, data, headers, page_list, tier, deadline, state):
+    create_resp = await client.post("/v1/tasks", json=payload, headers=headers)
+    if create_resp.status_code >= 400:
+        raise ValueError("PDF_MINERU_TASK_REJECTED")
+    task = create_resp.json()
+    task_id = task.get("task_id")
+    files = task.get("files") or []
+    if not isinstance(task_id, str) or not task_id or not files:
+        raise ValueError("PDF_MINERU_INVALID_RESPONSE")
+    state["task_id"] = task_id
+    file_entry = files[0]
+    file_id = file_entry.get("file_id")
+    if file_entry.get("status") == "waiting-file" or task.get("status") == "waiting-file":
+        upload_info = file_entry.get("upload") or {}
+        upload_url = upload_info.get("url") or f"/v1/tasks/{task_id}/uploads/{file_id}"
+        upload_headers = {**headers, **(upload_info.get("headers") or {})}
+        upload_headers.setdefault("Content-Type", "application/octet-stream")
+        up_resp = await client.put(upload_url, content=data, headers=upload_headers)
+        if up_resp.status_code >= 400:
+            raise ValueError("PDF_MINERU_UPLOAD_FAILED")
+
+    while True:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("PDF_PAGE_RECOGNITION_TIMEOUT")
+        status_resp = await client.get(f"/v1/tasks/{task_id}", headers=headers)
+        if status_resp.status_code >= 400:
+            raise ValueError("PDF_MINERU_STATUS_FAILED")
+        snapshot = status_resp.json()
+        status = snapshot.get("status")
+        if status in {"completed", "partial"}:
+            state["terminal"] = True
+            file_snap = (snapshot.get("files") or [{}])[0]
+            result_url = file_snap.get("result_url")
+            if not isinstance(result_url, str) or not result_url:
+                raise ValueError("PDF_MINERU_RESULT_MISSING")
+            res_resp = await client.get(result_url, headers=headers)
+            if res_resp.status_code >= 400:
+                raise ValueError("PDF_MINERU_DOWNLOAD_FAILED")
+            with zipfile.ZipFile(io.BytesIO(res_resp.content)) as zf:
+                if "structured_content.json" not in zf.namelist():
+                    raise ValueError("PDF_MINERU_STRUCTURED_MISSING")
+                structured = json.loads(zf.read("structured_content.json").decode("utf-8"))
+            return parse_mineru_structured_json(
+                structured, requested_pages=page_list, default_tier=tier
+            )
+        if status in {"failed", "canceled"}:
+            state["terminal"] = True
+            raise ValueError("PDF_MINERU_PARSE_FAILED")
+        await asyncio.sleep(_POLL_INTERVAL_SECONDS)

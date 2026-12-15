@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import math
 import time
 from functools import lru_cache
@@ -78,10 +79,10 @@ async def embed_queries_compat(
     method = getattr(embedder, "embed_queries", None)
     if callable(method):
         if instruction is not None:
-            try:
+            parameters = inspect.signature(method).parameters.values()
+            if any(p.name == "instruction" or p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters):
                 return await method(texts, instruction=instruction)
-            except TypeError:
-                return await method(texts)
+            return await method(texts)
         return await method(texts)
     return await embedder.embed(texts)
 

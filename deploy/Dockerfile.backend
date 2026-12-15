@@ -6,7 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY packages/core packages/core
 COPY apps/api apps/api
 COPY apps/worker apps/worker
-RUN python -m pip install --no-cache-dir -e packages/core -e apps/api -e apps/worker
+COPY deploy/backend-constraints.txt backend-constraints.txt
+RUN python -m pip install --no-cache-dir -c backend-constraints.txt -e packages/core -e apps/api -e apps/worker
 
 COPY alembic.ini .
 COPY alembic alembic
