@@ -267,7 +267,17 @@ class AgentTask:
                 repair_enabled = bool(self.deps.settings.ollama_chat_model) or (
                     self.kind == "qa" and tools.repair_failed_submission
                 )
-                async with runtime:
+                from ..education.mcp import capabilities
+                mcp_schemas, mcp_handlers = capabilities(tools)
+                runtime_context = runtime
+                if run_deps.runtime_manager is not None:
+                    runtime_context = run_deps.runtime_manager.lease(
+                        gateway=run_deps.gateway, record=record, thread_id=thread_id,
+                        request=request, schemas=tools.schemas, mcp_schemas=mcp_schemas, timeout=runtime.timeout)
+                async with runtime_context as runtime:
+                    if check is not None:
+                        runtime.context_guard = lambda: check(record.state)
+                    runtime.configure_extensions(mcp_schemas, mcp_handlers, emit)
                     await runtime.run_task(
                         request,
                         session_id=record.native_session_id,

@@ -222,7 +222,10 @@ class EducationTools:
                 MEMORY_TOOL_POLICY
                 if "search_learning_memories" in self.handlers else ""
             )
-            + "本轮只可调用已注册工具：" + "、".join(self.handlers) + "。不得调用未提供的工具或猜测其他工具名称。"
+            + "宿主业务工具：" + "、".join(self.handlers)
+            + "。也可使用本轮 tools 中实际提供的原生 skill 和 mcp__education__ 工具。"
+            "按任务需要从原生 Skill 目录选择教学策略，按需加载，不要加载全部正文。"
+            "MCP 只读操作不能替代提交、事务核验和用户确认。不得调用未提供的工具。"
         )
 
     def teaching_policy(self, role):

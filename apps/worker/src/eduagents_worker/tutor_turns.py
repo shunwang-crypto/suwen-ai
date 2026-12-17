@@ -26,7 +26,9 @@ async def _start_tutor_runtime(settings):
 
         embedder = create_embedder(settings)
     memory = await create_learner_memory(settings, embedder)
-    runtime = HarnessRuntime(settings, EducationDeps(settings=settings, gateway=get_worker_gateway(settings), memory=memory))
+    from eduagents_api.learning_data import LearningData
+    runtime = HarnessRuntime(settings, EducationDeps(settings=settings, gateway=get_worker_gateway(settings),
+                                                    memory=memory, learning_data=LearningData()))
     await runtime.start()
     return runtime
 

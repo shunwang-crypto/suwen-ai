@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..gateway.base import GatewayError
 
+# Keep the offline evaluator's historical default reproducible. Live task
+# admission selects settings.education_prompt_version (now edu-v3) explicitly.
 DEFAULT_PROMPT_VERSION = "edu-v1"
 
 

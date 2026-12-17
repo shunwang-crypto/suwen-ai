@@ -29,6 +29,9 @@ class EducationDeps:
     section_sources: Callable[..., Any] | None = None
     # Revalidate retrieved identities, content, permissions and document versions.
     validate_evidence: Callable[..., Any] | None = None
+    runtime_manager: Any = None
+    # Authenticated, read-only business data; identities are supplied by the host.
+    learning_data: Any = None
 
 
 class QaState(TypedDict, total=False):

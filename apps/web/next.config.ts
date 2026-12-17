@@ -17,6 +17,7 @@ const nextConfig: NextConfig = {
   },
   rewrites() {
     return [
+      { source: "/mcp", destination: `${API_ORIGIN}/mcp` },
       {
         source: "/api/:path*",
         destination: `${API_ORIGIN}/api/:path*`,

@@ -123,6 +123,20 @@ async def invalidate_contexts(session, ctx, *, memory_ids=None, all_memory=False
     return affected
 
 
+async def invalidate_profile_contexts(session, ctx):
+    """A changed user preference revokes contexts that actually used the profile.
+
+    The caller shares lock_memory with registration. Extraction revision and
+    contexts containing unrelated memories remain independent.
+    """
+    rows = (await session.scalars(select(HarnessSession).where(
+        HarnessSession.user_id == ctx.user_id, HarnessSession.tenant_id == ctx.tenant_id))).all()
+    for row in rows:
+        used = (row.state or {}).get("_profile_context_used")
+        if used or (used is None and (row.native_archive or row.native_session_id)):
+            await _invalidate_row(session, row, reason="preferences_changed", memory_ids=[])
+
+
 async def _invalid_dependencies(session, row, state):
     """Recheck persisted dependencies on recovery; never inspect native logs."""
     dependencies = row.memory_dependencies or {}

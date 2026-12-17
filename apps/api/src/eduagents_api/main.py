@@ -161,6 +161,11 @@ async def lifespan(app: FastAPI):
             section_sources=section_sources,
             validate_evidence=validate_evidence,
         )
+        from starlette.requests import Request
+
+        from .learning_data import LearningData
+        deps.learning_data = LearningData()
+        deps.learning_data.request = Request({"type": "http", "app": app, "headers": []})
         app.state.harness = HarnessRuntime(settings, deps)
         await app.state.harness.start()
     except Exception:  # noqa: BLE001 — 运行时初始化失败时 AI 接口返回服务不可用
@@ -172,7 +177,11 @@ async def lifespan(app: FastAPI):
         gateway_mode=settings.gateway_mode,
         registration_mode_source=settings.registration_mode_source,
     )
-    yield
+    await app.state.education_mcp.start()
+    try:
+        yield
+    finally:
+        await app.state.education_mcp.close()
     # 先停止仍在后台生成的对话，再关闭其依赖的 Harness/Redis/数据库连接。
     await chat.shutdown_chat_runs()
     if getattr(app.state, "harness", None) is not None:
@@ -253,6 +262,9 @@ def create_app() -> FastAPI:
     app.include_router(feedback.router)  # P2-1 用户反馈
     app.include_router(feedback.admin_router)
     app.include_router(billing.router)  # 0006 预付额度: 钱包/流水/定价/充值订单
+    from .mcp import create_public_mcp
+    app.state.education_mcp = create_public_mcp(app, settings)
+    app.router.routes.extend(app.state.education_mcp.app.routes)
     return app
 
 

@@ -1,6 +1,6 @@
 // A native Cordis adapter. The Python host owns credentials, billing and tool scope.
 export const name = 'eduagents-bridge';
-export const inject = ['llm', 'tools'];
+export const inject = ['llm', 'tools', 'sessions'];
 
 export async function apply(ctx) {
   const endpoint = process.env.EDU_DSH_ENDPOINT;
@@ -14,6 +14,52 @@ export async function apply(ctx) {
     if (!response.ok) throw new Error(`Education bridge failed (${response.status})`);
     return response;
   }
+  // Official execution waterfall and monotonic guard apply to all sources.
+  const authorized = new WeakSet();
+  const activities = new WeakMap();
+  ctx.on('agent/pre-step', async ({ agent }, next) => {
+    const response = await post('turn', {});
+    activities.set(agent, (await response.json()).activity_id);
+    return next();
+  });
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    const decision = await next();
+    if (decision.kind !== 'allow') return decision;
+    const response = await post('authorize', {
+      name: exec.name, args: exec.arguments, call_id: exec.callId,
+    }, exec.signal);
+    if (!(await response.json()).allowed) return { kind: 'deny', reason: 'EDUCATION_TOOL_DENIED' };
+    authorized.add(exec);
+    return decision;
+  });
+  ctx.tools.guard(exec => authorized.has(exec) ? undefined : 'EDUCATION_TOOL_DENIED');
+  ctx.on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next();
+    if (decision.kind !== 'accept') return decision;
+    const response = await post('tool-event', {
+      name: exec.name, args: exec.arguments, call_id: exec.callId,
+      is_error: Boolean(result.isError), content: result.content,
+    }, exec.signal);
+    const verdict = await response.json();
+    return verdict.allowed ? decision : {
+      kind: 'block', feedback: [{ type: 'text', text: verdict.error ?? 'EDUCATION_TOOL_DENIED' }],
+    };
+  });
+  // Use the public native persistence service, never modify opaque session logs.
+  // Python waits for this acknowledged flush before copying a live idle archive.
+  ctx.on('agent/status', ({ agent, status }) => {
+    if (status !== 'idle') return;
+    const activity_id = activities.get(agent);
+    if (!activity_id) return;
+    void (async () => {
+      try {
+        await ctx.sessions.flush(agent.session);
+        await post('durable', { session_id: String(agent.session.id), activity_id });
+      } catch {
+        await post('durable', { session_id: String(agent.session.id), activity_id, error: true }).catch(() => {});
+      }
+    })();
+  });
   const adapter = {
     providerInfo: id => ({ id, name: 'EduAgents ModelGateway' }),
     providerRetryPolicy: () => undefined,

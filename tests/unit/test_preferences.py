@@ -118,6 +118,11 @@ def _patch_session(monkeypatch, session):
         yield session
 
     monkeypatch.setattr(prefs_mod, "tenant_session", fake_tenant_session)
+    from unittest.mock import AsyncMock
+    # These tests cover normalization/upsert; the lock and context invalidation
+    # transaction are exercised with real PostgreSQL in native MCP regressions.
+    monkeypatch.setattr(prefs_mod, "lock_memory", AsyncMock())
+    monkeypatch.setattr("eduagents_api.memory_context.invalidate_profile_contexts", AsyncMock())
 
 
 async def test_put_rejects_bad_enums(monkeypatch):

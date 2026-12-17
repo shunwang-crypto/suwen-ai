@@ -137,7 +137,9 @@ async def stream_task_run(
                         ),
                     }
                 elif ev["kind"] == "tool":
-                    yield {"event": "node_update", "data": _sse({"node": ev["tool"], "status": ev["status"]})}
+                    yield {"event": "node_update", "data": _sse({"node": ev["tool"], "status": ev["status"], "source": ev.get("source", "Host")})}
+                elif ev["kind"] == "context":
+                    yield {"event": "node_update", "data": _sse({"node": "compaction", "status": ev["status"]})}
                 elif ev["kind"] == "trace":
                     yield {"event": "trace_event", "data": _sse(ev["payload"])}
                 elif ev["kind"] == "custom":

@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -5,6 +6,35 @@ import pytest
 from eduagents_core.config import Settings
 from eduagents_core.embedding.providers import embed_queries_compat
 from eduagents_core.vectorstore.milvus_store import MilvusStore
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_env_example_loads_cleanly_in_default_and_ollama_modes(monkeypatch):
+    env_example = REPO_ROOT / ".env.example"
+    for key in (
+        "EMBEDDING_MODE",
+        "EMBEDDING_MODEL",
+        "OLLAMA_EMBEDDING_MODEL",
+        "MILVUS_COLLECTION",
+        "MILVUS_ANSWER_CACHE_COLLECTION",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    stub_settings = Settings(_env_file=env_example)
+    assert stub_settings.embedding_mode == "stub"
+    assert stub_settings.embedding_model == "Qwen/Qwen3-Embedding-0.6B"
+    assert stub_settings.ollama_embedding_model == "qwen3-embedding:0.6b"
+
+    ollama_settings = Settings(_env_file=env_example, embedding_mode="ollama")
+    assert ollama_settings.embedding_mode == "ollama"
+    assert ollama_settings.ollama_embedding_model == "qwen3-embedding:0.6b"
+    assert ollama_settings.embedding_model == "qwen3-embedding:0.6b"
+    assert ollama_settings.embedding_dim == 1024
+    assert (
+        ollama_settings.milvus_collection
+        == "eduagents_chunks_bm25_v2_ollama_qwen3_emb_06b_v1"
+    )
 
 
 def test_qwen_rejects_bge_chunk_or_cache_collection():

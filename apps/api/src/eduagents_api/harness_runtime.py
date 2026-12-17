@@ -12,7 +12,7 @@ from dataclasses import replace
 
 from eduagents_core.education.memory import MEMORY_TOOL_POLICY
 from eduagents_core.gateway.base import ChatResult, StreamDelta, message_text
-from eduagents_core.harness.gateway import HarnessGateway, validate_installation
+from eduagents_core.harness.gateway import validate_installation
 from eduagents_core.harness.task import AgentTask, TaskRecord, refresh_memory_context
 from psycopg_pool import AsyncConnectionPool
 from sqlalchemy import or_, select, text
@@ -355,6 +355,9 @@ class HarnessRuntime:
         self._child_slots = asyncio.Semaphore(settings.agent_collaboration_max_parallel)
         self._store = None
         self._active = {}
+        from eduagents_core.harness.runtime_manager import RuntimeManager
+        self.runtime_manager = RuntimeManager(settings)
+        self.deps.runtime_manager = self.runtime_manager
 
     async def start(self):
         validate_installation()
@@ -371,6 +374,8 @@ class HarnessRuntime:
         self._store = PostgresTaskStore(self._pool, self._child_slots,
                                        lock_timeout=(getattr(self.settings, "harness_thread_lock_timeout_seconds", None)
                                                      or self.settings.harness_timeout_seconds))
+        self.runtime_manager.validator = self._store.check_context
+        self.runtime_manager.start()
 
     async def stop(self):
         active = {task for tasks in self._active.values() for task in tasks}
@@ -378,6 +383,7 @@ class HarnessRuntime:
             task.cancel()
         if active:
             await asyncio.gather(*active, return_exceptions=True)
+        await self.runtime_manager.close()
         if self._pool:
             await self._pool.close()
 
@@ -478,6 +484,10 @@ class HarnessRuntime:
 
             memory_tools = EducationTools(self.deps, record, lambda _event: None)
             memory_tools.add_memory_search(default_query=message_text(req.messages[-1].content))
+            if kb_ids:
+                memory_tools.add_evidence_tools(kb=True, web=False)
+            from eduagents_core.education.mcp import capabilities
+            mcp_schemas, mcp_handlers = capabilities(memory_tools)
             record.native_session_id = (
                 record.native_session_id
                 or uuid.uuid5(uuid.NAMESPACE_URL, f"eduagents:{thread_id}").hex
@@ -487,12 +497,11 @@ class HarnessRuntime:
                 record.native_archive = archive
                 await self._store.save(thread_id, record)
 
-            async with HarnessGateway(
-                gateway or self.deps.gateway,
-                timeout=self.settings.harness_timeout_seconds,
-                max_calls=self.settings.harness_max_model_calls,
-                settings=self.settings,
+            async with self.runtime_manager.lease(
+                gateway=gateway or self.deps.gateway, record=record, thread_id=thread_id,
+                request=req, schemas=memory_tools.schemas, mcp_schemas=mcp_schemas,
             ) as runtime:
+                runtime.configure_extensions(mcp_schemas, mcp_handlers)
                 check = getattr(self.deps.memory, "check_context", None) or self._store.check_context
                 if check is not None:
                     runtime.context_guard = lambda: check(record.state)
@@ -524,13 +533,6 @@ class HarnessRuntime:
                     from eduagents_core.logging import get_logger
                     from eduagents_core.runtime_resources import metrics
 
-                    try:
-                        await runtime.close()
-                    except BaseException as exc:
-                        if primary_error is None:
-                            raise
-                        metrics.increment("harness_secondary_close_failed")
-                        get_logger("harness").error("harness_secondary_close_failed", error_type=type(exc).__name__)
                     record.native_archive = runtime.native_archive or record.native_archive
                     if record.status == "running":
                         record.status = "failed"

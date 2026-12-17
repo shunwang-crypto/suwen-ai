@@ -2545,3 +2545,21 @@ def evaluate(cases, *, recall_fn=recall):
 | [apps/worker/src/eduagents_worker/tutor_recognition.py](../../apps/worker/src/eduagents_worker/tutor_recognition.py) | 参照模块名称及所列入口；功能属于ARQ后台任务 | `_tutor_page_request_id`, `_parse_question_response`, `_question_response_diagnostics`, `_tutor_safe_error_code`, `_failed_pages_from_warnings`, `_model_questions`, `_tutor_pdf_policy`, `_document_text`（共11） | tests/unit/test_tutor_recognition.py; tests/integration/test_tutor_attachments.py |
 | [apps/worker/src/eduagents_worker/tutor_turns.py](../../apps/worker/src/eduagents_worker/tutor_turns.py) | 参照模块名称及所列入口；功能属于ARQ后台任务 | `_start_tutor_runtime`, `stop_tutor_runtime`, `run_tutor_turn_job`（共3） | 源码入口盘点；无直接导入测试，不声称逐分支验证 |
 | [apps/worker/src/eduagents_worker/vector_lock.py](../../apps/worker/src/eduagents_worker/vector_lock.py) | Distributed locks for destructive per-document vector operations. | `_local_lock`, `document_vector_lock`（共2） | 源码入口盘点；无直接导入测试，不声称逐分支验证 |
+
+
+## 本次原生扩展对学习链路的更新
+
+上面的 34 条业务学习链路及其历史 Commit/源码摘录保留。当前运行时入口新增：
+`HarnessRuntime.stream_chat / AgentTask.run → RuntimeManager.lease → HarnessGateway →
+bridge.mjs → 原生 Registry / MCP Client / skill → EducationMCP → EducationTools 或 LearningData`。
+
+源码位置：[RuntimeManager](../../packages/core/src/eduagents_core/harness/runtime_manager.py)、
+[统一工具策略](../../packages/core/src/eduagents_core/harness/tool_policy.py)、
+[标准 MCP Server](../../packages/core/src/eduagents_core/harness/mcp_server.py)、
+[业务 MCP 适配](../../packages/core/src/eduagents_core/education/mcp.py)、
+[公开 MCP 认证](../../apps/api/src/eduagents_api/mcp.py)、
+[只读业务数据](../../apps/api/src/eduagents_api/learning_data.py)。
+
+学习链路 1 的启动/关闭现在还管理 MCP 服务和 RuntimeManager；聊天、任务与记忆链路中的
+每轮 close 已替换为 lease/idle；检索、引用、正式提交、确认、BKT/FSRS 和账本继续走原业务
+链路。Skill 策略是原生按需数据，不取代宿主权限或提交核验。

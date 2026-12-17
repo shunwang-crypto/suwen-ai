@@ -226,6 +226,34 @@ Python SDK 和运行时，固定版本 `0.2.2rc2`。DSH 拥有模型与工具循
 工具按公开 `name/description/parameters` schema 和 `exec.callId` 身份核验；宿主不解析或编辑
 不透明原生日志，也没有接入可注入的外部/增量 Session store。
 
+正常聊天和教育任务通过 `RuntimeManager.lease()` 复用健康的原生进程，完成一轮后进入 idle。
+身份键包含用户、租户、业务线程、原生 Session 和上下文代际；模型容量、工具、Prompt Bundle、
+插件和 Skill 摘要变化会重建进程。归档摘要还会检测其他 Worker 已提交的新版本。每轮重新绑定
+Handler、fencing 和 Memory Guard；空闲时释放请求闭包，保留有界原生状态。原有 PostgreSQL
+会话锁及条件写入仍决定跨进程所有权，本地缓存不能替代它们。
+
+标准 Python MCP SDK `1.30.0` 在 `/mcp` 提供 Streamable HTTP，并独立核验登录、用户状态和
+租户权限。原生进程使用官方 `@deepseek-ai/dsh-mcp-client`，连接同一个服务工厂创建的私有
+回环端点；此绑定直接复用当前 `EducationTools` 的检索、原文阅读和 Memory Handler，因此
+TaskEvidence 与记忆依赖登记发生在工具数据交给模型之前。API 的外部 MCP 客户端使用独立、
+有界、五分钟的临时证据注册表，不建立另一套持久 Agent 或 Memory。
+
+模型只得到原生 Registry 中经服务端精确授权的 Host、MCP 和 `skill` Schema。模型响应登记
+调用 ID/参数后，官方 `tools/pre-execute`、单调 Tool Guard 和 `tools/post-execute` 再检查身份、
+任务状态、输出预算与上下文代际。未授权 Native 工具、任意 Shell、文件写入和动态 MCP 地址
+均不开放。MCP 只读；正式回答、题目、计划及用户确认继续走原有宿主核验和事务。
+
+官方 `dsh-skill`、`dsh-skill-filesystem`、`dsh-tool-skill` 从受控包目录发现六个教育 Skill。
+原生会话先发布元数据目录，模型按需调用 `skill` 加载正文。新任务默认 `edu-v3` 将教学策略
+交给 Skill，业务约束仍由宿主执行；已固定的 `edu-v1`/`edu-v2` 和离线评测默认保持可复现。
+不扫描用户/项目 Skill 目录，不提供任意附属文件读取。
+
+原生 Compaction 继续经过 `/model` 和 ModelGateway，压缩阶段无工具、不注入业务 Policy、
+不向普通 SSE 输出摘要。原生 `sessions.flush()` 在模型/工具边界及 idle 时持久化；宿主等待
+与本轮 activity ID 匹配的 flush 回执再复制不透明归档。Memory 撤销仍更新持久代际，运行中
+调用由 Guard 取消，受影响 idle Runtime 定期校验后销毁；无关会话继续恢复。已经发出的流式
+文字和外部 MCP 客户端保存的数据不能被此机制追回。
+
 `harness/task.py` 只管理任务准入、确认、取消、检查点和结果状态，一次调用提交一个原生
 Agent turn。`education/` 定义学情读取、知识库/网页检索、资料阅读、目标分析和结果提交
 工具。Agent 根据工具反馈选择搜索、阅读、提交或修正；服务端决定结果是否合格：

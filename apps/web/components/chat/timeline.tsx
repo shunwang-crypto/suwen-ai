@@ -13,6 +13,8 @@ export type TimelineItem =
 
 const NODE_LABELS: Record<string, string> = {
   agent: "处理学习任务",
+  skill: "加载教学 Skill",
+  compaction: "整理会话上下文",
   read_learning_context: "读取学情",
   search_learning_memories: "查找学习记录",
   search_knowledge_base: "检索知识库",
@@ -60,6 +62,7 @@ const STATUS_LABELS: Record<string, string> = {
   error: "失败",
   failed: "失败",
   skipped: "已跳过",
+  compacting: "正在整理",
 };
 
 const TRACE_LABELS: Record<string, string> = {
@@ -267,9 +270,12 @@ function TimelineRow({ item }: { item: TimelineItem }) {
                   : "mr-1 text-ink-muted",
             )}
             <span className="font-medium text-ink">
-              {NODE_LABELS[node] ?? node}
+              {NODE_LABELS[node] ?? (node.startsWith("mcp__education__") ? `教育工具 · ${node.slice(16)}` : node)}
             </span>
             <span className="ml-1.5 font-mono text-ink-muted">{node}</span>
+            {typeof item.data.source === "string" && (
+              <span className="ml-1.5 rounded bg-slate-100 px-1 text-ink-muted">{item.data.source}</span>
+            )}
             <span
               className={`ml-1.5 ${
                 status === "error" || status === "failed"
@@ -285,7 +291,7 @@ function TimelineRow({ item }: { item: TimelineItem }) {
           {detail && <p className="text-xs text-ink-muted">{detail}</p>}
           <ExtraFields
             data={item.data}
-            known={["node", "status", "detail", "synthetic"]}
+            known={["node", "status", "detail", "synthetic", "source"]}
           />
         </div>
       </li>

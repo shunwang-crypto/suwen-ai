@@ -119,7 +119,12 @@ async def put_preferences(
     """
     style, verbosity, interests, minutes, goal = _validate(body)
     async with tenant_session(ctx.tenant_id) as session:
+        await lock_memory(session, ctx.user_id)
         row = await session.get(UserPreference, ctx.user_id)
+        old_values = (row.explanation_style, row.verbosity, row.interests, row.daily_minutes, row.goal) if row else (None, None, [], None, None)
+        if old_values != (style, verbosity, interests, minutes, goal):
+            from ..memory_context import invalidate_profile_contexts
+            await invalidate_profile_contexts(session, ctx)
         if row is None:
             row = UserPreference(
                 user_id=ctx.user_id,

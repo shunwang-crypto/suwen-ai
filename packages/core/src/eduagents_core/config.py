@@ -182,6 +182,11 @@ class Settings(BaseSettings):
     harness_startup_timeout_seconds: float = Field(default=30.0, gt=0)
     harness_shutdown_timeout_seconds: float = Field(default=10.0, gt=0)
     harness_stream_buffer_chars: int = Field(default=65536, ge=1024)
+    harness_runtime_max_instances: int = Field(default=8, ge=1, le=64)
+    harness_runtime_idle_seconds: float = Field(default=300, gt=0)
+    harness_mcp_timeout_seconds: float = Field(default=30, gt=0)
+    harness_tool_output_max_chars: int = Field(default=32000, ge=1024)
+    harness_native_extensions_enabled: bool = True
     # Unknown endpoints use declared operator capacities; per-model overrides
     # must reflect that provider's actual deployment, including fallback routes.
     gateway_model_capabilities: dict[str, dict[str, int]] = Field(default_factory=dict)
@@ -221,7 +226,7 @@ class Settings(BaseSettings):
     memory_model_cache_dir: str = "~/.cache/eduagents/models"
     # Immutable prompt resources: select a new version for new tasks; existing
     # sessions keep the version and digest saved in their checkpoint.
-    education_prompt_version: str = Field(default="edu-v1", pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+    education_prompt_version: str = Field(default="edu-v3", pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
     # Explicit business-route provider chains.  False preserves the legacy
     # CHEAP/STANDARD/STRONG/PLAN behavior for existing deployments.
     model_routing_enabled: bool = False

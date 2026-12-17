@@ -4,14 +4,13 @@
 
 ## 当前工作环境：统一使用服务器
 
-2026-12-14 已将当前工作环境统一到 `cpu1`（4 核 ARM、约 24 GiB 内存）。
-PostgreSQL 18、Redis 8、Milvus 3.0.7、BGE-M3、API、ARQ Worker 和 Web 均在服务器运行；
-本机旧服务及专用数据卷已清理。当前只保留一个有效应用账号，服务器设置
-`REGISTRATION_MODE=closed`。部署、数据核验、清理结果和已知边界见
-[服务器迁移实录](final-audit/server-migration-20261214.md)。
+2026-12-14 将工作环境统一迁移到 `cpu1`（4 核 ARM64 Neoverse-N1、约 24 GiB 内存、无 GPU），并于 2026-12-15 完成文档解析、Embedding 模型与数据库废弃结构的收口升级：
+- **当前运行栈**：PostgreSQL 18（Alembic 单一 head `0052`）、Redis 8、Milvus 3.0.7（HNSW Dense + Jieba 原生 BM25）、Ollama **`qwen3-embedding:0.6b`**（1024 维，严格区分带官方检索指令的 Query 与无前缀 Document）、独立容器 **`MinerU 4.4.6` ONNX Basic**（纯 CPU 分层 PDF 解析，普通文字页走轻量字号感知路径，复杂表格/公式/扫描页走 Basic 结构化提取，视觉 API 仅作图表按需补充与失败兜底）、FastAPI API、ARQ Worker 和 Next.js Web 均在服务器运行。
+- **清理与资源边界**：本机旧服务及专用数据卷已清理；服务器不部署本地 Chat 模型（原 `qwen3:4b` 容器与模型卷已删除，`OLLAMA_CHAT_MODEL=`、`RETRIEVAL_LOCAL_EVIDENCE=false`）；旧 `bge-m3:latest` 权重及旧 BGE Milvus 集合已在全量重编码并校验无漂移后清理，运行环境仅保留单一默认 Embedding 模型 `qwen3-embedding:0.6b`；全部容器不设 CPU / 内存硬配额。当前只保留一个有效应用账号，服务器设置 `REGISTRATION_MODE=closed`。
+- **档案记录**：初始服务器迁移记录见[服务器迁移实录](final-audit/server-migration-20261214.md)，当前生效的 MinerU + Qwen3 升级、五维配对实测及两次课程资料扩容实录见[升级与实测报告](final-audit/mineru-qwen3-upgrade-20261215.md)，0052 废弃表清理见[迁移与回滚说明](final-audit/migration-and-rollback.md)。
 
 Windows 终端执行 `ssh -N -T suwen-tunnel` 后，浏览器访问 `http://localhost:13000`。
-隧道目前已启动；关闭终端或重启电脑后重新执行即可。日常代码调试可用 VS Code
+隧道关闭或重启电脑后重新执行即可。日常代码调试可用 VS Code
 Remote-SSH 连接 `cpu1`；服务维护目录为 `/home/ubuntu/suwen-ai-app/current`。
 本机 `.env` 已改为服务器转发地址，后面的本地依赖启动示例用于其他隔离开发环境，
 本工作环境无需重新启动本机 PostgreSQL、Redis 或 Milvus。
@@ -53,8 +52,7 @@ docker compose -p suwen-ai-milvus -f compose.milvus.yml up -d --wait
 
 首次启动时，用 `docker exec suwen-dev-postgres pg_isready -U edu -h 127.0.0.1 -d eduagents`
 确认数据库已就绪。Redis 可使用 `docker exec suwen-dev-redis redis-cli ping` 检查。
-Compose 使用 Milvus Standalone、内嵌 etcd 和持久化数据卷。默认仅在回环地址发布 19530 端口，
-内存上限可通过 `MILVUS_MEMORY_LIMIT` 配置。
+Compose 使用 Milvus Standalone、内嵌 etcd（配置了单节点 `heartbeat-interval: 1`、`election-timeout: 5`）和持久化数据卷，默认仅在回环地址发布 19530 端口，不设置容器内存硬上限。
 
 ### 将 Milvus 放在独立服务器
 
@@ -90,9 +88,9 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:19530:127.0.0.1:19530 deploy@ser
 ### Milvus 原生 BM25 迁移与回滚
 
 固定版本为 Milvus `3.0.7`、pymilvus `3.0.4`。真实服务器已验证 Jieba tokenizer、lowercase/stop
-filter、`FunctionType.BM25`、`SPARSE_INVERTED_INDEX` 和 `BM25` metric。默认新集合使用
-`eduagents_chunks_bm25_v2`，Ollama 空间仍加 `_ollama_bge_m3_v1`。旧集合不会原地改 Schema 或删除；
-`ensure_ready` 会拒绝旧 IP Schema，要求版本化迁移。
+filter、`FunctionType.BM25`、`SPARSE_INVERTED_INDEX` 和 `BM25` metric。默认基础集合名为
+`eduagents_chunks_bm25_v2`；Ollama 模式自动或显式绑定模型专属后缀（**当前默认 `qwen3-embedding:0.6b` 对应 `_ollama_qwen3_emb_06b_v1`**，历史 `bge-m3` 对应 `_ollama_bge_m3_v1`），配置层与 `MilvusStore` 均禁止跨向量空间混读写。旧集合不会原地改 Schema 或自动删除；`ensure_ready` 会拒绝旧 IP Schema，要求版本化迁移。
+若同时切换 Embedding 模型（如从历史 BGE-M3 升级到当前 `qwen3-embedding:0.6b`），不能直接复用旧 Dense 向量，须停写并使用 `scripts/reencode_milvus_embeddings.py` 基于 PostgreSQL 当前已发布子块全量重编码至新版本集合（详见[升级报告](final-audit/mineru-qwen3-upgrade-20261215.md)）。下文命令保留**同一模型空间内（以当时 BGE-M3 为例）从旧 IP 集合升级到原生 BM25 集合**的历史操作记录。
 
 迁移采用冻结写入，没有双写或增量追平。必须停止所有写入该集合的 API、Worker、后台 cron 和维护脚本，
 包括宿主机运行的进程及另一套容器部署，等待在途任务退出；在切换配置、验证与回滚决定完成前保持停写。
@@ -158,7 +156,7 @@ python scripts/migrate_milvus_bm25.py --rollback \
 源没有答案缓存集合时省略该参数，旧代码会在新 Dense-only 答案集合重填缓存。缓存是可重建结果，
 严禁把答案缓存作为 chunk 迁移源。失败时保留源与目标，保持停写并修复原因，不删除旧索引。
 
-### 原生 BM25 的真实验证与配对评测
+### 原生 BM25 的真实验证与配对评测（历史 BGE-M3 基线，2026-12-13）
 
 ~~~bash
 EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 \
@@ -259,8 +257,8 @@ docker compose -p suwen-ai-app -f compose.app.yml build api web
 docker compose -p suwen-ai-app -f compose.app.yml run --rm -e MIGRATION_DATABASE_URL api python -m alembic upgrade head
 ~~~
 
-部署[独立 Embedding 服务](#独立-embedding-服务)后，在 `runtime.env` 设置 `DEEPSEEK_API_KEY`。
-DeepSeek Flash 处理生成与图片，BGE-M3 在 CPU 服务中生成检索向量。已有课程沿用原来的 BGE-M3 索引。
+部署[独立 Embedding 服务](#独立-embedding-服务)与可选的 MinerU Basic 解析容器后，在 `runtime.env` 设置 `DEEPSEEK_API_KEY`。
+DeepSeek Flash 处理文本生成与按需视觉兜底，Ollama `qwen3-embedding:0.6b` 在 CPU 服务中生成 1024 维检索向量（Query 自动添加官方英文检索指令，Document 保持无前缀原文），MinerU Basic 在独立容器中处理复杂表格、数学公式与扫描 PDF 页面。切换 Embedding 模型时必须重建对应版本化集合，禁止直接指向旧 BGE-M3 集合。
 
 ~~~dotenv
 GATEWAY_MODE=live
@@ -268,10 +266,16 @@ VISION_MODEL=deepseek-flash
 MODEL_ROUTING_ENABLED=false
 OLLAMA_CHAT_MODEL=
 EMBEDDING_MODE=ollama
+OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b
+EMBEDDING_MODEL=
 OLLAMA_EMBEDDING_BASE_URL=http://127.0.0.1:11434
 OLLAMA_EMBEDDING_REQUIRE_GPU=false
 OLLAMA_REQUIRE_GPU=false
 RETRIEVAL_LOCAL_EVIDENCE=false
+MILVUS_COLLECTION=eduagents_chunks_bm25_v2_ollama_qwen3_emb_06b_v1
+MILVUS_ANSWER_CACHE_COLLECTION=eduagents_chunks_bm25_v2_ollama_qwen3_emb_06b_v1_answers
+MINERU_API_URL=http://127.0.0.1:18600
+MINERU_BASIC_ENABLED=true
 ~~~
 
 ~~~bash
@@ -300,9 +304,14 @@ Token 单价用于项目预算估算，实际费用以供应商账单为准。[D
 
 ## 教材检索与 Ollama
 
-以下配置用于比较 Ollama 生成和引文选择。运行 `ollama pull bge-m3` 与
-`ollama pull qwen3:4b-instruct-2507-q4_K_M` 下载模型。
-将以下配置写入 `.env`，并将 `OLLAMA_BASE_URL` 指向 API 和 Worker 都能访问的服务。
+当前正式部署方案统一采用 **Ollama `qwen3-embedding:0.6b`（1024 维）+ Milvus 原生 BM25 + MinerU 4.4.6 ONNX Basic CPU 分层解析 + 远端 `deepseek-flash` 生成**，不在服务器部署本地 Ollama Chat 模型（详见上节 [Linux 服务器部署](#linux-服务器部署) 与下方的 [独立 Embedding 服务](#独立-embedding-服务)）。当前方案在 `cpu1`（4 vCPU ARM64，无 GPU）上的完整五维实测、两次资料扩容配对评测、失败样本及局限性已汇总于 [README 真实评测章节](../README.md#真实评测与实验记录) 与 [MinerU + Qwen3 升级实测报告](final-audit/mineru-qwen3-upgrade-20261215.md)。
+
+### 历史实验：本地 Ollama 生成、引文选择与 BGE-M3 基线
+
+> **版本边界说明**：本小节及下方的合成语料消融记录的是 **2026-12-15 切换至 `qwen3-embedding:0.6b` 与删除服务器本地 Chat 模型之前的历史实验**（在 RTX 5060 Laptop GPU 开发机上使用 `bge-m3` 与 `qwen3:4b-instruct-2507-q4_K_M`）。保留这些配置与数据仅用于追溯历史实验设计与离线复现，**不代表当前线上部署配置**。
+
+以下历史配置曾在本地 GPU 环境用于比较 Ollama 本地生成和本地引文选择（运行 `ollama pull bge-m3` 与
+`ollama pull qwen3:4b-instruct-2507-q4_K_M`）：
 
 ~~~dotenv
 EMBEDDING_MODE=ollama
@@ -347,21 +356,31 @@ docker compose -p suwen-ai-embedding -f compose.embedding.yml exec ollama ollama
 docker compose -p suwen-ai-mineru -f compose.mineru.yml up -d --build
 ~~~
 
-服务默认绑定服务器回环地址 11434。应用端可以通过 SSH 转发连接。
+Ollama 默认绑定服务器回环地址 `127.0.0.1:11434`，MinerU 默认绑定 `127.0.0.1:18600`。
+当 API 和 Worker 运行在 SSH 客户端所在主机时，需要分别转发这两个端口。以下示例假设两项服务部署在同一台服务器；分开部署时，分别连接对应服务器建立隧道。
 
 ~~~bash
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:11435:127.0.0.1:11434 deploy@server
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:11435:127.0.0.1:11434 \
+  -L 127.0.0.1:18600:127.0.0.1:18600 deploy@server
 ~~~
 
 ~~~dotenv
 EMBEDDING_MODE=ollama
+OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b
 OLLAMA_EMBEDDING_BASE_URL=http://127.0.0.1:11435
 OLLAMA_EMBEDDING_REQUIRE_GPU=false
+MINERU_API_URL=http://127.0.0.1:18600
+MINERU_BASIC_ENABLED=true
 ~~~
 
-API 和 Worker 在同一个环境中用以上配置连接 Embedding。聊天和来源选择由 `OLLAMA_BASE_URL`
+API 和 Worker 与服务部署在同一台服务器时，无需 SSH 转发，Embedding 地址直接使用 `http://127.0.0.1:11434`，MinerU 地址使用 `http://127.0.0.1:18600`。
+
+API 和 Worker 在同一个环境中用以上配置连接 Embedding 与独立 MinerU Basic 解析服务（`127.0.0.1:18600`，聊天附件也在独立子进程解析，不在 FastAPI 请求线程内直接解析文档）。聊天和来源选择由 `OLLAMA_BASE_URL`
 及各模型档位控制。省略 Embedding 专用设置时，客户端使用原 Ollama 地址并继承 GPU 策略。
-迁移到其他主机时核对 `/api/tags` 中的模型摘要和输出维度。切换模型权重时应为新向量空间重建索引。
+迁移到其他主机时核对 `/api/tags` 中的模型摘要和输出维度。切换模型权重时必须使用 `scripts/reencode_milvus_embeddings.py` 为新向量空间重建版本化索引，禁止混用不同模型的向量集合。
+
+以下《动手学深度学习》导入与评测记录、以及 `v2.jsonl` 三本合成教材（60 题，54 道可答题）消融表同样属于**历史 `BGE-M3` / 本地 GPU 阶段基线**（当前 `qwen3-embedding:0.6b` 在服务器上的同语料配对结果与扩容复测见 [MinerU + Qwen3 升级实测报告](final-audit/mineru-qwen3-upgrade-20261215.md)）：
 
 启动服务并准备演示账号后，可将《动手学深度学习》中文教材导入新知识库，再运行课程评测。
 
@@ -588,9 +607,11 @@ Retry-After与指数退避较大者并加抖动；超过请求期限的Retry-Aft
 教育任务缓存默认128事件/4194304字节，溢出停止进度但等待任务检查点/终态；物理取消仍取消任务。
 恢复读取PG状态或聊天历史，不能从内存事件缓存重放。最终聊天答案仍保存在独立累积器和业务历史中。
 
-### 0046/0047 升级、恢复与回滚
+### 0046/0047 升级、恢复与回滚（历史节点；当前 head 为 0052）
 
-当前迁移链为 `0045 → 0046 → 0047`，须暂停所有新旧API、ARQ与维护写入，保留符合现有
+> 注：当前仓库与服务器最新 Alembic 单一 head 已推进至 `0052`（`0048`–`0052` 完整升级、废弃空表清理及业务回滚边界见 [迁移与回滚说明](final-audit/migration-and-rollback.md)）。本节保留 `0045 → 0046 → 0047` 计划与文档发布代际机制的专项恢复与回滚步骤。
+
+当时迁移链为 `0045 → 0046 → 0047`，须暂停所有新旧API、ARQ与维护写入，保留符合现有
 数据保留政策的数据库备份，核对当前chunk集合配置，再用高权限迁移DSN执行：
 
 ~~~bash
@@ -1152,7 +1173,7 @@ make migration-check
 ~~~bash
 export READONLY_DATABASE_URL='<PostgreSQL DSN>'
 export READONLY_MILVUS_URI='http://127.0.0.1:19530'
-export READONLY_MILVUS_COLLECTION='eduagents_chunks'
+export READONLY_MILVUS_COLLECTION='eduagents_chunks_bm25_v2_ollama_qwen3_emb_06b_v1'
 python scripts/check_vector_drift.py
 ~~~
 
@@ -1173,3 +1194,45 @@ make test-web
 ~~~
 
 更新受影响的 README 或现有指南，并在 Pull Request 描述中附复现命令和验证结果。临时评测输出保存在独立目录。
+
+
+## 原生 MCP、Skill 与常驻 Runtime（本次集成）
+
+SDK / Runtime 保持 `0.2.2rc2`，Python MCP 固定 `1.30.0`。安装和镜像构建从固定依赖与包内
+插件/Skill 资源获得全部能力，运行时不执行网络插件安装。无需新数据库或新服务容器；
+PostgreSQL head 仍为 `0052`，没有 Schema 迁移，也未修改服务器用户或教材。
+
+环境配置：`HARNESS_NATIVE_EXTENSIONS_ENABLED=true`、`HARNESS_RUNTIME_MAX_INSTANCES=8`、
+`HARNESS_RUNTIME_IDLE_SECONDS=300`、`HARNESS_MCP_TIMEOUT_SECONDS=30`、
+`HARNESS_TOOL_OUTPUT_MAX_CHARS=32000`、`EDUCATION_PROMPT_VERSION=edu-v3`。
+这些是运行时实例/请求/输出预算，不是容器 CPU 或内存硬限制。原有窗口、Compaction 和归档
+预算保持各自含义。已有任务保留保存的 Prompt Bundle 版本；更改环境不会改写历史草案。
+
+API 启动仍为 `uvicorn eduagents_api.main:app --host 127.0.0.1 --port 18000`；Worker 仍使用原有
+ARQ 命令。Web `/mcp` 同源代理到 API `/mcp`，独立标准 MCP Client 也可直连 API。使用现有
+有效 access token 的 `Authorization: Bearer ...`，不接受模型传入的 user_id/tenant_id。
+原生 Client 的临时回环地址和随机凭据由宿主配置，不接受模型动态注册服务器。
+
+标准工具包括课程列表、课程检索/原文阅读、Memory、正式学情/偏好、近期错题、评分、薄弱点、
+到期复习、正式计划/进度/安排和待确认任务。课程任务只暴露已有授权能力；MCP 不发布计划、
+评分或提交作答。没有数据返回空集合；异常/超时返回可观测错误，过长结果要求缩小读取范围。
+到期复习复用已有今日队列，课程过滤后的队列不是完整全课程到期总数。
+
+六个 Skill 位于 `packages/core/src/eduagents_core/harness/skills/*/SKILL.md`。官方 Provider
+只扫描此受控目录。原生 `skill` 负责加载正文，Python 不实现 Skill Loader；没有附属资源文件，
+不开放服务器文件系统。教学策略从新 `edu-v3` 精简 Prompt 按需转入 Skill，引用真实性、
+BKT/FSRS、事务、状态转换、用户确认和 Memory 生命周期仍由原实现负责。
+
+部署更新需要在服务器工作目录取得本次 Commit，将上述变量写入既有 `runtime.env`，构建
+`compose.app.yml` 中的 API/Web 镜像，并受控重启 API、Worker、Web。不要删除数据目录、
+旧教材集合、业务表或 Harness 归档。本轮只完成源码、安装包和 Compose 配置验证，未重启
+服务器的现有演示服务。回滚可重建升级前镜像并恢复环境配置；不需要 Alembic downgrade。
+旧代码恢复包含新扩展事件的归档尚未做回退演练，必要时以新 Session 保留合法业务 State 重建，
+不能自行编辑 SDK 日志或 Base64 归档。
+
+空闲 Runtime 释放请求、工具、授权和 Guard 闭包；Native Session 文件只在其私有临时目录内。
+关闭/失效会清理这些文件和 MCP Listener。固定 Native ID 的共享 cwd 为空目录，为避免另一
+Worker 恢复时被删除而保留；它不保存会话或记忆。删除长期 Memory 不等于删除原始聊天历史。
+已发送的流式内容和外部客户端保存的返回值不在此撤销范围内。
+
+验证明细见 [本次真实测试记录](final-audit/test-report.md#原生-mcp-skill-与-runtime-集成验证)。

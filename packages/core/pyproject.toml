@@ -9,6 +9,8 @@ dependencies = [
     "structlog>=24.1",
     "deepseek-harness-sdk==0.2.2rc2",
     "aiohttp>=3.10",
+    "mcp==1.30.0",
+    "uvicorn>=0.30",
     "langfuse>=4.0",
     "openai>=1.40",
     "tenacity>=8.3",
@@ -41,4 +43,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 # 内容审核词表随包分发 (可替换文件, 见 eduagents_core/moderation.py)
-eduagents_core = ["data/*.txt", "harness/*.mjs", "harness/*.yml", "education/*.json", "education/prompt_versions/*.json"]
+eduagents_core = ["data/*.txt", "harness/*.mjs", "harness/*.yml", "harness/skills/*/SKILL.md", "education/*.json", "education/prompt_versions/*.json"]

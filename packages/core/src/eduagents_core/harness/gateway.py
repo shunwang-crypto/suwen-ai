@@ -35,6 +35,7 @@ from ..gateway.base import (
 )
 from ..gateway.capacity import estimate_messages_tokens, estimate_request_tokens
 from ..runtime_resources import metrics as resource_metrics
+from .tool_policy import MCP_PREFIX, SKILL_NAMES, permitted_schemas, skill_root, source
 
 
 def validate_installation():
@@ -176,6 +177,119 @@ class HarnessGateway:
         self._chat_overlay = None
         self._chat_seed = ()
         self.context_guard: Callable[[], Awaitable[None]] | None = None
+        self._mcp_schemas = []
+        self._mcp_handlers = {}
+        self._mcp_listener = None
+        self._native_authorized = {}
+        self._mcp_consumed = set()
+        self._mcp_lock = asyncio.Lock()
+        self._durable = asyncio.Event()
+        self._resumed = False
+        self._event_sink = None
+
+    @property
+    def healthy(self):
+        return self._close_task is None and self._error is None
+
+    def configure_extensions(self, schemas=(), handlers=None, emit=None):
+        self._mcp_schemas = list(schemas)
+        self._mcp_handlers = handlers or {}
+        self._event_sink = emit
+
+    def detach_turn(self):
+        """Idle processes retain native state, never the last request's closures."""
+        self._req = self._policy = self._checkpoint = self.context_guard = None
+        self._tools, self._schemas = {}, []
+        self._mcp_handlers, self._mcp_schemas = {}, []
+        self._task_complete = self._repair_tool_call = self._should_repair_tool_call = None
+        self._chat_overlay, self._chat_seed = None, ()
+        self._native_prompt = self._activity_id = ""
+        self._tool_grants.clear()
+        self._tool_results.clear()
+        self._tool_locks.clear()
+        self._native_authorized.clear()
+        self._mcp_consumed.clear()
+        self._results = []
+        self._event_sink = None
+
+    async def _authorize(self, request):
+        body = await request.json()
+        name, args, call_id = body.get("name"), body.get("args"), body.get("call_id")
+        try:
+            await self._check_context()
+            if self._req is None or not isinstance(call_id, str) or self._tool_grants.get(call_id) != (name, args):
+                raise GatewayError("HARNESS_TOOL_DENIED", "工具执行未经本轮授权")
+            if self._task_complete is not None and self._task_complete():
+                raise GatewayError("HARNESS_TOOL_DENIED", "任务已停止接受工具调用")
+            if name == "skill" and (not isinstance(args, dict) or args.get("name") not in SKILL_NAMES):
+                raise GatewayError("HARNESS_TOOL_DENIED", "Skill 未授权")
+            self._native_authorized[call_id] = (name, args)
+            if self._event_sink:
+                self._event_sink({"kind": "tool", "tool": name, "source": source(name), "status": "running"})
+            return web.json_response({"allowed": True})
+        except GatewayError as exc:
+            resource_metrics.increment("harness_tool_denied")
+            if exc.code == "HARNESS_CONTEXT_INVALIDATED":
+                self._error = exc
+                self._failed.set()
+            return web.json_response({"allowed": False})
+
+    async def _tool_event(self, request):
+        body = await request.json()
+        try:
+            await self._check_context()
+            name, call_id, args = body.get("name"), body.get("call_id"), body.get("args")
+            if (body.get("is_error") and self._tool_grants.get(call_id) == (name, args)
+                    and call_id not in self._native_authorized):
+                # A denied execution's canonical error can guide model repair;
+                # no unexecuted source result is accepted as evidence.
+                return web.json_response({"allowed": True})
+            if self._native_authorized.get(call_id) != (name, args):
+                raise GatewayError("HARNESS_TOOL_DENIED", "工具结果未经授权")
+            size = len(json.dumps(body.get("content"), ensure_ascii=False))
+            if size > getattr(self.settings, "harness_tool_output_max_chars", 32000):
+                return web.json_response({"allowed": False, "error": "HARNESS_TOOL_OUTPUT_LIMIT"})
+            if name == "skill" and not body.get("is_error"):
+                resource_metrics.increment("harness_skill_loads")
+            if self._event_sink:
+                self._event_sink({"kind": "tool", "tool": name, "source": source(name),
+                                  "status": "failed" if body.get("is_error") else "done"})
+            return web.json_response({"allowed": True})
+        except BaseException as exc:
+            self._error = exc
+            self._failed.set()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            return web.json_response({"allowed": False, "error": "HARNESS_CONTEXT_INVALIDATED"})
+
+    async def _native_durable(self, request):
+        body = await request.json()
+        if (self._req is not None and body.get("session_id") == self.native_session_id
+                and body.get("activity_id") == self._activity_id):
+            if body.get("error"):
+                self._error = GatewayError("HARNESS_CHECKPOINT_FAILED", "原生会话持久化失败")
+                self._failed.set()
+            self._durable.set()
+        return web.json_response({"ok": True})
+
+    async def _mcp_dispatch(self, _identity, name, args):
+        await self._check_context()
+        async with self._mcp_lock:
+            matches = [call_id for call_id, grant in self._native_authorized.items()
+                       if grant == (MCP_PREFIX + name, args) and call_id not in self._mcp_consumed]
+            if self._req is None or not matches or name not in self._mcp_handlers:
+                raise GatewayError("HARNESS_TOOL_DENIED", "MCP 调用未经授权")
+            call_id = matches[0]
+            self._mcp_consumed.add(call_id)
+        try:
+            result = await self._guarded_wait(self._mcp_handlers[name](args))
+            await self._check_context()
+            return result
+        except GatewayError as exc:
+            if exc.code == "HARNESS_CONTEXT_INVALIDATED":
+                self._error = exc
+                self._failed.set()
+            raise
 
     async def _check_context(self):
         if self.context_guard is not None:
@@ -272,6 +386,14 @@ class HarnessGateway:
                 self._harness = None
                 self.native_archive = self.archive()
         finally:
+            if self._mcp_listener is not None:
+                try:
+                    await self._mcp_listener.close()
+                except Exception as exc:
+                    self.cleanup_errors.append(type(exc).__name__)
+                    resource_metrics.increment("harness_mcp_cleanup_failed")
+                finally:
+                    self._mcp_listener = None
             if self._runner is not None:
                 await self._runner.cleanup()
                 self._runner = None
@@ -279,7 +401,9 @@ class HarnessGateway:
                 self._home.cleanup()
                 self._home = None
             if self._workspace is not None:
-                self._workspace.rmdir()
+                # This stable, empty cwd may be used by another worker restoring
+                # the same native ID. Session data lives only in private _home.
+                # Removing a shared cwd on idle eviction would break that worker.
                 self._workspace = None
             self._tool_grants.clear()
             self._tool_results.clear()
@@ -288,6 +412,8 @@ class HarnessGateway:
             self._chat_overlay = self._req = self._policy = None
             self._tools = {}
             self._native_prompt = ""
+            if getattr(self._error, "code", None) == "HARNESS_CONTEXT_INVALIDATED":
+                self.native_archive = {}
 
     async def _resolve_limits(self, req):
         if req is None:
@@ -324,9 +450,8 @@ class HarnessGateway:
         if not isinstance(native_tools, list) or any(not isinstance(tool, dict) or not isinstance(tool.get("name"), str)
                                                      for tool in native_tools):
             raise GatewayError("HARNESS_PROTOCOL_ERROR", "原生工具声明无效")
-        allowed = {tool["name"] for tool in native_tools}
-        return tuple({"type": "function", "function": schema} for schema in self._schemas
-                     if schema["name"] in allowed and schema["name"] in self._tools)
+        return permitted_schemas(native_tools, self._schemas, self._tools, self._mcp_schemas,
+                                 skills=bool(self.native_session_id) and getattr(self.settings, "harness_native_extensions_enabled", True))
 
     async def _start(self):
         if self._harness is not None:
@@ -355,6 +480,15 @@ class HarnessGateway:
 
         app.router.add_post("/tools", schemas)
         app.router.add_post("/tool", self._tool)
+        app.router.add_post("/authorize", self._authorize)
+        app.router.add_post("/tool-event", self._tool_event)
+        app.router.add_post("/durable", self._native_durable)
+        async def turn(_request):
+            await self._check_context()
+            if self._req is None:
+                raise web.HTTPForbidden()
+            return web.json_response({"activity_id": self._activity_id})
+        app.router.add_post("/turn", turn)
         self._runner = web.AppRunner(app, handler_cancellation=True)
         await self._runner.setup()
         server = await asyncio.get_running_loop().create_server(self._runner.server, "127.0.0.1", 0)
@@ -394,6 +528,21 @@ class HarnessGateway:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         assets = Path(__file__).parent
+        extensions = bool(self.native_session_id) and getattr(self.settings, "harness_native_extensions_enabled", True)
+        mcp_url = "http://127.0.0.1:1/mcp"
+        if extensions and self._mcp_schemas:
+            from .mcp_server import EducationMCP, MCPListener
+
+            async def authenticate_mcp(request):
+                if request.headers.get("authorization") != f"Bearer {self._token}":
+                    raise ValueError("MCP_UNAUTHORIZED")
+                return self.native_session_id
+
+            self._mcp_listener = MCPListener(EducationMCP(
+                self._mcp_schemas, self._mcp_dispatch, authenticate_mcp,
+                timeout=getattr(self.settings, "harness_mcp_timeout_seconds", 30),
+                max_chars=getattr(self.settings, "harness_tool_output_max_chars", 32000)))
+            mcp_url = await self._mcp_listener.start()
         patch = Path(self._home.name) / "education.patch.yml"
         host_context = (self._policy() if self._policy is not None else "") + "\n".join(
             message_text(message.content) for message in self._chat_seed)
@@ -409,6 +558,12 @@ class HarnessGateway:
             (assets / "education.patch.yml")
             .read_text()
             .replace("EDU_DSH_PLUGIN_PATH", json.dumps(str(assets / "bridge.mjs")))
+            .replace("EDU_DSH_SKILLS_PATH", json.dumps(str(skill_root())))
+            .replace("EDU_DSH_EXTENSIONS_DISABLED", "false" if extensions else "true")
+            .replace("EDU_DSH_MCP_DISABLED", "false" if extensions and self._mcp_schemas else "true")
+            .replace("EDU_DSH_MCP_URL", json.dumps(mcp_url))
+            .replace("EDU_DSH_MCP_AUTH", json.dumps(f"Bearer {self._token}"))
+            .replace("EDU_DSH_MCP_TIMEOUT", str(int(getattr(self.settings, "harness_mcp_timeout_seconds", 30) * 1000)))
             .replace("EDU_DSH_COMPACTION_HEADROOM", str(headroom))
             .replace("EDU_DSH_COMPACTION_MAX_TOKENS", str(self.compaction_max_tokens))
             .replace("EDU_DSH_COMPACTION_RETAIN_RATIO", str(getattr(self.settings, "harness_compaction_retain_ratio", 0.2)))
@@ -500,6 +655,10 @@ class HarnessGateway:
             await self.checkpoint()
             native = self.native_session_id is not None
             compaction = body.get("purpose") == "compaction"
+            if compaction:
+                resource_metrics.increment("harness_compactions")
+                if self._event_sink:
+                    self._event_sink({"kind": "context", "status": "compacting"})
             native_messages = body.get("messages") or []
             messages = _history(native_messages, native=native)
             if native:
@@ -603,6 +762,7 @@ class HarnessGateway:
                 if result is None:
                     raise GatewayError("HARNESS_PROTOCOL_ERROR", "模型缺少最终响应")
             allowed_names = {tool["function"]["name"] for tool in tools}
+            allowed_specs = {tool["function"]["name"]: tool["function"] for tool in tools}
             new_grants = {}
             for call in result.tool_calls:
                 fn, call_id = call["function"], call["id"]
@@ -616,9 +776,17 @@ class HarnessGateway:
                     raise GatewayError("HARNESS_PROTOCOL_ERROR", "工具参数不是有效 JSON") from None
                 if not isinstance(arguments, dict):
                     raise GatewayError("HARNESS_PROTOCOL_ERROR", "工具参数必须是对象")
+                if source(fn["name"]) != "Host":
+                    from jsonschema import Draft202012Validator
+                    if not Draft202012Validator(allowed_specs[fn["name"]]["parameters"]).is_valid(arguments):
+                        raise GatewayError("HARNESS_PROTOCOL_ERROR", "原生工具参数不符合本轮协议")
                 new_grants[call_id] = (fn["name"], arguments)
             self._tool_grants.update(new_grants)
             self._results.append(result)
+            if compaction:
+                resource_metrics.increment("harness_compaction_tokens", result.prompt_tokens + result.completion_tokens)
+                if self._event_sink:
+                    self._event_sink({"kind": "context", "status": "done"})
             await self._check_context()
             await emit({"type": "block-end", "index": 0, "block": {"type": "text", "text": text}})
             if req.tools and result.reasoning_content:
@@ -698,8 +866,9 @@ class HarnessGateway:
         # session/prompt deliberately bypasses coding-agent slash commands.
         from deepseek_harness.api import final_response
 
-        if self.native_session_id and self.native_archive and not repair:
+        if self.native_session_id and self.native_archive and not repair and not self._resumed:
             self._harness.client.resume_session(session_id)
+            self._resumed = True
         prompt = self._native_prompt if self.native_session_id else "Complete the host educational task."
         if repair:
             prompt = (
@@ -711,6 +880,7 @@ class HarnessGateway:
                 session_id,
                 [{"type": "text", "text": prompt}],
             )
+            self._resumed = True
             last_assistant_event = None
             while True:
                 notification = subscription.next()
@@ -739,6 +909,12 @@ class HarnessGateway:
         self._tool_grants.clear()
         self._tool_results.clear()
         self._tool_locks.clear()
+        self._native_authorized.clear()
+        self._mcp_consumed.clear()
+        self._tokens.pending = ""
+        self._tokens.ready.clear()
+        self._tokens.peak_chars = 0
+        self._prompt_workers = {task for task in self._prompt_workers if not task.done()}
         self._error = None
         self._failed.clear()
         prompt = failed = None
@@ -753,12 +929,17 @@ class HarnessGateway:
                 for turn in range(1 + getattr(self.settings, "harness_max_repair_turns", 1)):
                     repair = turn > 0
                     self._repairing = repair
+                    self._durable.clear()
                     prompt = asyncio.create_task(asyncio.to_thread(self._prompt, session_id, repair=repair))
                     self._prompt_workers.add(prompt)
                     await self._guarded_wait(asyncio.wait([prompt, failed], return_when=asyncio.FIRST_COMPLETED))
                     if self._error:
                         raise self._error
                     text = await asyncio.shield(prompt)
+                    if self.native_session_id:
+                        await self._guarded_wait(self._durable.wait())
+                        await self.checkpoint()
+                        self.native_archive = self.archive()
                     if self._task_complete is None or self._task_complete() or self._calls >= self.max_calls:
                         break
             if self._error:
@@ -773,6 +954,7 @@ class HarnessGateway:
             await self._close_preserving(error)
             raise error from exc
         except BaseException as exc:
+            self._error = exc
             await self._close_preserving(exc)
             raise
         finally:
@@ -866,24 +1048,49 @@ class HarnessGateway:
             ensure_ascii=False,
         )
 
-    async def stream_chat(self, req: ChatRequest) -> AsyncIterator[StreamDelta | ChatResult]:
+    async def stream_chat(self, req: ChatRequest) -> AsyncIterator[StreamDelta | ChatResult | dict]:
+        from .stream_buffer import TaskEventBuffer
+        progress = TaskEventBuffer()
+        previous_sink = self._event_sink
+
+        def emit_progress(event):
+            progress.publish(event)
+            if previous_sink:
+                previous_sink(event)
+
+        self._event_sink = emit_progress
         task = asyncio.create_task(self._run(req, streaming=True))
-        take = None
+        take = take_event = None
         try:
             while not task.done():
                 take = asyncio.create_task(self._tokens.get())
+                take_event = asyncio.create_task(progress.get())
                 done, _pending = await asyncio.wait(
-                    [take, task], return_when=asyncio.FIRST_COMPLETED
+                    [take, take_event, task], return_when=asyncio.FIRST_COMPLETED
                 )
                 if take in done:
                     yield take.result()
                 else:
                     take.cancel()
                     await asyncio.gather(take, return_exceptions=True)
+                if take_event in done:
+                    event = take_event.result()
+                    if event.get("kind") == "error":
+                        raise GatewayError(event["code"], "工具进度缓冲已满，请重新连接")
+                    yield event
+                else:
+                    take_event.cancel()
+                    await asyncio.gather(take_event, return_exceptions=True)
+            while progress.events:
+                yield progress.get_nowait()
             while not self._tokens.empty():
                 yield self._tokens.get_nowait()
             yield await task
         finally:
+            self._event_sink = previous_sink
+            if take_event is not None and not take_event.done():
+                take_event.cancel()
+                await asyncio.gather(take_event, return_exceptions=True)
             if take is not None and not take.done():
                 take.cancel()
                 await asyncio.gather(take, return_exceptions=True)

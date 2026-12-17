@@ -117,3 +117,25 @@
 用户已授权删除无用结构。已在服务器删除7张旧表和4个无效列，head0052、API/Worker镜像8d45b6f、ready=ok。59张保留业务表数据哈希及22条Harness会话archive/state/pending哈希保持；用户/机构/课程/教材/正式Plan/BKT/FSRS/Memory均保留。
 
 7项迁移与并发、38项单元、47项真实PG/Milvus业务回归通过。Schema仅移除明确废弃且无业务内容的结构和旧版本metadata，未删除仍有正式调用链的空表。完整删除清单、初次验证脚本失败与重试、测试命令、业务回滚边界见test-report和migration-and-rollback。
+
+
+## 原生 MCP、Skill 与 Runtime 整改状态
+
+此节更新此前“未接入 MCP”的历史状态，不改写原审计记录。当前实现保持唯一原生 Harness，
+新接入标准 MCP 与六个官方 Skill，正常聊天/任务支持有界 idle 复用。
+
+| 项目 | 实际状态 | 验证边界 |
+| --- | --- | --- |
+| SDK/Runtime 版本审计 | 完成，均为 0.2.2rc2 | 对照同版官方源码与真实可执行文件 |
+| 标准 MCP Server / 原生 Client | 完成 | 独立标准客户端和真实原生 Client 均执行 |
+| 六个原生 Skill / 按需加载 | 完成 | 真实 Provider、目录、tool-skill；未加载正文不全量注入 |
+| Host/MCP/Native 双阶段授权 | 完成 | ID、精确参数、来源、代际、超时、输出、重放回归 |
+| 常驻 Runtime / idle 归档 / 恢复 | 完成 | 回收、恢复、每轮状态重置，继续使用 PG 锁与 fencing |
+| Memory/MCP/Compaction 失效 | 完成 | 真实 PG 撤销、偏好变更、旧代际写入、无关会话保留 |
+| QA/Quiz/Tutor/Plan/协作/计费/BYOK | 回归通过 | 控制网关及真实 PG/Milvus；不代表全部真实模型质量 |
+| 前端来源/Skill/压缩事件 | 完成 | Vitest、TypeScript、Next.js 生产构建 |
+| Schema/历史用户数据 | 未修改 | head 保持 0052；仅临时测试库/集合 |
+| 在线模型自主组合 | 未验证成功 | 一轮现有在线模型 smoke 在 180 秒后超时 |
+| 服务器部署 | 本轮未执行 | 只提交源码与部署配置；现有服务保持原版本 |
+
+完整调用链、实测命令、失败和遗留边界见 architecture、development 与 test-report 的新增节。

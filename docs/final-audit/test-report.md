@@ -313,3 +313,85 @@ Python为 `/home/shunw/miniforge3/envs/eduagents/bin/python`，LD_LIBRARY_PATH �
 实际部署：API/Worker停止写入后，以临时管理员env在新镜像执行Alembic升级，最终head0052、镜像suwen-ai-backend:8d45b6f、ready=ok。59张保留业务表数据哈希一致，22条原生会话archive/state/pending哈希一致；全部保留表行数与最初管理员审查一致。数据仍为1用户、1机构、34文档、5717 Chunk、18 ChatSession、56 Message、1 Plan、1 Memory、3 Attempt、4 ErrorItem、7 MasteryLog；没有删除原文或用户历史。初次验证脚本SQL NULL解析错误触发自动业务回滚，修正后升级成功，详见migration-and-rollback，不虚报一次成功。
 
 当前ORM不再映射Organization/Users.org_id/blocked_fingerprints；旧0001重放所需定义单独放schema_history并排除自动Schema差异。历史测试中原blocked_fingerprints断言改为当前列不存在及删除水位不扩大，保留来源事件防复活、权限和原生会话测试。没有新增Runtime、MCP或简历改动。临时测试容器和SSH转发在完成后关闭。
+
+
+## 原生 MCP Skill 与 Runtime 集成验证
+
+本轮基线是 `course-learning` 的 `c71d6c64f2f87e802f8fa15ef54421711fcc6039`。工作区原有的
+README、Qwen3 示例配置、MinerU 转发说明和 embedding 回归修改已保留；未修改简历。
+SDK 与 runtime-bin 实际安装版本均为 `0.2.2rc2`，MCP 为 `1.30.0`。官方对照源码 Commit：
+`ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c`。没有升级或混用 SDK，也没有 Python Skill Loader。
+
+真实链路：`API / Worker → HarnessRuntime → RuntimeManager.lease → AgentTask / Gateway →
+官方原生 Session / Agent Loop → 自定义 Model Adapter → Python ModelGateway`。
+工具分为现有 HOST 回调、官方 MCP Client 调用标准 MCP Server，以及官方 `skill`。
+模型响应登记精确调用 ID/参数，原生 pre-execute + 单调 guard + post-execute 再校验；
+MCP 复用当前 TaskEvidence / Memory Handler，不信任模型声明的来源、用户或记忆依赖。
+公开 `/mcp` 另行核验 access token、账号状态、租户与课程权限，正式写入继续由 HOST 执行。
+
+原生 Skill Provider 发布六个元数据目录，按需加载 SKILL.md；测试使用真实原生插件，控制
+ModelGateway 只负责产生可重复的 Tool Call。原生 Compaction 处理实际 MCP 与 Skill 历史，
+通过 ModelGateway 计量，无工具、无用户摘要流，回收后仍能恢复。idle 时使用公开
+`sessions.flush()` 与本轮 activity 回执复制不透明文件；没有修改 Session 文件格式。
+
+测试环境：本机 Python 3.12 conda，实际 Harness 二进制；临时 PostgreSQL 18 容器，应用
+连接使用 `edu_app` 非超级用户 / NOBYPASSRLS，迁移使用独立管理员连接；每次 PG 测试创建
+独立数据库和 Redis 容器。真实 Milvus 是 cpu1 的 3.0.7，经只绑定本机回环的 SSH TCP 转发访问，
+仅创建 `eduagents_test_*` 新集合，测试结束删除本轮集合。没有迁移、删除或重编码现有教材。
+
+通用 Python 命令前缀为：
+~~~bash
+export LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib
+PY=/home/shunw/miniforge3/envs/eduagents/bin/python
+~~~
+
+实际执行记录（各组独立运行，部分测试重复，不把多次运行相加冒充独立样本）：
+
+| 命令 / 范围 | 实际结果 |
+| --- | --- |
+| `$PY -m pytest tests/unit -q --disable-warnings --maxfail=1` | 1185 passed，25 skipped，10 warnings，164.31 秒；跳过含未指定 Milvus 的测试，另行实测见下行 |
+| `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:29530 $PY -m pytest tests/unit/test_milvus_store.py -q --disable-warnings --maxfail=1` | 11 passed，258.33 秒；原生 BM25 Function/Jieba/索引、IDF/长度、增删、权限、Dense/BM25/RRF、迁移回滚和缓存 |
+| `$PY -m pytest tests/unit/test_native_extensions.py -q --disable-warnings --maxfail=1` | 8 passed，12.65 秒；独立标准 Client、原生 Client、两 Skill、复用/恢复、撤销取消、真实压缩、输出限制、超时与重放拒绝 |
+| PG：`test_native_mcp_memory.py test_memory_context.py test_harness_recovery.py test_memory_lifecycle.py` | 初次组合 28 passed，83.13 秒；真实 PG 锁、撤销、业务结果和归档恢复 |
+| PG：`test_native_mcp_memory.py`（追加全部业务视图与偏好撤销） | 4 passed，1 skipped，26.15 秒；跳过需付费模型显式开启的 smoke |
+| PG/Milvus：`test_quiz_flow.py test_tutor_async.py test_plan_publication.py test_agent_collaboration.py test_model_credentials_flow.py test_budget_e2e.py test_memory_async.py test_plan_memory_prefetch.py test_task_memory.py` | 55 passed，12 warnings，143.14 秒 |
+| PG/Milvus：`test_task_memory.py` 单独复查 | 6 passed，4 warnings，32.70 秒 |
+| Web：`npm run test:unit -- --maxWorkers=2` | 34 文件、197 测试通过，20.99 秒 |
+| Web：`npx tsc --noEmit` / `npm run build` | 均退出 0；Next.js 16.2.12 生产构建成功 |
+| `$PY -m ruff check packages apps ...` / compileall / git diff --check | 退出 0；新增源码和原有代码均通过检查 |
+| `$PY -m pip wheel --no-deps --no-build-isolation packages/core --wheel-dir /tmp/suwen-native-dist` | 构建成功；安装包实际包含 6 个 SKILL.md 和 Bridge/Profile |
+| `docker compose -f compose.app.yml config --quiet` | 本机缺少生产 runtime.env 时拒绝；在临时目录使用不含密钥的 runtime.env 验证同一编排，退出 0 |
+
+PG 命令实际附带 `INTEGRATION=1 APP_ENV=dev REGISTRATION_MODE=open PUBLIC_REGISTRATION=true`，
+源测试数据库分别使用 `DATABASE_URL=postgresql+asyncpg://edu_app:edu@127.0.0.1:44780/native_test`
+和管理员 `MIGRATION_DATABASE_URL=postgresql+asyncpg://postgres:native-test-only@127.0.0.1:44780/native_test`。
+此端口/密码仅属于本轮临时容器，结束后移除，不是服务器数据库的连接信息。需要真实向量的
+命令还附带 `EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:29530`。
+
+失败记录与处理：
+
+- 新增原生集成测试发现重复 resume 已打开 Session，以及 AnyIO lifespan 在不同任务退出；
+  已分别改为每个进程只恢复一次、由单一后台任务管理标准 MCP 服务生命期。
+- 新增撤销测试原先在进程句柄已清空但清理尚未结束时断言归档；现等待同一关闭任务完成，
+  验证失效进程、临时文件和内存归档均清理。没有绕过持久代际检查。
+- preferences 单测旧 FakeSession 不包含事务能力；其纯 upsert 夹具已隔离事务调用，并用真实
+  PG/native MCP 证明偏好改变只撤销依赖画像的会话，无关会话保留。
+- 无 Milvus 连接时，一项 Memory 聊天回归失败；在干净 `c71d6c6` worktree 中也复现同一失败。
+  接通真实 3.0.7 后原测试不改断言，6 项全部通过。没有将失败隐藏成通过。
+- 离线 Prompt 评测默认必须保持历史基线；新任务由 Settings 选择 edu-v3，离线默认保留 edu-v1，
+  历史版本和不可变摘要不改写。
+- 显式开启现有在线模型，运行一次真实模型 + 原生 Skill/MCP + 临时 PG 课程 smoke；180 秒
+  后 `HARNESS_TIMEOUT`，整组 1 failed / 3 deselected。未取得完成回答或可核验自主组合结果，
+  不宣称真实模型质量、调用数、费用或效果提升；正常回归使用控制 ModelGateway，不付费。
+
+交付边界：新代码未部署到服务器，未执行 Schema 变更；服务器原有演示数据和服务保持。
+安装包构建及编排验证不等同于 ARM64 新镜像实机运行或真实浏览器验收。新插件配置来自同版
+官方源码并由真实 Runtime 执行；未做旧镜像读取新扩展归档的回退演练。原生 SDK 自身仍负责
+Compaction/Session 格式；删除 Memory 不删除原始聊天，已发送的流式文字及外部 MCP 客户端
+保留的数据无法追回。共享 Native cwd 只保留空目录，私有会话文件在关闭后清理。
+
+关键源码：`harness/runtime_manager.py`、`harness/gateway.py`、`harness/bridge.mjs`、
+`harness/education.patch.yml`、`harness/mcp_server.py`、`harness/tool_policy.py`、
+`education/mcp.py`、`education/prompt_versions/edu-v3.json`、六个 `harness/skills/*/SKILL.md`；
+API 的 `mcp.py`、`learning_data.py`、`harness_runtime.py`、`memory_context.py` 和 preferences；
+Web timeline、MCP 同源代理及 Worker 依赖注入。没有引入第二套 Agent Runtime 或数据库。

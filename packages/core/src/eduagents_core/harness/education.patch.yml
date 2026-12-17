@@ -22,6 +22,34 @@
     includeRuntimeContext: false
     personaPrefix: 'You are an educational assistant. Follow the host task and use only the provided educational tools.'
 - insert:
+    - id: education-skills
+      name: '@deepseek-ai/dsh-skill'
+      disabled: EDU_DSH_EXTENSIONS_DISABLED
+    - id: education-skill-filesystem
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      disabled: EDU_DSH_EXTENSIONS_DISABLED
+      config:
+        includeDefaultRoots: false
+        bundledSkillDir: EDU_DSH_SKILLS_PATH
+        customSkillDirs: []
+        watch: false
+    - id: education-tool-skill
+      name: '@deepseek-ai/dsh-tool-skill'
+      disabled: EDU_DSH_EXTENSIONS_DISABLED
+    - id: education-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      disabled: EDU_DSH_MCP_DISABLED
+      config:
+        transport: streamable-http
+        serverName: education
+        url: EDU_DSH_MCP_URL
+        headers:
+          Authorization: EDU_DSH_MCP_AUTH
+        toolCallTimeoutMs: EDU_DSH_MCP_TIMEOUT
+        startupTimeoutMs: 10000
+        closeTimeoutMs: 5000
+        failOnStartupError: true
+        expandTemplates: false
     - id: education-bridge
       name: EDU_DSH_PLUGIN_PATH
-      inject: [llm, tools]
+      inject: [llm, tools, sessions]
