@@ -65,6 +65,7 @@ describe("textbook attention formula", () => {
     expect(container.querySelector(".katex-html")).toHaveTextContent("softmax");
     expect(container.querySelector(".katex-error")).not.toBeInTheDocument();
     expect(container).toHaveTextContent("eq_softmax_QK_V");
+    expect(container).not.toHaveTextContent(":eqlabel:");
   });
 });
 
@@ -95,4 +96,11 @@ describe("general TeX rendering in shared material and exercise views", () => {
     expect(container.querySelector("annotation")?.textContent?.trim()).toBe(expression);
     expect(container.querySelector(".katex-error")).not.toBeInTheDocument();
   });
+});
+
+
+it.each(["label", "eqref", "numref", "ref", "cite"])("renders textbook role %s without exposing its source syntax", (role) => {
+  const { container } = render(<MathText text={`:${role}:\`textbook_identifier\``} />);
+  expect(container).toHaveTextContent("textbook_identifier");
+  expect(container).not.toHaveTextContent(`:${role}:`);
 });

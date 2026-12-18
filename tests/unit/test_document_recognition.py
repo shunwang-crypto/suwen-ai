@@ -446,3 +446,32 @@ async def test_lightweight_native_pdf_preserves_font_size_heading_hierarchy():
     assert result.pages[0].mineru_used is False
     assert "# Chapter 1 Differential Calculus" in result.markdown
     assert "## 1.1 Critical Points and Monotonicity" in result.markdown
+
+
+@pytest.mark.parametrize("text", ["√", "𝑑以", "qᵀk / √d", "x = y + z"])
+def test_native_math_fragments_are_not_section_headings(text):
+    from eduagents_core.document_recognition.pdf import _is_math_fragment
+    assert _is_math_fragment(text)
+
+
+@pytest.mark.parametrize("text", ["10.2 点积注意力", "矩阵 Q ∈ R 的性质", "Scaled Dot-Product Attention", "Equation x = y"])
+def test_descriptive_headings_with_math_remain_headings(text):
+    from eduagents_core.document_recognition.pdf import _is_math_fragment
+    assert not _is_math_fragment(text)
+
+
+def test_native_pdf_font_sizes_do_not_turn_a_radical_into_a_heading():
+    from eduagents_core.document_recognition.pdf import _extract_lightweight_markdown
+    class Page:
+        def get_text(self, *_args, **_kwargs):
+            return {"blocks": [{"type": 0, "lines": [
+                {"spans": [{"size": 18, "text": "注意力评分函数"}]},
+            ]}, {"type": 0, "lines": [
+                {"spans": [{"size": 10, "text": "This is a complete paragraph explaining the scoring function and variance."}]},
+                {"spans": [{"size": 22, "text": "√"}]},
+                {"spans": [{"size": 18, "text": "𝑑以"}]},
+            ]}]}
+    markdown = _extract_lightweight_markdown(Page(), "fallback")
+    assert "# 注意力评分函数" in markdown
+    assert not any(line.startswith("#") and ("√" in line or "𝑑以" in line) for line in markdown.splitlines())
+    assert "√" in markdown and "𝑑以" in markdown

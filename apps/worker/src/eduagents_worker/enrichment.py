@@ -739,7 +739,10 @@ async def enrich_document(
                     meta.pop("enrich_document_version", None)
                     doc.recognition_meta_json = meta
                     doc.status = fallback_status
-                    doc.error_msg = "知识增强暂时失败，旧版本仍可使用，请稍后重试"
+                    doc.error_msg = (
+                        "知识点增强暂时失败；已发布原文仍可检索，请稍后重试"
+                        if doc.published_version > 0 else "知识点增强暂时失败，请稍后重试"
+                    )
         if not isinstance(exc, Exception):
             raise
         return "failed"

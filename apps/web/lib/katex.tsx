@@ -275,8 +275,14 @@ export function normalizeMarkdownMath(text: string): string {
   // These are source identifiers, not part of the equation. Keep the ID and
   // present a textbook role as metadata; protected code examples stay intact.
   const displaySource = protectedSyntax.text.replace(
-    /^([ \t]*):eqlabel:(\u0000MATH-PROTECTED-\d+\u0000)[ \t]*$/gm,
-    "$1公式标识：$2",
+    /:(eqlabel|label|eqref|numref|ref|cite):(\u0000MATH-(?:TEXT-)?PROTECTED-\d+\u0000)/g,
+    (_match, role: string, identifier: string) => {
+      const names: Record<string, string> = {
+        eqlabel: "公式标识", label: "来源标识", eqref: "公式引用",
+        numref: "参见", ref: "参见", cite: "文献引用",
+      };
+      return `${names[role]}：${identifier}`;
+    },
   );
   let normalized = normalizeStandaloneMathEnvironments(displaySource)
     // CommonMark 会先吃掉反斜杠，因此必须在 Markdown parse 之前转换 TeX 定界符。

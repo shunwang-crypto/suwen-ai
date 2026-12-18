@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import math
+import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable
@@ -104,6 +105,19 @@ def _selected_page_numbers(page_count: int, selected_pages: Iterable[int] | None
     return sorted(values)
 
 
+def _is_math_fragment(text: str) -> bool:
+    # Display equations use larger fonts for operators and superscripts. They
+    # are not headings, even when the remaining text layer is readable.
+    mathematical = any(
+        unicodedata.category(char) == "Sm" or "\U0001d400" <= char <= "\U0001d7ff"
+        for char in text
+    )
+    if not mathematical:
+        return False
+    descriptive = re.search(r"[\u3400-\u9fff]{3,}|[A-Za-z]{3,}\s+[A-Za-z]+", text)
+    return descriptive is None
+
+
 def _extract_lightweight_markdown(page: pymupdf.Page, fallback_text: str) -> str:
     """Extract lightweight native Markdown while preserving font-size heading hierarchy."""
     try:
@@ -149,6 +163,7 @@ def _extract_lightweight_markdown(page: pymupdf.Page, fallback_text: str) -> str
             ratio = (line_size / body_size) if body_size > 0 else 1.0
             is_heading_candidate = (
                 len(line_text) <= 120
+                and not _is_math_fragment(line_text)
                 and not line_text.endswith(("。", "；", "，", ".", ";", ","))
                 and ratio >= 1.15
             )

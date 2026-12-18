@@ -6,7 +6,7 @@
 // （quote indexOf 定位，找不到则整块淡高亮），全部文本经 <MathText> 渲染公式。
 
 import { ErrorBanner } from "@/components/common";
-import { MathText } from "@/lib/katex";
+import { MathText, tokenizeMathDisplay } from "@/lib/katex";
 import type { ChunkContextOut, CitationData } from "@/lib/types";
 import { useApiResource } from "@/lib/use-api-resource";
 
@@ -14,7 +14,11 @@ import { useApiResource } from "@/lib/use-api-resource";
 function HighlightedChunk({ text, quote }: { text: string; quote?: string }) {
   const q = (quote ?? "").trim();
   const at = q ? text.indexOf(q) : -1;
-  if (at === -1) {
+  // A quote can end inside TeX or a code/link token. Render the complete
+  // structured chunk once; slicing it would create invalid delimiters.
+  const structured = tokenizeMathDisplay(text).some((segment) => segment.type !== "text")
+    || /`|!?\[[^\]]*\]\([^)]*\)/.test(text);
+  if (at === -1 || structured) {
     return (
       <div className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-sm leading-relaxed text-ink">
         <MathText text={text} />
