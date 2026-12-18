@@ -1,5 +1,8 @@
 # 实际测试报告
 
+最新在线实测与服务器状态见 [native-live-deployment.md](native-live-deployment.md)；
+以下各阶段保留当时的执行记录，付费授权、部署及数据状态以对应阶段说明为准。
+
 日期：2026-12-14，Asia/Shanghai。没有调用真实付费模型/SMTP/支付。日志位于本机 /tmp/suwen-final-s*.log；源码ZIP排除日志。
 
 ## S0 基线
@@ -467,3 +470,18 @@ Web timeline、MCP 同源代理及 Worker 依赖注入。没有引入第二套 A
 
 当前补丁只完成源码和回归；尚未部署 cpu1。无 Schema 迁移，不清理旧归档或原始聊天。
 原生 Session 文件、模型计费/权限、Memory 代际和正式计划/测验的提交机制保留。
+
+
+## 在线验证与 cpu1 部署完成
+
+实际部署源码为 `054859c78f0e5f426a72e99b563cecee95439717`。新增计时包装的3项单元回归通过；
+真实在线 SDK + Skill/MCP smoke 为1 passed / 4 deselected，48.11秒，未复现历史180秒超时。
+cpu1 新 ARM64 镜像构建140.52秒；验证API聊天15.729秒、同会话追问1.270秒；
+正式API从验证进程归档恢复同一Session为3.605秒，教材oneOf问答12.019秒、3条引用保存并可打开。
+正式API/Worker/Web全部切换到054859c78f0e镜像，ready及Web同源代理200，Schema仍0052。
+
+初次MCP Client/Server职责正向引用测试实际失败：当前授权教材无职责原文，
+18.825秒完成后insufficient_evidence拒答。保留该案例，没有放宽来源校验。
+原有12组业务表、23条Harness归档哈希在部署与smoke后一致。完整逐请求耗时、实际物理用量、
+命令、回滚和未覆盖边界见 [native-live-deployment.md](native-live-deployment.md)。
+此前未部署/在线未成功的描述是当时状态；历史超时根因仍不能从这次成功反推。

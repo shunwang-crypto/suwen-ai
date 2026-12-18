@@ -79,3 +79,12 @@ EDUAGENTS_TEST_MILVUS_URI=http://127.0.0.1:19530 make test-migration TEST='tests
 可执行业务回滚：暂停API/Worker，使用0052镜像与管理员连接执行`python -m alembic downgrade 0051`，再恢复`suwen-ai-backend:f9f704c`并检查ready。downgrade恢复旧应用/旧Alembic所需的空organizations、users.org_id FK和空blocked_fingerprints；不重新建立外部SDK或旧原型留下的6张表及两个无映射列。需要离线旧LangGraph时应使用其官方setup初始化，当前正式项目不恢复旧Runtime，也不构造native Session归档。回滚不恢复已经退役的版本号metadata，没有历史业务内容被删除。独立PG升级/拒绝/并发/回退测试7项通过。
 
 首次部署在已通过数据/会话校验后，验证脚本误解析SQL NULL结果而报错，自动回退0051并恢复f9f704c；回退按上述业务兼容语义不重建外部旧表。修正空结果解析后再次完成0052。最终保留表行数也与第一次管理员审查全部一致，不把该脚本失败当作生产业务缺陷或省略记录。
+
+
+## 原生 MCP / Skill 新版本的 cpu1 应用发布
+
+已部署源码 `054859c78f0e5f426a72e99b563cecee95439717`，API/Worker/Web镜像标签均054859c78f0e。
+本轮无Schema迁移、向量迁移、历史数据删除或重编码；先独立18001端口实测，再切换正式18000/13000。
+原有12组业务表、23条原生会话archive/state/pending哈希一致。旧镜像与旧runtime.env保留，
+回滚使用旧release的compose与发布回执compose.rollback.json，不降级数据库。
+完整命令及新扩展归档回退未演练的边界见 [native-live-deployment.md](native-live-deployment.md)。

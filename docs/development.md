@@ -1250,3 +1250,14 @@ LearningData 通过构造参数接收 Redis 和 Settings，API/Worker 使用同�
 关闭中的实例继续计入容量，并由 Manager 负责取消/退出时收尾。关闭失败保持错误和占用，
 应排查或重启。巡检频率不保证撤销在某个固定毫秒内完成，必要边界的持久代际检查仍是
 正确性保障。此补修无需数据库迁移；实际验证与剩余 online smoke 边界见 test-report。
+
+
+### 当前 cpu1 已部署版本与在线验证
+
+上文“尚未重启服务”为原集成阶段的历史记录。当前 API/Worker/Web 已部署
+`054859c78f0e5f426a72e99b563cecee95439717`，版本化 release 的 current 已切换，
+开启原生扩展和edu-v3，SDK/runtime仍0.2.2rc2、DB head仍0052。
+真实 deepseek-flash 已完成自主 Skill/MCP、跨进程同Session恢复与教材问答引用；
+不采用新的CPU/内存硬配额，没有删除历史用户、教材、Memory或原生归档。
+实际命令、逐请求延迟、资料不足失败案例及旧镜像回滚见
+[在线实测与部署报告](final-audit/native-live-deployment.md)。

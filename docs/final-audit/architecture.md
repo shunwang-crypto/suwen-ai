@@ -1,6 +1,8 @@
 # 最终实际架构与调用边界
 
-最终业务源码 `175b20629ef91b75d8a96cd57ce4287474bae396`（含S7补修），完整源码ZIP交付Commit另见清单。正式架构为FastAPI/ARQ宿主→Python HarnessRuntime/HarnessGateway→JS Bridge→固定DeepSeek Harness SDK0.2.2rc2；SDK是唯一正式模型工具循环。PostgreSQL保存身份、业务状态、Memory与Checkpoint，Milvus保存教材原生BM25和Dense向量，Redis用于队列/缓存/预算，Next.js提供界面。正常安装不依赖LangGraph/Qdrant；历史迁移依赖显式离线隔离。
+当前 cpu1 部署源码与在线实测见 [native-live-deployment.md](native-live-deployment.md)。
+
+S7历史业务源码 `175b20629ef91b75d8a96cd57ce4287474bae396`（含S7补修），完整源码ZIP交付Commit另见清单。正式架构为FastAPI/ARQ宿主→Python HarnessRuntime/HarnessGateway→JS Bridge→固定DeepSeek Harness SDK0.2.2rc2；SDK是唯一正式模型工具循环。PostgreSQL保存身份、业务状态、Memory与Checkpoint，Milvus保存教材原生BM25和Dense向量，Redis用于队列/缓存/预算，Next.js提供界面。正常安装不依赖LangGraph/Qdrant；历史迁移依赖显式离线隔离。
 
 ```mermaid
 flowchart LR
@@ -112,3 +114,12 @@ Worker startup创建export_slots和tutor_runtime_state，ARQ每job浅拷贝ctx�
 正式恢复使用HarnessSession及context_generation，不再保留旧LangGraph SQL checkpoint四表。聊天权威为ChatSession/ChatMessage，删除无调用路径的chat_threads/thread_id。机构权威为Org/OrgMember，删除旧Organization/users.org_id。校准按真实预测及作答即时计算，删除旧聚合表；Memory幂等和撤销依赖Event/Head/Boundary，移除无效指纹列；FSRS卡片/事件保持，删除旧MasteryRecord空stability列。
 
 当前60张表（含Alembic），现有业务表、RLS、正式学习数据和原生归档保留。旧0001所需历史DDL元数据置于独立schema_history，未映射进当前User/Memory接口，并从autogenerate排除；不是保留旧业务路径。0052在短暂停写及表锁下确认无业务内容才删除，兼容回滚只恢复0051应用/旧Alembic需要的字段，不重新引入废弃Runtime。
+
+
+## 当前 cpu1 原生扩展实机验证
+
+部署源码为 `054859c78f0e5f426a72e99b563cecee95439717`，SDK/runtime均0.2.2rc2，MCP1.30.0。
+沿用上述单一原生循环、标准MCP、6个原生Skill、常驻池和Memory精确失效；
+本轮只给显式live smoke及临时验证网关增加无原文计时，正式网关和架构不变。
+正式API已从另一进程的PG归档恢复同一原生Session，并完成真实教材检索/引用。
+具体部署、失败案例与未覆盖边界见 [native-live-deployment.md](native-live-deployment.md)。

@@ -1,0 +1,189 @@
+# 原生 Harness 在线验证与 cpu1 部署
+
+本轮已将 `course-learning` 源码 `054859c78f0e5f426a72e99b563cecee95439717` 部署到 cpu1。
+该提交包含此前 `c437cedc` 的补修及本轮新增的在线调用计时。API、Worker、Web 使用新镜像，
+真实 DeepSeek Flash、标准 MCP、原生 Skill、原生会话恢复和授权教材引用均已实测。
+本文更新此前报告中“在线模型未验证成功 / 尚未部署”的状态，历史失败记录仍保留。
+
+此前一次 `HARNESS_TIMEOUT` 缺少逐调用日志，本轮没有复现，不能据此断言历史根因已经查明。
+没有增大 180 秒 Harness 超时，也没有改变模型、工具权限、计费或执行架构。
+
+## 源码修改与实际调用链
+
+新增 [scripts/native_live_gateway.py](../../scripts/native_live_gateway.py) 的 `ObservedGateway`。
+它包装现有 ModelGateway，只记录 request_id、调用序号、Schema 数量/摘要、输入 token 估计、
+首项时间、完整调用时间、工具名、用量、费用及安全错误元数据；不记录提示词、回答、工具参数或密钥。
+流关闭失败保留原始供应商异常，取消仍向上传播。这个包装只用于显式开启的集成测试和临时验证 API，
+正式 API 使用原有 OpenAIGateway，没有常驻诊断包装或第二套 Runtime。
+
+[在线集成测试](../../tests/integration/test_native_mcp_memory.py) 使用真实 SDK 和在线模型，
+保留原网关的预算、用量落库及供应商重试。新增
+[单元回归](../../tests/unit/test_native_live_gateway.py) 验证请求/结果透传、内容不进入日志及关闭异常不覆盖原始异常。
+
+真实链路为：
+
+```text
+当前用户 token / PG 身份核验 → /api/chat
+→ HarnessRuntime / AgentTask / Memory 代际与权限检查
+→ RuntimeManager → HarnessGateway / Bridge → 官方原生 SDK Session / Agent Loop
+→ 原生 skill 或官方 MCP Client → EducationTools 原 handler → PG / Milvus
+→ 原生 Model Adapter → 现有 OpenAIGateway → 在线 deepseek-flash
+→ 每次物理调用 UsageLog → 来源/支持性核验 → Checkpoint / 回答落库 → SSE
+```
+
+关键入口：`apps/api/src/eduagents_api/harness_runtime.py:HarnessRuntime.stream_chat`、
+`packages/core/src/eduagents_core/harness/runtime_manager.py:RuntimeManager.lease`、
+`harness/gateway.py:HarnessGateway`、`education/mcp.py:capabilities`、
+`education/qa.py:QuestionAnswerTools.submit`、`apps/api/src/eduagents_api/routers/chat_stream.py:_event_stream`。
+完整结构沿用 [architecture.md](architecture.md) 中的原生 MCP / Skill / Memory 设计。
+
+## 实际测试结果
+
+本机测试使用临时 PostgreSQL 18、测试夹具独立 Redis、真实 SDK `0.2.2rc2` 和现有在线平台凭据。
+线上测试使用 cpu1 的现有唯一用户、现有 3 个课程知识库和原有教材；没有创建新账号、重置密码或发布新计划。
+
+| 测试 | 结果 |
+| --- | --- |
+| `python -m pytest tests/unit/test_native_live_gateway.py -q` | 3 passed |
+| `python -m ruff check scripts/native_live_gateway.py scripts/check_docs.py tests/unit/test_native_live_gateway.py tests/integration/test_native_mcp_memory.py` | 通过 |
+| `python scripts/check_docs.py` / `git diff --check` | 13 份维护文档通过；差异检查通过 |
+| 显式开启 `test_live_native_model_selects_skill_and_mcp_on_real_test_domain_data` | 1 passed / 4 deselected，48.11 秒；真实在线模型、原生 Skill/MCP |
+| cpu1 ARM64 `docker compose ... build api web` | 退出 0，140.52 秒 |
+| 标准 MCP Client initialize / list_tools / list_courses | 验证端口及正式端口均通过；14 个公开工具，伪造其他 user_id 被拒绝 |
+| 新镜像验证 API 的 Skill/MCP 聊天及同会话追问 | 均完成；保留相同 Native Session ID、代际 1 和非空归档 |
+| 新镜像验证 API 教材 `oneOf` 问答 | 完成，2 条引用保存 |
+| 正式 API 跨进程恢复验证 API 创建的会话 | 完成；相同 Native Session ID、代际 1 和非空归档 |
+| 正式 API 教材 `oneOf` 问答 | 完成，3 条引用保存；每条原文通过 Web 同源代理打开均为 200 |
+| Web 同源未授权知识库请求 | 403，模型调用前拒绝 |
+| `/api/health/ready`、Web 首页、Web `/api/config/public` | 全部 200；PG / Redis / Milvus / Worker / vector_audit 为 ok |
+
+本机在线测试的实际命令如下；凭据来自已有配置，命令中的数据库只属于临时测试环境：
+
+```bash
+export LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib
+PY=/home/shunw/miniforge3/envs/eduagents/bin/python
+EDUAGENTS_LIVE_NATIVE_SMOKE=1 INTEGRATION=1 APP_ENV=dev \
+  REGISTRATION_MODE=open PUBLIC_REGISTRATION=true \
+  DATABASE_URL=postgresql+asyncpg://edu_app:edu@127.0.0.1:44801/live_test \
+  MIGRATION_DATABASE_URL=postgresql+asyncpg://postgres:live-test-only@127.0.0.1:44801/live_test \
+  "$PY" -m pytest tests/integration/test_native_mcp_memory.py \
+  -k live_native -q -s --disable-warnings --maxfail=1 --tb=short
+```
+
+四次模型调用分别为 2772 / 2109 / 2243 / 23465 ms。前三次读取 Skill、课程、错题、
+画像、薄弱知识点、计划和 Memory，第四次生成回答；输出 962 字符，模型报告成本合计 0.02837 元。
+本次没有出现工具循环、工具 Schema 错误或 180 秒超时。普通聊天的模型实际可见 14 个工具：
+12 个 MCP 工具、Host Memory 工具和 `skill`，不能把它描述为“14 个 MCP 工具”。
+公开 MCP 的 14 个工具还包含课程检索/原文读取；课程 QA 此次可见 20 个工具。
+
+以下为真实服务器 HTTP 请求结果，不是 P50/P95 或同条件性能对比：
+
+| 阶段与案例 | request_id | 首 token / 完成 ms | 物理模型调用 | UsageLog 成本元 | 结果 |
+| --- | --- | ---: | ---: | ---: | --- |
+| 旧服务连通基线 | `7afdf489bca149c0bcd42ef0339110df` | 2884 / 3015 | 1 | 0.002008 | 完成 |
+| 验证 API：三天、每天 30 分钟建议 | `6a02ff4b611d4144b33e8bea1a894d53` | 3405 / 15729 | 3 | 0.059854 | 原生 Skill + 多个 MCP；完成，未发布计划 |
+| 验证 API：同会话追问 | `0166eba703e843d2a33f5564570815ad` | 1023 / 1270 | 1 | 0.033960 | 原生会话保持 |
+| 验证 API：MCP Client/Server 职责 | `6646c21a578e46319eba4252f3529676` | 17392 / 18825 | 10 | 0.424162 | 资料不足拒答，0 引用；正向引用断言失败 |
+| 验证 API：教材 oneOf 规则 | `b21d4d71217846ceb87bab32c115caa8` | 9262 / 10118 | 6 | 0.064598 | 完成，2 引用 |
+| 正式 API：跨进程同会话追问 | `7d4ce5d15de643fdac78ff12c7384155` | 3348 / 3605 | 1 | 0.034190 | 同 Native Session 原生恢复 |
+| 正式 API：教材 oneOf 规则 | `a804d82ff18e4f349d149a67242b6608` | 11280 / 12019 | 7 | 0.101688 | 完成，3 引用 |
+
+六次新版本 HTTP 案例共 28 次实际模型调用，UsageLog 均为 `actual`，成本合计 0.718452 元；
+其中包括资料不足案例的费用。普通聊天 `done.usage.cost_cny` 是最终模型结果费用，
+多轮总费用以全部物理 UsageLog 为准；课程 QA 的 `done.usage` 当前为空，不能把它解释为零调用/零成本。
+这些是应用按供应商用量计算的成本，未核对供应商账单。服务器保留已有
+`LOCAL_UNLIMITED_USAGE=true` 配置，不将这次供应商成本描述为钱包实际扣费。
+
+服务器环境为 ARM64 Neoverse-N1、4 vCPU、23974 MiB 可见内存。每个案例串行执行，
+没有并发压测、固定多样本预热或冷/热性能基准；验证端口第一次聊天包含 Runtime 启动，
+追问复用 Runtime，正式 API 首次追问从 PG 归档恢复。不能据此声称延迟或检索质量提升。
+
+## 真实失败及边界
+
+初次课程正向 smoke 问的是 MCP Client/Server 职责，但当前 AI Agent 课程只有
+《06 Harness 工具机制》的两条父/子块在 JSON Schema 描述中提到 MCP，没有职责原文。
+检索完成、有界重查、读取原文后，最终状态为 `refused=true`、
+`refusal_reason=insufficient_evidence`；“必须有引用”的测试断言实际失败。
+没有放松来源核验，也没有把这个结果改写为正向通过。
+
+随后独立测试教材实际记载的 oneOf：至少两个分支，且一个值恰好匹配其中一个。
+验证 API 得到 2 条引用，正式 API 得到 3 条引用；保存及原文打开均成功。
+这证明当前正向引用链路可用，不证明所有章节题都能检索到答案或引用数量最优。
+
+部署期间 SSH 曾在密钥交换/连接复用时中断。改用现有密钥、严格已知主机核验及客户端
+`diffie-hellman-group14-sha256` / `aes128-gcm@openssh.com` 后完成操作；
+只调整本次运维客户端，没有修改服务器 SSH 配置或应用超时。它不是历史模型超时的已证实根因。
+初次 Web 代理探针误用了不存在的 `/api/public-config`；改为项目真实 `/api/config/public` 后 200，
+没有因此修改路由或产品代码。
+
+## 部署、数据及回滚
+
+实际镜像：
+
+- API / Worker：`suwen-ai-backend:054859c78f0e`，image ID
+  `sha256:de02e011a67b7a86a3f28085086274654448869260b97935cd2619f7ce45e873`。
+- Web：`suwen-ai-web:054859c78f0e`，image ID
+  `sha256:d74dfa95413247b8385a7201587b31edc623f41897963dd1237671d1089848de`。
+- current：`/home/ubuntu/suwen-ai-app/releases/native-054859c78f0e/suwen-course-learning`。
+- SDK / runtime-bin：均 `0.2.2rc2`，真实 `linux-arm64` 二进制；MCP `1.30.0`，pymilvus `3.0.4`。
+- 保留原运行环境 `APP_ENV=dev`、在线 deepseek-flash，开启
+  `HARNESS_NATIVE_EXTENSIONS_ENABLED=true` 和 `EDUCATION_PROMPT_VERSION=edu-v3`。
+  这次是现有演示环境实机验证，不是新增生产安全配置验收。
+
+服务器 current 原来是解压源码目录而非 Git checkout，因此使用版本化发布目录。
+构建期间旧服务保持运行；独立端口 18001 验证通过后，才替换 API / Worker / Web 并原子切换 current。
+共享对象目录仍为 `/home/ubuntu/suwen-ai-app/objects`。没有执行 Alembic、Milvus 迁移、重编码、
+历史用户清理或 Archive 备份；DB head 保持 0052，Embedding、MinerU 与 Milvus 服务保留。
+API / Worker / Web 的 CpuQuota、NanoCpus、Memory 均为 0、Cpuset 为空，没有增加资源硬限额。
+
+切换前和正式 smoke 后均核对：12 组保留业务表哈希一致，23 条原有 Harness
+archive/state/pending 哈希一致。仍为 1 用户、3 KB、34 文档、5717 Chunk、1 Plan、
+1 Memory、3 Attempt、4 ErrorItem、2 TutorTurnReceipt。仅增加本轮聊天、UsageLog 和
+4 条 smoke Harness 会话，不能把这些授权体验记录误称为零业务写入。
+
+实际运维脚本与不含原文/密钥的回执位于本机
+`/home/shunw/.local/share/eduagents-migration/native-live-deploy/`；
+服务器发布父目录保存 build、canary validation、production-test 和 deployment 回执。
+本次实际执行的主要命令：
+
+```bash
+# cpu1 发布目录内：构建与正式切换
+SUWEN_RELEASE=/home/ubuntu/suwen-ai-app/releases/native-054859c78f0e/suwen-course-learning
+docker compose -p suwen-ai-app -f "$SUWEN_RELEASE/compose.app.yml" \
+  -f "$SUWEN_RELEASE/compose.release.json" build api web
+docker compose -p suwen-ai-app -f "$SUWEN_RELEASE/compose.app.yml" \
+  -f "$SUWEN_RELEASE/compose.release.json" up -d --no-build api worker web
+```
+
+在线验证实际由本机 `remote.py` 调用 `run_canary.py` / `retest_qa.py` /
+`start_production_smoke.py`，在相应容器中执行 `http_smoke.py`。
+该脚本只为已授权的唯一用户生成正常 access token，不打印 token、不重设密码。
+验证 API、临时启动器和正式容器临时测试脚本已经清理；本机专用临时 PG 容器也已移除。
+保留的是元数据日志与回执，不是包含旧 Memory 原文的归档备份。
+
+可执行的应用回滚（先停止接收新任务、等待已确认业务提交完成）：
+
+```bash
+SUWEN_PREVIOUS=/home/ubuntu/suwen-ai-app/releases/repair-20261215/suwen-course-learning
+SUWEN_RECEIPT=/home/ubuntu/suwen-ai-app/releases/native-054859c78f0e
+docker compose -p suwen-ai-app -f "$SUWEN_PREVIOUS/compose.app.yml" \
+  -f "$SUWEN_RECEIPT/compose.rollback.json" up -d --no-build api worker web
+curl --fail http://127.0.0.1:18000/api/health/ready
+python3 - <<'PY'
+from pathlib import Path
+root = Path('/home/ubuntu/suwen-ai-app')
+link = root / 'current.rollback.next'
+link.unlink(missing_ok=True)
+link.symlink_to(root / 'releases/repair-20261215/suwen-course-learning', target_is_directory=True)
+link.replace(root / 'current')
+PY
+```
+
+rollback override 明确指定原 backend `8d45b6f` 和原 web `mineru-qwen3`；旧镜像和旧配置保留。
+无 Schema 变化，回滚不降级/清空数据库或向量集合。本次没有实跑旧镜像读取新增 MCP/Skill 归档的
+回退演练，因此不保证这些新会话在旧功能集下完全恢复；必要时用 SDK 公开接口受控创建新 Session，
+保留合法业务 state/pending，不编辑不透明 Archive。
+
+尚未覆盖：历史 180 秒故障的逐调用根因、长时间在线稳定性/并发 P50-P95、完整教材相关性评测、
+正式计划发布与所有业务的真实模型复测、真实浏览器交互及流式撤销期间已经发送内容的追回。
+原有受控 PG / ARQ / SDK / Milvus 回归结果仍见 [test-report.md](test-report.md)。

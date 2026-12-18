@@ -1,5 +1,8 @@
 # 最终整改状态
 
+最新在线实测与服务器状态见 [native-live-deployment.md](native-live-deployment.md)；
+以下各阶段保留当时的执行记录，付费授权、部署及数据状态以对应阶段说明为准。
+
 执行日期：2026-12-14（Asia/Shanghai）。基线分支 course-learning，HEAD 1ad72c60b56990866fe2bad551cf82c249ff9e80，开始时工作区干净。严格按 S0→S7 执行，不使用子智能体，不执行真实付费调用、生产迁移或历史数据删除。
 
 审查输入完整读取：/home/shunw/最终修改/suwen_final_audit.md 与 suwen_final_codex_prompt.md。审查行号仅作线索。S0 不修改业务代码。已有整改记录见 eval/results/suwen-batch-reliability-20261214.json；其中的历史通过结果与本次新运行分开记录。
@@ -155,3 +158,19 @@
 
 1194项单元测试、真实 PG/ARQ/原生 SDK 回归及静态/文档检查通过。具体范围、skip、
 原版本失败和部署边界见 test-report 的 bb7a1ea 审查补修节。
+
+
+## 最新在线验证与服务器状态
+
+| 项目 | 当前状态 | 实际验证 |
+| --- | --- | --- |
+| 原生在线模型 + Skill / MCP | 通过 | 本机真实在线smoke48.11秒；cpu1同用户自主工具调用完成 |
+| 历史180秒超时根因 | 未确认 | 本轮未复现；新增逐调用安全计时，未增大超时 |
+| cpu1 API / Worker / Web | 已部署 | 源码与镜像054859c78f0e；ready与Web代理200 |
+| 原生会话跨进程恢复 | 通过 | 正式API恢复验证API归档，相同Native Session ID与代际 |
+| 教材问答与引用 | 正向通过、保留负例 | oneOf正式问答3引用；无职责原文的MCP问题资料不足拒答 |
+| 旧数据 / Schema / 资源配额 | 保留 | 12组业务表、23条旧归档哈希一致；0052；没有CPU/内存硬限额 |
+| 付费模型成本 | 如实记录 | 六次新版本HTTP案例28次actual物理调用，0.718452元供应商用量成本 |
+
+旧阶段表的未部署/未成功状态保留为历史记录；当前状态、命令、回滚与证据详见
+[native-live-deployment.md](native-live-deployment.md)。不声称历史故障已确定根因或全业务真实模型质量已覆盖。
