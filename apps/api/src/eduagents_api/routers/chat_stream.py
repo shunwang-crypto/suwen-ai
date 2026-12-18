@@ -353,7 +353,7 @@ async def _event_stream(c: _ChatStreamContext):
                             if mod_buf.tripped:
                                 blocked = True
                                 break  # 停止消费图流, 不再下发原文
-                    elif ev["kind"] == "context":
+                    elif ev["kind"] == "compaction":
                         yield {"event": "node_update", "data": _sse({"node": "compaction", "status": ev["status"]})}
                     elif ev["kind"] in {"node", "tool"}:
                         delta = ev.get("delta") or {}

@@ -35,7 +35,14 @@ from ..gateway.base import (
 )
 from ..gateway.capacity import estimate_messages_tokens, estimate_request_tokens
 from ..runtime_resources import metrics as resource_metrics
-from .tool_policy import MCP_PREFIX, SKILL_NAMES, permitted_schemas, skill_root, source
+from .tool_policy import (
+    MCP_PREFIX,
+    SKILL_NAMES,
+    capture_tool_feedback,
+    permitted_schemas,
+    skill_root,
+    source,
+)
 
 
 def validate_installation():
@@ -141,6 +148,7 @@ class HarnessGateway:
         self._tool_grants = {}
         self._tool_results = {}
         self._tool_locks = {}
+        self._tool_feedback = {}
         self._chat_input_id = uuid.uuid4().hex
         self.compaction_max_tokens = 0
         self._model_limits = {}
@@ -207,6 +215,7 @@ class HarnessGateway:
         self._tool_grants.clear()
         self._tool_results.clear()
         self._tool_locks.clear()
+        self._tool_feedback.clear()
         self._native_authorized.clear()
         self._mcp_consumed.clear()
         self._results = []
@@ -251,9 +260,13 @@ class HarnessGateway:
                 return web.json_response({"allowed": False, "error": "HARNESS_TOOL_OUTPUT_LIMIT"})
             if name == "skill" and not body.get("is_error"):
                 resource_metrics.increment("harness_skill_loads")
+            delta = self._tool_feedback.pop(call_id, {})
+            if body.get("is_error"):
+                delta = {}
             if self._event_sink:
                 self._event_sink({"kind": "tool", "tool": name, "source": source(name),
-                                  "status": "failed" if body.get("is_error") else "done"})
+                                  "status": "failed" if body.get("is_error") else "done",
+                                  "delta": delta})
             return web.json_response({"allowed": True})
         except BaseException as exc:
             self._error = exc
@@ -282,8 +295,10 @@ class HarnessGateway:
             call_id = matches[0]
             self._mcp_consumed.add(call_id)
         try:
-            result = await self._guarded_wait(self._mcp_handlers[name](args))
+            with capture_tool_feedback(self._mcp_handlers[name]) as feedback:
+                result = await self._guarded_wait(self._mcp_handlers[name](args))
             await self._check_context()
+            self._tool_feedback[call_id] = feedback
             return result
         except GatewayError as exc:
             if exc.code == "HARNESS_CONTEXT_INVALIDATED":
@@ -408,6 +423,7 @@ class HarnessGateway:
             self._tool_grants.clear()
             self._tool_results.clear()
             self._tool_locks.clear()
+            self._tool_feedback.clear()
             self._chat_seed = ()
             self._chat_overlay = self._req = self._policy = None
             self._tools = {}
@@ -625,8 +641,10 @@ class HarnessGateway:
                     return web.json_response(self._tool_results[call_id])
                 if self._task_complete is not None and self._task_complete():
                     raise GatewayError("HARNESS_TOOL_DENIED", "任务已停止接受工具调用")
-                result = await self._guarded_wait(self._tools[name](args))
+                with capture_tool_feedback(self._tools[name]) as feedback:
+                    result = await self._guarded_wait(self._tools[name](args))
                 await self._check_context()
+                self._tool_feedback[call_id] = feedback
                 self._tool_results[call_id] = result
                 await self.checkpoint()
                 return web.json_response(result)
@@ -658,7 +676,7 @@ class HarnessGateway:
             if compaction:
                 resource_metrics.increment("harness_compactions")
                 if self._event_sink:
-                    self._event_sink({"kind": "context", "status": "compacting"})
+                    self._event_sink({"kind": "compaction", "status": "compacting"})
             native_messages = body.get("messages") or []
             messages = _history(native_messages, native=native)
             if native:
@@ -786,7 +804,7 @@ class HarnessGateway:
             if compaction:
                 resource_metrics.increment("harness_compaction_tokens", result.prompt_tokens + result.completion_tokens)
                 if self._event_sink:
-                    self._event_sink({"kind": "context", "status": "done"})
+                    self._event_sink({"kind": "compaction", "status": "done"})
             await self._check_context()
             await emit({"type": "block-end", "index": 0, "block": {"type": "text", "text": text}})
             if req.tools and result.reasoning_content:
@@ -909,6 +927,7 @@ class HarnessGateway:
         self._tool_grants.clear()
         self._tool_results.clear()
         self._tool_locks.clear()
+        self._tool_feedback.clear()
         self._native_authorized.clear()
         self._mcp_consumed.clear()
         self._tokens.pending = ""

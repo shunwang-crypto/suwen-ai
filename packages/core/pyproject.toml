@@ -10,6 +10,7 @@ dependencies = [
     "deepseek-harness-sdk==0.2.2rc2",
     "aiohttp>=3.10",
     "mcp==1.30.0",
+    "jsonschema>=4.20,<5",
     "uvicorn>=0.30",
     "langfuse>=4.0",
     "openai>=1.40",

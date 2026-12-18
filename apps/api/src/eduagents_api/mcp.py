@@ -17,7 +17,6 @@ from .learning_data import LearningData
 def create_public_mcp(app, settings):
     records = OrderedDict()
     lock = asyncio.Lock()
-    data = LearningData()
 
     async def authenticate(request):
         header = request.headers.get("authorization", "")
@@ -33,7 +32,7 @@ def create_public_mcp(app, settings):
         from starlette.requests import Request
         request = Request({"type": "http", "app": app, "headers": []})
         await api_rate_limited(request, ctx, settings)
-        data.request = request
+        data = LearningData(redis=app.state.redis, settings=settings)
         # Per-client transient evidence registry, not a second durable agent/session.
         key = (str(ctx.user_id), ctx.jti)
         async with lock:

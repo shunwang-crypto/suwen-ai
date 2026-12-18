@@ -1,11 +1,36 @@
 """Exact source-aware policy over the official native tool registry."""
+import copy
 import hashlib
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 SKILL_NAMES = frozenset({"course-grounded-qa", "socratic-tutor", "mistake-remediation",
                          "adaptive-learning-plan", "diagnostic-assessment", "learning-report"})
 MCP_PREFIX = "mcp__education__"
+_tool_feedback = ContextVar("suwen_tool_feedback", default=None)
+
+
+@contextmanager
+def capture_tool_feedback(handler):
+    """Collect trusted business deltas for one native execution, never auth."""
+    delta = {}
+    token = _tool_feedback.set((handler, delta))
+    try:
+        yield delta
+    finally:
+        _tool_feedback.reset(token)
+
+
+def emit_tool_event(emit, event, *, handler):
+    capture = _tool_feedback.get()
+    if capture is None or capture[0] is not handler:
+        emit(event)
+    elif event.get("status") == "done":
+        # The native pre/post hooks own the single visible tool lifecycle;
+        # preserve evidence/debug deltas from its reused business handler.
+        capture[1].update(copy.deepcopy(event.get("delta") or {}))
 
 
 def source(name):

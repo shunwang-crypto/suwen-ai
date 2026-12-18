@@ -161,11 +161,8 @@ async def lifespan(app: FastAPI):
             section_sources=section_sources,
             validate_evidence=validate_evidence,
         )
-        from starlette.requests import Request
-
         from .learning_data import LearningData
-        deps.learning_data = LearningData()
-        deps.learning_data.request = Request({"type": "http", "app": app, "headers": []})
+        deps.learning_data = LearningData(redis=app.state.redis, settings=settings)
         app.state.harness = HarnessRuntime(settings, deps)
         await app.state.harness.start()
     except Exception:  # noqa: BLE001 — 运行时初始化失败时 AI 接口返回服务不可用

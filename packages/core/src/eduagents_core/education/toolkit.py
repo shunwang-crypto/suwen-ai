@@ -11,6 +11,7 @@ import time
 import uuid
 
 from ..gateway.base import BudgetExceeded, ChatMessage, ChatRequest, GatewayError, Tier
+from ..harness.tool_policy import emit_tool_event
 from ..json_utils import parse_json_object
 from .evidence import TaskEvidence
 from .memory import MAX_CONTEXT_CHARS, MAX_MEMORIES, MEMORY_TOOL_POLICY
@@ -123,7 +124,7 @@ class EducationTools:
             check = getattr(self.deps.memory, "check_context", None)
             if check is not None:
                 await check(self.state)
-            self.emit({"kind": "tool", "tool": name, "status": "running"})
+            emit_tool_event(self.emit, {"kind": "tool", "tool": name, "status": "running"}, handler=invoke)
             errors = argument_errors(args, spec["parameters"])
             if len(json.dumps(args, ensure_ascii=False)) > 256000:
                 errors.append("arguments: payload too large")
@@ -156,7 +157,7 @@ class EducationTools:
                 delta["evidences"] = self.state.get("cited_evidences") or []
             elif name == "web_search":
                 delta["web_results"] = self.state.get("web_results") or []
-            self.emit({"kind": "tool", "tool": name, "status": "done", "delta": delta})
+            emit_tool_event(self.emit, {"kind": "tool", "tool": name, "status": "done", "delta": delta}, handler=invoke)
             return result
 
         self.schemas.append(spec)

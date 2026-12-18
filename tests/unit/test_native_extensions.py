@@ -254,3 +254,87 @@ async def test_native_mcp_timeout_degrades_with_an_error_and_cancels_handler():
         assert started.is_set()
         assert any(message.role == "tool" and ("TIMEOUT" in message.content or "timed out" in message.content)
                    for message in model.requests[-1].messages)
+
+
+@pytest.mark.parametrize("transport", ["MCP", "Host"])
+async def test_native_business_tool_has_one_lifecycle_and_keeps_evidence_delta(transport):
+    from eduagents_core.education.context import EducationDeps
+    from eduagents_core.education.mcp import capabilities
+    from eduagents_core.education.toolkit import EducationTools
+    from eduagents_core.retrieval.base import RetrievalResult, RetrievedChunk
+
+    class Retrieval:
+        async def retrieve(self, *_args, **_kwargs):
+            return RetrievalResult([RetrievedChunk("chunk-a", "MCP uses initialize", "MCP protocol", "doc-a",
+                1, 1, 1, "fused", payload={"tenant_id": "tenant-a", "kb_id": "kb-a"})], confident=True)
+
+    name = "mcp__education__search_course" if transport == "MCP" else "search_knowledge_base"
+    model = Gateway([call(name, {"queries": ["MCP initialize"]}), "finished"])
+    settings = Settings(_env_file=None)
+    events = []
+    record = TaskRecord(state={"user_id": "user-a", "tenant_id": "tenant-a", "kb_ids": ["kb-a"]}, status="running")
+    tools = EducationTools(EducationDeps(settings, model, retrieval=Retrieval()), record, events.append)
+    tools.add_evidence_tools(kb=True, web=False)
+    mcp_schemas, mcp_handlers = capabilities(tools)
+    async with HarnessGateway(model, settings=settings) as runtime:
+        runtime.configure_extensions(mcp_schemas, mcp_handlers, events.append)
+        req = request("MCP initialize")
+        runtime.configure_chat(req, session_id="2" * 32, archive={}, checkpoint=None, context_window=1_000_000,
+                               schemas=tools.schemas, handlers=tools.handlers)
+        await runtime.chat(req)
+    lifecycle = [event for event in events if event["kind"] == "tool"]
+    assert [(event["tool"], event["source"], event["status"]) for event in lifecycle] == [
+        (name, transport, "running"), (name, transport, "done")]
+    assert lifecycle[-1]["delta"]["evidences"][0]["chunk_id"] == "chunk-a"
+    assert "chunk-a" in record.state["_evidence_registry"]
+    assert any(event["kind"] == "trace" for event in events)
+
+
+async def test_failed_mcp_projection_does_not_publish_successful_business_evidence_delta():
+    from eduagents_core.education.context import EducationDeps
+    from eduagents_core.education.mcp import capabilities
+    from eduagents_core.education.toolkit import EducationTools
+    from eduagents_core.retrieval.base import RetrievalResult, RetrievedChunk
+
+    class Retrieval:
+        async def retrieve(self, *_args, **_kwargs):
+            return RetrievalResult([RetrievedChunk("large", "material " * 500, "教材", "doc-a", 1, 1, 1,
+                "fused", payload={"tenant_id": "tenant-a", "kb_id": "kb-a"})], confident=True)
+
+    settings = Settings(_env_file=None, harness_tool_output_max_chars=1024)
+    model = Gateway([call("mcp__education__search_course", {"queries": ["material"]}), "unavailable"])
+    events = []
+    record = TaskRecord(state={"user_id": "user-a", "tenant_id": "tenant-a", "kb_ids": ["kb-a"]}, status="running")
+    tools = EducationTools(EducationDeps(settings, model, retrieval=Retrieval()), record, events.append)
+    tools.add_evidence_tools(kb=True, web=False)
+    specs, handlers = capabilities(tools)
+    async with HarnessGateway(model, settings=settings) as runtime:
+        runtime.configure_extensions(specs, handlers, events.append)
+        req = request("material")
+        runtime.configure_chat(req, session_id="3" * 32, archive={}, checkpoint=None, context_window=1_000_000)
+        await runtime.chat(req)
+    lifecycle = [event for event in events if event["kind"] == "tool"]
+    assert [event["status"] for event in lifecycle] == ["running", "failed"]
+    assert lifecycle[-1]["delta"] == {}
+    assert "MCP_OUTPUT_LIMIT" in str([message.content for message in model.requests[-1].messages])
+
+
+async def test_parent_capture_does_not_swallow_child_agent_prefetch_events():
+    from eduagents_core.education.context import EducationDeps
+    from eduagents_core.education.toolkit import EducationTools, schema
+    from eduagents_core.harness.tool_policy import capture_tool_feedback
+
+    events = []
+    child = EducationTools(EducationDeps(Settings(_env_file=None), Gateway()), TaskRecord(status="running"), events.append)
+
+    async def read(_args):
+        return {"context": "child authorized context"}
+
+    child.add(schema("read_child_context", "Read child context", {}), read)
+    with capture_tool_feedback(read) as parent_delta:
+        # A child task inherits ContextVars, but has its own wrapped handler.
+        # Its prefetch is an independent lifecycle, not the parent's projection.
+        await asyncio.create_task(child.handlers["read_child_context"]({}))
+    assert [(event["tool"], event["status"]) for event in events] == [
+        ("read_child_context", "running"), ("read_child_context", "done")]
+    assert parent_delta == {}

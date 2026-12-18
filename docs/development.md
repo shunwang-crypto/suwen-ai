@@ -1236,3 +1236,17 @@ Worker 恢复时被删除而保留；它不保存会话或记忆。删除长期 
 已发送的流式内容和外部客户端保存的返回值不在此撤销范围内。
 
 验证明细见 [本次真实测试记录](final-audit/test-report.md#原生-mcp-skill-与-runtime-集成验证)。
+
+
+### 原生集成的审查补修
+
+入场 `context` 只携带宿主身份 state；压缩进度使用独立 `compaction`，对外仍发送
+`node_update` 的 `node=compaction`。不可把压缩状态当作入场 state 或已完成业务结果。
+Host/MCP 的生命周期由原生授权/完成回调统一发布，可信业务 delta 在完成检查后转发；
+不要重复显示复用 handler 的 Host 节点，也不要丢失证据卡片。
+
+LearningData 通过构造参数接收 Redis 和 Settings，API/Worker 使用同一业务时钟，公开 MCP
+为每次调用建立绑定。回收器在注册表锁外执行验证和进程关闭，再核对条目及最近使用时间；
+关闭中的实例继续计入容量，并由 Manager 负责取消/退出时收尾。关闭失败保持错误和占用，
+应排查或重启。巡检频率不保证撤销在某个固定毫秒内完成，必要边界的持久代际检查仍是
+正确性保障。此补修无需数据库迁移；实际验证与剩余 online smoke 边界见 test-report。

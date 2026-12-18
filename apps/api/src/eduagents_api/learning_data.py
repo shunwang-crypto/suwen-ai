@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 from eduagents_core.gateway.base import GatewayError
 from sqlalchemy import select
@@ -26,6 +27,9 @@ from .models import (
 
 
 class LearningData:
+    def __init__(self, *, redis=None, settings=None):
+        self.redis, self.settings = redis, settings
+
     async def authorized_courses(self, state):
         uid, tid = uuid.UUID(state["user_id"]), uuid.UUID(state["tenant_id"])
         if uid != tid:
@@ -89,9 +93,12 @@ class LearningData:
                 ctx = AuthContext(uid, tid, "student", "", org_ids=org_ids)
                 if name == "get_due_reviews":
                     # today_queue uses virtual time/Redis; supplied by application binding.
-                    request = getattr(self, "request", None)
-                    if request is None:
+                    if self.redis is None:
                         raise GatewayError("MCP_UNAVAILABLE", "复习时间服务未配置")
+                    # The existing read service needs only app.state, not an
+                    # HTTP identity. AuthContext above remains authoritative.
+                    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+                        redis=self.redis, settings=self.settings)))
                     result = await today_queue(request, ctx=ctx)
                     if state.get("kb_ids") or state.get("kb_id"):
                         result = {**result, "items": [item for item in result["items"]
@@ -151,10 +158,9 @@ class LearningData:
                 if name == "get_study_schedule":
                     from . import timectl
                     from .budget import CN_TZ
-                    request = getattr(self, "request", None)
-                    if request is None:
+                    if self.redis is None:
                         raise GatewayError("MCP_UNAVAILABLE", "计划时间服务未配置")
-                    today = (await timectl.now(request.app.state.redis)).astimezone(CN_TZ).date()
+                    today = (await timectl.now(self.redis)).astimezone(CN_TZ).date()
                     schedule = {plan.id: plan_schedule_snapshot(plan.created_at.astimezone(CN_TZ).date(),
                                 plan.structure_json, today) for plan in rows}
                 return {"plans": [{"id": str(plan.id), "goal": plan.goal[:500], "status": plan.status,

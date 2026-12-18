@@ -19,7 +19,7 @@ from fastapi import HTTPException
 from .enrichment import get_worker_gateway
 
 
-async def _start_tutor_runtime(settings):
+async def _start_tutor_runtime(settings, redis):
     embedder = None
     if settings.embedding_mode in {"live", "ollama"} and settings.memory_semantic_mode == "auto":
         from eduagents_core.embedding.providers import create_embedder
@@ -28,7 +28,7 @@ async def _start_tutor_runtime(settings):
     memory = await create_learner_memory(settings, embedder)
     from eduagents_api.learning_data import LearningData
     runtime = HarnessRuntime(settings, EducationDeps(settings=settings, gateway=get_worker_gateway(settings),
-                                                    memory=memory, learning_data=LearningData()))
+                                                    memory=memory, learning_data=LearningData(redis=redis, settings=settings)))
     await runtime.start()
     return runtime
 
@@ -66,7 +66,7 @@ async def run_tutor_turn_job(worker_ctx: dict, job: TutorJobInput, request_id: s
         runtime_state = worker_ctx.setdefault("tutor_runtime_state", {})
         startup = runtime_state.get("startup")
         if startup is None:
-            startup = runtime_state["startup"] = asyncio.create_task(_start_tutor_runtime(worker_ctx["settings"]))
+            startup = runtime_state["startup"] = asyncio.create_task(_start_tutor_runtime(worker_ctx["settings"], redis))
         try:
             runtime = await asyncio.shield(startup)
         except Exception:

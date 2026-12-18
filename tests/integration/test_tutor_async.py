@@ -54,7 +54,7 @@ async def test_tutor_turn_survives_request_replay_and_runs_once(client, monkeypa
     body = {"thread_local_id": str(thread_id), "problem": "求复合函数的导数", "message": "我使用链式法则"}
     calls = []
 
-    async def start_runtime(settings):
+    async def start_runtime(settings, redis):
         return object()
 
     async def run_turn(turn, ctx, runtime, redis, request_id):

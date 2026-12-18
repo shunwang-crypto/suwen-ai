@@ -395,3 +395,75 @@ Compaction/Session 格式；删除 Memory 不删除原始聊天，已发送的�
 `education/mcp.py`、`education/prompt_versions/edu-v3.json`、六个 `harness/skills/*/SKILL.md`；
 API 的 `mcp.py`、`learning_data.py`、`harness_runtime.py`、`memory_context.py` 和 preferences；
 Web timeline、MCP 同源代理及 Worker 依赖注入。没有引入第二套 Agent Runtime 或数据库。
+
+
+## bb7a1ea 审查补修
+
+本节记录对 `bb7a1ea0be22bf85be33abf128151372e5a8a705` 的补修；上节为此前集成记录。
+用户提供的审查附件已完整读取。本轮没有新增 Runtime、MCP 工具、Skill 或数据库结构，
+未调用付费模型，未部署服务器、修改简历或处理历史用户数据。
+
+### 确认的问题与修改
+
+1. **入场与压缩事件冲突**：原生任务入场发 `kind=context,state=...`，压缩却发同名
+   `kind=context,status=...`。QA SSE 前面的分支直接读取 state，触发 KeyError；任务 SSE
+   的前置分支吞掉压缩进度。现在压缩单独使用 `kind=compaction`，保留 context 入场语义；
+   两个消费者接收同一 node_update/compaction 协议，不修改原生 Session 文件或 Compaction。
+2. **Worker 缺少时钟依赖**：`LearningData` 明确接收 Redis 和 Settings，API、公开 MCP 与
+   ARQ Worker 均注入同一业务 Redis。到期复习继续复用已有今日队列，计划安排继续使用
+   timectl；不再依赖可变的 HTTP request 属性。用户身份、课程过滤和只读语义保持。
+3. **回收时锁住所有会话**：回收先取快照，在锁外验证，在锁内核对同一条目/空闲状态/最近
+   使用时间，再移出注册表；关闭进程在锁外执行。lease 的替换和容量淘汰也采用相同方式。
+   正在关闭的实例继续占用容量，关闭任务有明确所有权，重复取消或应用退出不会遗弃它。
+   校验期间已复用/替换的条目不会被旧结果驱逐。关闭失败记录错误并保留容量，避免假定进程
+   已退出。现有 PostgreSQL 分布式锁、fencing 和 Memory 代际检查不变。
+4. **重复通知与依赖声明**：直接声明 jsonschema>=4.20,<5，部署约束继续固定4.26.0。
+   原生执行用按处理函数身份限域的 ContextVar 收集可信业务 delta，保留子 Agent 的独立预取进度；由通过 post-execute 检查的单一工具完成事件
+   发布；Host 和 MCP 都只保留一组 running/done。MCP 保留真实名称/来源、debug 和已验证
+   evidence/citation；协议失败不会把捕获的证据作为成功结果发布。宿主预取不受影响。
+
+真实链路：`原生模型调用 → /authorize → Host / 官方 MCP Client → EducationTools 原 handler`
+`→ TaskEvidence / Memory 登记 → 捕获业务 delta → /tool-event 再核验 → 一个 SSE 工具节点`。
+仅 Python 进度事件更名；原生 SDK/Runtime 仍为0.2.2rc2，MCP仍为1.30.0，DB head仍为0052。
+
+### 风险复现与实际验证
+
+在干净的 bb7a1ea worktree 中复制本轮 QA SSE 压缩回归，运行真实 SDK、临时 PostgreSQL
+和可控 ModelGateway。第二轮原生 Compaction 到达 QA SSE 时复现 `KeyError: 'state'`，
+客户端收到 GENERATION_FAILED，缺少 done：**1 failed、2 deselected、5 warnings，13.15秒**。
+因此此次错误是实际运行期缺陷，不只是重复分支的静态推测。
+
+修复后结果如下。各组独立运行，重复测试不相加冒充独立样本：
+
+| 命令 / 范围 | 实际结果 |
+| --- | --- |
+| `$PY -m pytest tests/unit -q --disable-warnings --maxfail=1` | 1194 passed，25 skipped，10 warnings，173.50秒 |
+| `$PY -m pytest tests/unit/test_runtime_manager_reaping.py tests/unit/test_native_extensions.py tests/unit/test_native_agent_tasks.py tests/unit/test_harness_boundaries.py -q --disable-warnings --maxfail=1` | 48 passed，52.90秒；包含锁外关闭/验证、容量保留、过期验证不驱逐新 turn、关闭任务取消，以及原生 SDK/MCP/Skill/压缩/边界 |
+| PG：`test_native_stream_review.py test_tutor_async.py test_native_mcp_memory.py`（首次三项补修回归） | 10 passed，1 skipped，11 warnings，59.92秒；skip 为需要显式付费开关的 live smoke |
+| PG：`test_native_stream_review.py`（再加入真实教材引用回归） | 4 passed，8 warnings，43.76秒；两个 SSE 消费者六轮原生压缩、真实 ARQ MCP 时钟、真实 PG 来源核验与引用卡片 |
+| PG：`test_memory_context.py test_harness_recovery.py test_plan_publication.py test_agent_collaboration.py test_plan_memory_prefetch.py` | 35 passed，3 warnings，157.98秒 |
+| PG：`test_native_stream_review.py test_agent_collaboration.py`（处理函数限域后的复查） | 6 passed，10 warnings，90.97秒 |
+| Web：`npm run test:unit -- components/chat/__tests__/timeline.test.tsx` | 5 passed；Web 源码未改，复测既有来源/压缩显示契约 |
+| Ruff / compileall / git diff --check / scripts/check_docs.py | 均退出0；12份正式文档通过检查 |
+| `$PY -m pip wheel --no-deps --no-build-isolation packages/core --wheel-dir /tmp/suwen-review-dist` | 构建成功，包含直接 jsonschema 依赖声明；没有升级现有 SDK |
+
+`PY=/home/shunw/miniforge3/envs/eduagents/bin/python`，
+`LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib`。PG 命令附带
+`INTEGRATION=1 APP_ENV=dev REGISTRATION_MODE=open PUBLIC_REGISTRATION=true`；实际临时源为
+`DATABASE_URL=postgresql+asyncpg://edu_app:edu@127.0.0.1:44795/review_test` 和
+`MIGRATION_DATABASE_URL=postgresql+asyncpg://postgres:review-test-only@127.0.0.1:44795/review_test`。
+应用角色非超级用户/NOBYPASSRLS，每组创建自己的临时库及 Redis；不是生产连接。
+
+新测试没有 Mock 原生 MCP Client、Skill 加载或 Compaction。可控模型只提供确定性 Tool Call；
+引用回归的教材/父子 Chunk 来自真实 PG，检索候选受控，仍经过原有来源权限/版本/引用核验。
+它不用于声称检索质量提升。ARQ 回归使用真实 Worker、共享 Redis 和真实原生 MCP 调用，
+虚拟时钟推进60天，验证复习时间与计划日历，并正常完成 Tutor 提交。
+
+### 遗留边界
+
+审查附件将此前180秒在线 smoke 超时归因为多轮推理累计；已有记录没有足够的逐请求/工具
+时间数据证明该根因，也不能仅因控制网关测试较快就排除在线链路问题。本轮保持原超时配置，
+未重试付费模型；原 smoke 尚未成功的状态保留，不宣称已修复其根因。
+
+当前补丁只完成源码和回归；尚未部署 cpu1。无 Schema 迁移，不清理旧归档或原始聊天。
+原生 Session 文件、模型计费/权限、Memory 代际和正式计划/测验的提交机制保留。
