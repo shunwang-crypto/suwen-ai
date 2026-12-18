@@ -206,3 +206,11 @@ describe("Markdown math delimiter normalization", () => {
       .toBe("最终推导：\n\n$$\n\\frac{1}{2}\n$$\n");
   });
 });
+
+
+it("keeps textbook equation IDs readable without rewriting code examples", () => {
+  const role = ":eqlabel:`eq_softmax_QK_V`";
+  expect(normalizeMarkdownMath(role)).toBe("公式标识：`eq_softmax_QK_V`");
+  const example = `\`\`\`text\n${role}\n\`\`\``;
+  expect(normalizeMarkdownMath(example)).toBe(example);
+});

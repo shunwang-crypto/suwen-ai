@@ -188,3 +188,13 @@ describe("ModelMarkdown math compatibility", () => {
     expect(container.querySelector(".katex-error")).not.toBeInTheDocument();
   });
 });
+
+
+it("preserves complete named mathematical operators in textbook display equations", () => {
+  const expression = String.raw`\mathrm{softmax}\left(\frac{\mathbf Q \mathbf K^\top}{\sqrt{d}}\right)\mathbf V\in\mathbb{R}^{n\times v}`;
+  const { container } = render(<ModelMarkdown text={`$$${expression}$$\n\n:eqlabel:\`eq_softmax_QK_V\``} />);
+  expect(container.querySelectorAll(".katex")).toHaveLength(1);
+  expect(container.querySelector("annotation")?.textContent?.trim()).toBe(expression);
+  expect(container.querySelector(".katex-html")).toHaveTextContent("softmax");
+  expect(container.querySelector(".katex-error")).not.toBeInTheDocument();
+});

@@ -16,7 +16,7 @@ const TEX_COMMAND_RE = /\\[A-Za-z]+\*?/;
 const CJK_RE = /[\u3400-\u9fff]/;
 const PROTECTED_MARKDOWN_TOKEN_RE = /\u0000MATH-PROTECTED-(\d+)\u0000/g;
 const PROTECTED_MATH_TEXT_TOKEN_RE = /\u0000MATH-TEXT-PROTECTED-(\d+)\u0000/g;
-const TEXT_COMMAND_CONTENT_RE = /\\(?:text|textrm|textsf|texttt|textbf|textit|operatorname\*?)\{[^{}]*\}/g;
+const TEXT_COMMAND_CONTENT_RE = /\\(?:text|textrm|textsf|texttt|textbf|textit|operatorname\*?|mathrm|mathsf|mathtt|mathit|mathbf|mathnormal|boldsymbol)\{[^{}]*\}/g;
 const TRAILING_PROSE_PUNCTUATION_RE = /[，。！？；、,.!?;]+$/u;
 
 export type BareInlineMathSegment =
@@ -243,7 +243,13 @@ function protectMarkdownSyntax(text: string): { text: string; protectedParts: st
 export function normalizeMarkdownMath(text: string): string {
   const source = String(text ?? "");
   const protectedSyntax = protectMarkdownSyntax(source);
-  let normalized = normalizeStandaloneMathEnvironments(protectedSyntax.text)
+  // These are source identifiers, not part of the equation. Keep the ID and
+  // present a textbook role as metadata; protected code examples stay intact.
+  const displaySource = protectedSyntax.text.replace(
+    /^([ \t]*):eqlabel:(\u0000MATH-PROTECTED-\d+\u0000)[ \t]*$/gm,
+    "$1公式标识：$2",
+  );
+  let normalized = normalizeStandaloneMathEnvironments(displaySource)
     // CommonMark 会先吃掉反斜杠，因此必须在 Markdown parse 之前转换 TeX 定界符。
     .replace(/\\\[([\s\S]*?)\\\]/g, (match, expr: string) => (
       looksLikeDelimitedMath(expr) ? `\n\n$$\n${expr.trim()}\n$$\n\n` : match

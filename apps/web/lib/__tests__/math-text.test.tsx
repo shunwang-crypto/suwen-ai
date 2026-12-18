@@ -54,3 +54,16 @@ describe("MathText formula rendering across non-Markdown screens", () => {
     expect(container.querySelector(".katex-html")?.textContent).not.toContain("\\sum");
   });
 });
+
+
+describe("textbook attention formula", () => {
+  it("renders the operator, fraction and matrices as one complete formula", () => {
+    const expression = String.raw`\mathrm{softmax}\left(\frac{\mathbf Q \mathbf K^\top}{\sqrt{d}}\right)\mathbf V\in\mathbb{R}^{n\times v}`;
+    const { container } = render(<MathText text={`$$${expression}$$\n\n:eqlabel:\`eq_softmax_QK_V\``} />);
+    expect(container.querySelectorAll(".katex")).toHaveLength(1);
+    expect(container.querySelector("annotation")?.textContent?.trim()).toBe(expression);
+    expect(container.querySelector(".katex-html")).toHaveTextContent("softmax");
+    expect(container.querySelector(".katex-error")).not.toBeInTheDocument();
+    expect(container).toHaveTextContent("eq_softmax_QK_V");
+  });
+});
