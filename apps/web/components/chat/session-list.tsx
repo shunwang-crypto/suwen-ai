@@ -254,6 +254,11 @@ export function SessionList({
         <button
           type="button"
           onClick={() => {
+            if (kind === "tutor" && onNewTutor) {
+              setCourse("all");
+              onNewTutor();
+              return;
+            }
             setKind("chat");
             if (course !== "all" && course !== "unassigned" && onNewWithCourse) onNewWithCourse(course);
             else onNew();
@@ -264,21 +269,8 @@ export function SessionList({
             <circle cx="12" cy="12" r="9" />
             <path d="M12 8v8M8 12h8" />
           </svg>
-          开启新对话
+          {kind === "tutor" ? "开启辅导讲解" : "开启新对话"}
         </button>
-        {onNewTutor && (
-          <button
-            type="button"
-            onClick={() => { setKind("tutor"); setCourse("all"); onNewTutor(); }}
-            className="mt-2 flex h-9 w-full items-center justify-center gap-2 rounded-full border border-brand-200 bg-brand-50 text-[13px] font-medium text-brand-700 transition-colors hover:border-brand-300 hover:bg-brand-100"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-[15px] w-[15px]" aria-hidden>
-              <path d="M12 3 2 8l10 5 10-5-10-5Z" strokeLinejoin="round" />
-              <path d="M6 10.5V15c0 1.5 2.7 3 6 3s6-1.5 6-3v-4.5" strokeLinecap="round" />
-            </svg>
-            辅导解题
-          </button>
-        )}
       </div>
 
       <div role="group" aria-label="会话类型" className="mx-3 mb-3 flex rounded-lg bg-surface-muted/70 p-1">
@@ -376,12 +368,12 @@ export function SessionList({
                             className="min-w-0 flex-1 truncate"
                           >
                             <MathText text={s.title || "未命名会话"} singleLine />
-                            {s.kind === "tutor" && (
-                              <span className="ml-1 shrink-0 rounded-full bg-brand-50 px-1.5 py-0.5 text-caption font-medium text-brand-700">
-                                辅导讲解
-                              </span>
-                            )}
                           </span>
+                          {s.kind === "tutor" && (
+                            <span className="shrink-0 rounded-full bg-brand-50 px-1.5 py-0.5 text-caption font-medium text-brand-700">
+                              辅导讲解
+                            </span>
+                          )}
                           <span className="flex shrink-0 items-center gap-1.5 group-hover:hidden">
                             {indicator === "running" && (
                               <span

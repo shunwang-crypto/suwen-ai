@@ -10,11 +10,11 @@ const sessions: SessionOut[] = [
   { id: "free", title: "没有课程的交流", created_at: "2026-01-01", updated_at: "2026-01-01" },
 ];
 function display() {
-  const select = vi.fn(), newCourse = vi.fn();
+  const select = vi.fn(), newCourse = vi.fn(), newTutor = vi.fn();
   render(<SessionList sessions={sessions} courses={courses} activeId={null} loading={false}
     indicators={{}} onSelect={select} onNew={() => {}} onNewWithCourse={newCourse}
-    onNewTutor={() => {}} onCollapse={() => {}} onRename={async () => {}} onDelete={async () => true} />);
-  return { select, newCourse };
+    onNewTutor={newTutor} onCollapse={() => {}} onRename={async () => {}} onDelete={async () => true} />);
+  return { select, newCourse, newTutor };
 }
 describe("session type and course navigation", () => {
   it("separates tutoring from ordinary chat without changing the selected session", () => {
@@ -41,5 +41,12 @@ describe("session type and course navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "搜索对话" }));
     fireEvent.change(screen.getByPlaceholderText(/搜索/), { target: { value: "Python" } });
     expect(screen.getByText("没有找到匹配的会话")).toBeInTheDocument();
+  });
+  it("uses the current category for a single clear new-session action", () => {
+    const { newTutor } = display();
+    fireEvent.click(screen.getByRole("button", { name: "辅导讲解" }));
+    expect(screen.queryByRole("button", { name: "开启新对话" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "开启辅导讲解" }));
+    expect(newTutor).toHaveBeenCalledOnce();
   });
 });
