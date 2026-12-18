@@ -5,7 +5,7 @@
 
 import { useEffect, useRef } from "react";
 
-import { MathText } from "@/lib/katex";
+import { completeMathExcerpt, MathText } from "@/lib/katex";
 
 import type { CitationData } from "@/lib/types";
 
@@ -183,7 +183,7 @@ export function CitationsPanel({
             )}
             {c.highlight && (
               <p className="line-clamp-4 text-xs leading-relaxed text-ink-secondary">
-                <MathText text={c.highlight} />
+                <MathText text={completeMathExcerpt(c.highlight)} />
               </p>
             )}
           </button>

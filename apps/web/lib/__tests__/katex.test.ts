@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  completeMathExcerpt,
   normalizeMarkdownMath,
   normalizeMathDisplayText,
   renderMathInText,
@@ -232,4 +233,10 @@ it("keeps unsupported explicit TeX together and preserves the next valid formula
   const rendered = renderMathInText(`${source}\n\n$y^2$`);
   expect(rendered.replace(/\n/g, "")).toContain(source);
   expect(rendered.match(/class="katex"/g)).toHaveLength(1);
+});
+
+it("does not complete truncated TeX bracket notation in citation excerpts", () => {
+  expect(completeMathExcerpt(String.raw`推导为 \[\frac{a}{b}`)).toBe("推导为…");
+  expect(completeMathExcerpt(String.raw`代码 \`$x^2$\`，公式 $\sqrt{`)).toContain("…");
+  expect(completeMathExcerpt("价格 $5.00")).toBe("价格 $5.00");
 });

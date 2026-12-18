@@ -598,6 +598,23 @@ export function tokenizeMathDisplay(text: string): MathSegment[] {
   return expanded;
 }
 
+/** A citation preview is a prefix, so never auto-complete its cut-off equation. */
+export function completeMathExcerpt(text: string): string {
+  const source = protectMathTextSyntax(String(text ?? ""));
+  const delimited = source.text
+    .replace(/\\\[/g, () => "$$").replace(/\\\]/g, () => "$$")
+    .replace(/\\\(/g, () => "$").replace(/\\\)/g, () => "$");
+  const pending = tokenizeMath(delimited).find((segment) => segment.type === "pending");
+  if (!pending || !(
+    pending.content.startsWith("$$")
+    || TEX_COMMAND_RE.test(pending.content)
+    || /[=^_{}]/.test(pending.content)
+    || /^\$[A-Za-z]*$/.test(pending.content)
+  )) return text;
+  const prefix = delimited.slice(0, delimited.length - pending.content.length).trimEnd();
+  return restoreMathTextSyntax(prefix, source.protectedParts) + "…";
+}
+
 /** 渲染单个公式为 HTML；解析失败返回 null（调用方原样输出）。 */
 function tryRenderKatex(
   expr: string,
