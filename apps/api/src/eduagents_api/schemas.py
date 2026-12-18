@@ -267,12 +267,19 @@ class UrlImportIn(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
 
 
+class SessionCourseOut(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
 class SessionOut(BaseModel):
     id: uuid.UUID
     title: str
     created_at: datetime
     updated_at: datetime
     kind: str = "chat"
+    courses: list[SessionCourseOut] = Field(default_factory=list)
+    current_kb_ids: list[uuid.UUID] = Field(default_factory=list)
 
 
 class SessionRename(BaseModel):

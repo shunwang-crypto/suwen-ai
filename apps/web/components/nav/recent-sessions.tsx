@@ -76,8 +76,12 @@ export function RecentSessions({ onNavigate }: { onNavigate?: () => void }) {
                     <MathText text={session.title || "未命名会话"} singleLine />
                   </span>
                   {session.kind === "tutor" && (
-                    <span className="shrink-0 rounded-full bg-brand-50 px-1.5 py-0.5 text-caption font-medium text-brand-700">辅导</span>
+                    <span className="shrink-0 rounded-full bg-brand-50 px-1.5 py-0.5 text-caption font-medium text-brand-700">辅导讲解</span>
                   )}
+                  {!!session.courses?.length && <span title={session.courses.map((course) => course.name).join("、")}
+                    className="max-w-20 shrink-0 truncate rounded bg-surface-muted px-1 text-caption text-ink-muted">
+                    {session.courses[0].name}{session.courses.length > 1 ? ` +${session.courses.length - 1}` : ""}
+                  </span>}
                 </span>
                 {indicator === "running" ? (
                   <span

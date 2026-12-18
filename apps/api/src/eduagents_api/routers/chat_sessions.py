@@ -7,11 +7,76 @@ from sqlalchemy import delete, select, text
 
 from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited, status_poll_rate_limited
-from ..models import ChatAttachment, ChatMessage, ChatSession
-from ..schemas import MessageOut, SessionOut, SessionRename
+from ..models import ChatAttachment, ChatMessage, ChatSession, HarnessSession, KnowledgeBase, Plan
+from ..schemas import MessageOut, SessionCourseOut, SessionOut, SessionRename
 from .chat_support import _active_runs, _session_runs
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
+
+
+def course_ids_from_metadata(metadata: dict) -> set[uuid.UUID]:
+    """Use host-recorded course scope, never infer a course from a title."""
+    raw = metadata.get("kb_ids")
+    values = list(raw) if isinstance(raw, list) else []
+    if metadata.get("kb_id"):
+        values.append(metadata["kb_id"])
+    result = set()
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        try:
+            result.add(uuid.UUID(value))
+        except ValueError:
+            continue
+    return result
+
+
+async def session_courses(session, ctx: AuthContext, rows: list[ChatSession]):
+    ids = {row.id: set() for row in rows}
+    current = {row.id: set() for row in rows}
+    if not ids:
+        return {}
+    # Read only the small scope fields, not the conversation body or archive.
+    messages = (await session.execute(select(
+        ChatMessage.session_id, ChatMessage.meta_json["kb_ids"], ChatMessage.meta_json["kb_id"]
+    ).where(ChatMessage.session_id.in_(ids), ChatMessage.role == "user")
+      .order_by(ChatMessage.created_at, ChatMessage.id))).all()
+    for sid, kbs, kb in messages:
+        current[sid] = course_ids_from_metadata({"kb_ids": kbs, "kb_id": kb})
+        ids[sid].update(current[sid])
+    tutor_threads = {f"tutor:{ctx.user_id}:{row.id}": row.id for row in rows if row.kind == "tutor"}
+    if tutor_threads:
+        tasks = (await session.execute(select(
+            HarnessSession.thread_id, HarnessSession.state["kb_ids"],
+            HarnessSession.state["kb_id"], HarnessSession.state["plan_id"]
+        ).where(HarnessSession.user_id == ctx.user_id,
+                HarnessSession.thread_id.in_(tutor_threads)))).all()
+        plan_scopes = {}
+        for thread, kbs, kb, plan_id in tasks:
+            sid = tutor_threads[thread]
+            ids[sid].update(course_ids_from_metadata({"kb_ids": kbs, "kb_id": kb}))
+            current[sid] = set(ids[sid])
+            try:
+                pid = uuid.UUID(plan_id) if isinstance(plan_id, str) else None
+            except ValueError:
+                pid = None
+            if pid:
+                plan_scopes.setdefault(pid, set()).add(sid)
+        if plan_scopes:
+            plans = (await session.execute(select(Plan.id, Plan.kb_id).where(
+                Plan.user_id == ctx.user_id, Plan.id.in_(plan_scopes)))).all()
+            for pid, kb in plans:
+                if kb:
+                    for sid in plan_scopes[pid]:
+                        ids[sid].add(kb)
+                        current[sid].add(kb)
+    all_ids = set().union(*ids.values())
+    visible = list(await session.scalars(select(KnowledgeBase).where(KnowledgeBase.id.in_(all_ids)))) if all_ids else []
+    # Current RLS/organization membership controls both IDs and names.
+    visible.sort(key=lambda kb: (kb.name, str(kb.id)))
+    return {sid: {"courses": [SessionCourseOut(id=kb.id, name=kb.name) for kb in visible if kb.id in courses],
+                  "current_kb_ids": [kb.id for kb in visible if kb.id in current[sid]]}
+            for sid, courses in ids.items()}
 
 
 @router.get("/sessions/{session_id}/run")
@@ -19,7 +84,7 @@ async def session_run_status(
     session_id: uuid.UUID, ctx: AuthContext = Depends(status_poll_rate_limited)
 ):
     """查询会话是否仍有后台生成，用于离开页面后恢复等待状态。"""
-    async with tenant_session(ctx.tenant_id) as session:
+    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
         owner = await session.get(ChatSession, session_id)
         if owner is None or owner.user_id != ctx.user_id:
             raise HTTPException(status_code=404, detail="NOT_FOUND")
@@ -42,7 +107,7 @@ async def stop_chat_run(run_id: str, ctx: AuthContext = Depends(api_rate_limited
 
 @router.get("/sessions", response_model=list[SessionOut])
 async def list_sessions(ctx: AuthContext = Depends(api_rate_limited)):
-    async with tenant_session(ctx.tenant_id) as session:
+    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
         rows = (
             await session.scalars(
                 select(ChatSession)
@@ -51,6 +116,7 @@ async def list_sessions(ctx: AuthContext = Depends(api_rate_limited)):
                 .limit(100)
             )
         ).all()
+        courses = await session_courses(session, ctx, rows)
         return [
             SessionOut(
                 id=r.id,
@@ -58,6 +124,7 @@ async def list_sessions(ctx: AuthContext = Depends(api_rate_limited)):
                 created_at=r.created_at,
                 updated_at=r.updated_at,
                 kind=r.kind,
+                **courses.get(r.id, {}),
             )
             for r in rows
         ]
@@ -65,7 +132,7 @@ async def list_sessions(ctx: AuthContext = Depends(api_rate_limited)):
 
 @router.get("/sessions/{session_id}/messages", response_model=list[MessageOut])
 async def session_messages(session_id: uuid.UUID, ctx: AuthContext = Depends(api_rate_limited)):
-    async with tenant_session(ctx.tenant_id) as session:
+    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
         owner = await session.get(ChatSession, session_id)
         if owner is None or owner.user_id != ctx.user_id:
             raise HTTPException(status_code=404, detail="NOT_FOUND")
@@ -94,15 +161,15 @@ async def rename_session(
     body: SessionRename,
     ctx: AuthContext = Depends(api_rate_limited),
 ):
-    async with tenant_session(ctx.tenant_id) as session:
+    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
         row = await session.get(ChatSession, session_id)
         if row is None or row.user_id != ctx.user_id:
             raise HTTPException(status_code=404, detail="NOT_FOUND")
         row.title = body.title
         await session.flush()
-        return SessionOut(
-            id=row.id, title=row.title, created_at=row.created_at, updated_at=row.updated_at
-        )
+        courses = await session_courses(session, ctx, [row])
+        return SessionOut(id=row.id, title=row.title, created_at=row.created_at,
+                          updated_at=row.updated_at, kind=row.kind, **courses.get(row.id, {}))
 
 
 @router.delete("/sessions/{session_id}", status_code=204)

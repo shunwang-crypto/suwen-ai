@@ -101,6 +101,8 @@ export interface SessionOut {
   updated_at: string;
   /** 会话类型（阶段 6 方案 A）：chat=普通对话，tutor=苏格拉底辅导 */
   kind?: "chat" | "tutor";
+  courses?: Array<{ id: string; name: string }>;
+  current_kb_ids?: string[];
 }
 
 export interface MessageOut {

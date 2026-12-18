@@ -281,6 +281,7 @@ function ChatView() {
       const history = await apiJson<MessageOut[]>(`/api/chat/sessions/${id}/messages`);
       if (!isCurrent()) return;
       const restoredMessages = historyToMessages(history);
+      setKbIds(sessions.find((session) => session.id === id)?.current_kb_ids ?? []);
       // 回答方式是会话上下文的一部分；切换或刷新后从最后一条历史消息恢复，
       // 避免深度思考/联网模式在界面上错误回落为“极速”。
       setChatMode(restoredMessages.at(-1)?.chatMode ?? "fast");
@@ -649,11 +650,13 @@ function ChatView() {
   const renderSessionList = (onCollapse: () => void) => (
     <SessionList
       sessions={sessions}
+      courses={kbs.map((kb) => ({ id: kb.id, name: kb.name }))}
       activeId={activeSessionId}
       loading={sessionsLoading}
       indicators={sessionIndicators}
       onSelect={(id) => void selectSession(id)}
-      onNew={newSession}
+      onNew={() => { newSession(); setKbIds([]); }}
+      onNewWithCourse={(id) => { newSession(); setKbIds([id]); }}
       onNewTutor={() => {
         clearTutorTurnLocation();
         discardPendingAttachments();

@@ -12,6 +12,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { MathText } from "@/lib/katex";
+import { filterChatSessions, sessionDateGroup, type SessionKindFilter } from "@/lib/chat-session-filters";
 import type { SessionOut } from "@/lib/types";
 import {
   useHydratedLocalStorage,
@@ -38,6 +39,8 @@ export function SessionList({
   indicators,
   onSelect,
   onNew,
+  courses = [],
+  onNewWithCourse,
   onNewTutor,
   onCollapse,
   onRename,
@@ -49,6 +52,8 @@ export function SessionList({
   indicators: Record<string, "running" | "completed">;
   onSelect: (id: string) => void;
   onNew: () => void;
+  courses?: Array<{ id: string; name: string }>;
+  onNewWithCourse?: (id: string) => void;
   /** 新建辅导会话（阶段 6：辅导是对话页里的一种会话类型） */
   onNewTutor?: () => void;
   onCollapse: () => void;
@@ -59,6 +64,9 @@ export function SessionList({
   const [draft, setDraft] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [kind, setKind] = useState<SessionKindFilter>("all");
+  const [course, setCourse] = useState("all");
+  const [coursesOpen, setCoursesOpen] = useState(true);
   const [pinnedIds, setPinnedIds] = useHydratedLocalStorage(
     PINNED_SESSIONS_KEY,
     EMPTY_PINNED_SESSIONS,
@@ -109,14 +117,10 @@ export function SessionList({
   }, [deleteTarget, deleting]);
 
   const pinnedSet = new Set(pinnedIds);
-  const normalizedQuery = query.trim().toLocaleLowerCase("zh-CN");
-  const visibleSessions = normalizedQuery
-    ? sessions.filter((session) =>
-        (session.title || "未命名会话")
-          .toLocaleLowerCase("zh-CN")
-          .includes(normalizedQuery),
-      )
-    : sessions;
+  const visibleSessions = filterChatSessions(sessions, kind, course, query);
+  const courseChoices = Array.from(new Map([
+    ...courses, ...sessions.flatMap((session) => session.courses ?? []),
+  ].map((item) => [item.id, item])).values());
   const orderedSessions = [...visibleSessions].sort(
     (a, b) => Number(pinnedSet.has(b.id)) - Number(pinnedSet.has(a.id)),
   );
@@ -189,7 +193,7 @@ export function SessionList({
   return (
     <div className="flex h-full flex-col bg-surface">
       <div className="flex h-14 shrink-0 items-center gap-1 px-3">
-        <h2 className="text-sm font-semibold text-ink">历史对话</h2>
+        <h2 className="text-sm font-semibold text-ink">会话</h2>
         <span className="flex-1" />
         <button
           type="button"
@@ -249,7 +253,11 @@ export function SessionList({
       <div className="px-3 pb-3">
         <button
           type="button"
-          onClick={onNew}
+          onClick={() => {
+            setKind("chat");
+            if (course !== "all" && course !== "unassigned" && onNewWithCourse) onNewWithCourse(course);
+            else onNew();
+          }}
           className="flex h-10 w-full items-center justify-center gap-2 rounded-full border border-line bg-white text-[13px] font-medium text-ink shadow-sm transition-colors hover:border-line-strong hover:bg-surface-muted"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-[17px] w-[17px]" aria-hidden>
@@ -261,7 +269,7 @@ export function SessionList({
         {onNewTutor && (
           <button
             type="button"
-            onClick={onNewTutor}
+            onClick={() => { setKind("tutor"); setCourse("all"); onNewTutor(); }}
             className="mt-2 flex h-9 w-full items-center justify-center gap-2 rounded-full border border-brand-200 bg-brand-50 text-[13px] font-medium text-brand-700 transition-colors hover:border-brand-300 hover:bg-brand-100"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-[15px] w-[15px]" aria-hidden>
@@ -273,13 +281,39 @@ export function SessionList({
         )}
       </div>
 
+      <div role="group" aria-label="会话类型" className="mx-3 mb-3 flex rounded-lg bg-surface-muted/70 p-1">
+        {([["all", "全部"], ["chat", "对话"], ["tutor", "辅导讲解"]] as const).map(([value, label]) => (
+          <button key={value} type="button" aria-pressed={kind === value} onClick={() => setKind(value)}
+            className={`min-w-0 flex-1 rounded-md px-1.5 py-1.5 text-xs transition-colors ${kind === value ? "bg-white font-medium text-ink shadow-sm" : "text-ink-muted hover:text-ink"}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="px-3 pb-2">
+        <button type="button" aria-expanded={coursesOpen} onClick={() => setCoursesOpen((value) => !value)}
+          className="flex w-full items-center gap-1.5 py-1.5 text-xs text-ink-muted">
+          <span aria-hidden>{coursesOpen ? "⌄" : "›"}</span>按课程
+        </button>
+        {coursesOpen && <div role="group" aria-label="课程分类" className="max-h-44 space-y-0.5 overflow-y-auto">
+          {[{ id: "all", name: "全部课程" }, ...courseChoices, { id: "unassigned", name: "未关联课程" }].map((item) => (
+            <button key={item.id} type="button" aria-pressed={course === item.id} onClick={() => setCourse(item.id)}
+              className={`flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs ${course === item.id ? "bg-surface-muted font-medium text-ink" : "text-ink-secondary hover:bg-surface-muted"}`}>
+              <svg aria-hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-4 w-4 shrink-0"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z" /></svg>
+              <span className="min-w-0 flex-1 truncate" title={item.name}>{item.name}</span>
+              <span className="text-ink-muted">{filterChatSessions(sessions, kind, item.id, "").length}</span>
+            </button>
+          ))}
+        </div>}
+      </div>
+
       <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
         {loading ? (
           <p className="px-3 py-2 text-sm text-ink-muted">加载中…</p>
         ) : sessions.length === 0 ? (
           <p className="px-3 py-2 text-sm text-ink-muted">暂无会话</p>
         ) : orderedSessions.length === 0 ? (
-          <p className="px-3 py-4 text-center text-xs text-ink-muted">没有找到相关对话</p>
+          <p className="px-3 py-4 text-center text-xs text-ink-muted">{query.trim() ? "没有找到匹配的会话" : "这个分类还没有会话"}</p>
         ) : (
           <ul className="space-y-0.5">
             {orderedSessions.map((s, index) => {
@@ -295,9 +329,9 @@ export function SessionList({
                       置顶
                     </li>
                   )}
-                  {!pinned && (index === 0 || previousPinned) && (
+                  {!pinned && (index === 0 || previousPinned || sessionDateGroup(s.updated_at) !== sessionDateGroup(orderedSessions[index - 1].updated_at)) && (
                     <li className="px-1.5 pb-0.5 pt-2 text-caption font-normal text-ink-muted">
-                      最近 7 天
+                      {sessionDateGroup(s.updated_at)}
                     </li>
                   )}
                   <li className="group relative">
@@ -316,6 +350,7 @@ export function SessionList({
                         <button
                           type="button"
                           onClick={() => onSelect(s.id)}
+                          aria-label={`打开会话：${s.title || "未命名会话"}`}
                           className={`flex h-9 w-full items-center gap-2 rounded-lg pl-2.5 pr-2 text-left text-body-sm transition-[background-color,color,padding] group-hover:pr-9 ${
                             active
                               ? "bg-surface-muted font-medium text-ink"
@@ -343,7 +378,7 @@ export function SessionList({
                             <MathText text={s.title || "未命名会话"} singleLine />
                             {s.kind === "tutor" && (
                               <span className="ml-1 shrink-0 rounded-full bg-brand-50 px-1.5 py-0.5 text-caption font-medium text-brand-700">
-                                辅导
+                                辅导讲解
                               </span>
                             )}
                           </span>
@@ -398,7 +433,7 @@ export function SessionList({
       </div>
 
       <p className="shrink-0 border-t border-line px-3 py-2 text-caption text-ink-muted">
-        共 {sessions.length} 个对话 · 自动保存
+        {course !== "all" || kind !== "all" || query.trim() ? `显示 ${orderedSessions.length} / ${sessions.length} 个会话` : `共 ${sessions.length} 个会话`} · 自动保存
       </p>
 
       {menu &&
