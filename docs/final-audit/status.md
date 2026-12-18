@@ -1,5 +1,13 @@
 # 最终整改状态
 
+当前公网入口 **https://suwen.adfgt.xyz**，唯一学生账号保留，API/Worker 使用
+`0a197b86d98d`、Web 引用预览补修使用 `0f9cc3cffd75`。
+公式识别、长公式纠错、无效 TeX 边界、引用卡片/抽屉和 PDF 字体标题判断已完成通用整改；
+68 项前端、37 项 PDF/分块测试通过，1 项本机集成测试跳过。
+两份真实 PDF 均发布 v2，中文 11 页全部 Basic，论文 9 页 Basic/6 页原生文本；
+真实在线问答得到 4 条可打开引用。详细源码、实际命令、单请求时延、运维失败、
+增强门槛及 OCR 边界见 [native-live-deployment.md](native-live-deployment.md) 的“公网与教材公式验证”。
+
 最新在线实测与服务器状态见 [native-live-deployment.md](native-live-deployment.md)；
 以下各阶段保留当时的执行记录，付费授权、部署及数据状态以对应阶段说明为准。
 

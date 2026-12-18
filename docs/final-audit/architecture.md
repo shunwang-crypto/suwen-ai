@@ -2,6 +2,13 @@
 
 当前 cpu1 部署源码与在线实测见 [native-live-deployment.md](native-live-deployment.md)。
 
+教材展示仍走原 Harness 与 Milvus 调用链。PDF 原始文本检查把数学/表格页面交给 MinerU Basic，
+按页元素进入父子分块；检索结果经权限与文档发布版本复核后形成引用。
+回答使用 `ModelMarkdown`，非 Markdown 教学视图使用共享 `MathText`；两者共用 TeX 边界修复。
+引用卡片只展示完整的预览片段，抽屉对结构化原文整块渲染，保持公式完整。
+数学内容不因显示兼容而回写或被模型猜测修正；不支持的 TeX 保留完整源码。
+本次只调整 CPU PDF 解析等待配置，不改变 Harness Session、模型上下文或业务预算。
+
 S7历史业务源码 `175b20629ef91b75d8a96cd57ce4287474bae396`（含S7补修），完整源码ZIP交付Commit另见清单。正式架构为FastAPI/ARQ宿主→Python HarnessRuntime/HarnessGateway→JS Bridge→固定DeepSeek Harness SDK0.2.2rc2；SDK是唯一正式模型工具循环。PostgreSQL保存身份、业务状态、Memory与Checkpoint，Milvus保存教材原生BM25和Dense向量，Redis用于队列/缓存/预算，Next.js提供界面。正常安装不依赖LangGraph/Qdrant；历史迁移依赖显式离线隔离。
 
 ```mermaid

@@ -1,5 +1,8 @@
 # 原生 Harness 在线验证与 cpu1 部署
 
+公网地址现为 **https://suwen.adfgt.xyz**。最新公网体验、PDF 和公式通用修复见本文末尾的
+“公网与教材公式验证”节；下文 `054859c78f0e` 的部署及测试保留为上一轮真实记录。
+
 本轮已将 `course-learning` 源码 `054859c78f0e5f426a72e99b563cecee95439717` 部署到 cpu1。
 该提交包含此前 `c437cedc` 的补修及本轮新增的在线调用计时。API、Worker、Web 使用新镜像，
 真实 DeepSeek Flash、标准 MCP、原生 Skill、原生会话恢复和授权教材引用均已实测。
@@ -187,3 +190,155 @@ rollback override 明确指定原 backend `8d45b6f` 和原 web `mineru-qwen3`；
 尚未覆盖：历史 180 秒故障的逐调用根因、长时间在线稳定性/并发 P50-P95、完整教材相关性评测、
 正式计划发布与所有业务的真实模型复测、真实浏览器交互及流式撤销期间已经发送内容的追回。
 原有受控 PG / ARQ / SDK / Milvus 回归结果仍见 [test-report.md](test-report.md)。
+
+## 公网与教材公式验证
+
+公网入口为 **https://suwen.adfgt.xyz**，Cloudflare DNS-only A 记录指向 cpu1，宿主 Caddy
+负责 HTTPS 和 `/` → `127.0.0.1:13000` 代理，保留原有 `api.adfgt.xyz` 服务。
+HTTP 重定向 HTTPS，真实 `/login`、`/api/config/public`、`/api/health/ready` 均返回 200。
+运行环境改为 `APP_ENV=prod`、`WEB_ORIGIN=https://suwen.adfgt.xyz`，关闭公开注册、故障注入和
+私网网页导入。继续使用唯一学生账号 `agent-demo@eduagents.cn`，没有新建用户或改变角色。
+密码按用户明确授权通过标准重置接口修改，随后真实密码登录和 `/me` 均为 200；不在源码或报告中保存密码。
+
+### 通用公式问题与修复链路
+
+实际链路为：原始 PDF/Markdown → PDF 原生文本检查与 MinerU Basic → 按页结构化元素
+→ 父子分块 → PostgreSQL / Milvus 原生 BM25 与 Dense → 授权证据与原文引用
+→ `ModelMarkdown` / `MathText` → 引用卡片及完整原文抽屉。
+没有针对某个公式的替换规则，不改写数学内容或数据库中的原文。
+
+| 已复现原因 | 实际整改 |
+| --- | --- |
+| 将 `\mathrm{softmax}` 中的英文误判为 prose，丢掉整个公式定界符，之后只渲染局部 | 平衡 TeX 参数扫描与 KaTeX 验证，支持通用命令、嵌套参数、英文变量、中英文 `\text` 和矩阵/推导环境 |
+| 1000/2000/4000 字符的识别或纠错限制误伤长公式 | 去掉这几项公式长度阈值，保留整体业务输入预算及 KaTeX 安全边界 |
+| 遇到不支持的显式 TeX 后只渲染合法后缀，形成误导性的局部公式 | 保留完整显式公式边界，无法渲染时完整显示源码，不猜测修改公式 |
+| 引用 `highlight` 是文本前缀，可能停在 `\sqrt{` 中间；高亮分片又破坏完整公式 | 卡片省略未完整的公式尾段；抽屉对结构化块一次渲染，普通文字仍精确高亮 |
+| PDF 字号判断将根号、数学字母、上标等识别为章节标题 | 数学片段不参与原生字体标题判断；通用 TeX 和数学字母触发结构化解析 |
+| 4 核 CPU 批量解析超过 240 秒后回退，丢失分式与上下标结构 | 本部署 `MINERU_TIMEOUT_SECONDS=900`、`PDF_DOCUMENT_TIMEOUT_SECONDS=1200`，低于 1800 秒 Worker/入库租约；串行重建两份新 PDF |
+| `:eqlabel:`、`:eqref:` 等教材角色语法直接暴露 | 展示为可读的公式标识/引用元数据，保留原始 ID 和受保护的代码示例 |
+
+核心位置：
+[katex.tsx](../../apps/web/lib/katex.tsx) 的 `proseOutsideTexArguments`、`normalizeMarkdownMath`、
+`tokenizeMathDisplay`、`completeMathExcerpt`；
+[citations-panel.tsx](../../apps/web/components/chat/citations-panel.tsx)、
+[context-drawer.tsx](../../apps/web/components/chat/context-drawer.tsx) 的 `HighlightedChunk`；
+[pdf.py](../../packages/core/src/eduagents_core/document_recognition/pdf.py) 的 `_is_math_fragment`、
+`_extract_lightweight_markdown`；
+[mineru_client.py](../../packages/core/src/eduagents_core/document_recognition/mineru_client.py) 的
+`page_needs_basic_mode`。此外
+[enrichment.py](../../apps/worker/src/eduagents_worker/enrichment.py) 修正新文档增强失败时误称“旧版本”的文案，
+继续保留语义 KC 覆盖检查。
+
+### 真实 PDF 与验证结果
+
+两份 PDF 上传到原有“深度学习 · 动手学深度学习”知识库，未替换原有 34 份文档：
+
+| 材料 | 来源与范围 | 实际重建结果 |
+| --- | --- | --- |
+| `Attention Is All You Need（Transformer原论文）.pdf` | [arXiv:1706.03762](https://arxiv.org/pdf/1706.03762)，15 页、2,215,244 字节 | version/published_version=2；9 页 Basic、6 页 lightweight、0 页视觉兜底；168 秒 |
+| `动手学深度学习-注意力与评分（官方PDF第640-650页）.pdf` | [D2L 官方中文 PDF](https://zh.d2l.ai/pdf/Dive-into-Deep-Learning-mxnet.pdf)，从完整 2425 页 PDF 提取原物理页 640–650，11 页、1,318,941 字节 | version/published_version=2；11 页 Basic、0 页视觉兜底；365 秒 |
+
+中文 PDF 原来有 8 页发生解析超时并使用原生文本、3 页使用视觉兜底。延长等待并重建后，
+11 页均完成 Basic 解析；页级 `PDF_NATIVE_TEXT_INCOMPLETE` 仍是对原始文本层的检查警告，
+不表示 Basic 结果再次超时。引用页码是上传文件内部页码，例如第 6 页对应原 PDF 物理页 645，
+不是书中印刷页码；文件名保留来源范围。
+
+原 Markdown 的完整 softmax 公式以及保存的答案原本就包含正确 LaTeX。
+真实浏览器已打开原文抽屉，确认 softmax、分数、根号、矩阵和维度作为完整数学内容显示。
+原生提取的中文章节第 6 页，修复前有 `√`、`𝑑以` 等错误标题，修复后保留真实章节标题与全部 7 个根号字形。
+重建后真实在线问答 `1d83cd5ccb8c49f8ace08c4be5505d49` 用时 10682 ms，4 条引用分别指向
+原 Markdown、中文 PDF 第 6/10 页和论文第 4 页，全部原文接口返回 200。
+这是单样本功能验证；没有计算教材 Hit@K、Recall@K、MRR、nDCG 或 P50/P95。
+
+### 同账号业务体验
+
+以下均通过公网 HTTPS、当前学生身份和现有 DeepSeek Flash；耗时是单请求墙钟时间：
+
+| 场景 | 实际结果 |
+| --- | --- |
+| 原生 Skill/MCP 聊天、同一原生会话追问 | 9176 / 1843 ms；自主调用课程、错题、弱点、复习、计划工具和 Skill |
+| 原 PDF + Markdown 问答 | 16518 ms，5 引用；后续上述重建问答为 10682 ms、4 引用，语料版本及上下文不同，不能当作性能对照 |
+| Guided Plan 草案 | 14541 ms；持久化 awaiting_confirmation；3 天分别 25 分钟，遵守本次每天 30 分钟目标，未被原有 45 分钟偏好覆盖 |
+| 草案确认边界 | 用户测试取消草案，保留原 active Plan `76150cef-ef54-4fc2-a02b-79f210af8266` 的 11 个任务，没有发布第二份正式计划 |
+| 出题蓝图、用户确认生成两题 | 10237 / 7828 ms，成功保存 Quiz |
+| 作答、幂等重放 | 340 / 222 ms；体验答案一错一对，返回相同的两个 attempt_id 和同一 submission_id；正式 BKT 与错题记录随实际作答产生 |
+| ARQ 辅导及现场恢复 | 入队 202，Worker 完成；GET 原辅导会话 200，恢复用户/助手消息；没有直接提供完整解法 |
+| 画像、Memory、复习、资料、推荐、报告、计费等 | 23 项基础检查通过；Memory 保留 1 条；学生访问 admin/teacher 被拒绝 403 |
+| 浏览器密码登录、会话恢复、引用原文 | 真实登录、refresh、me、聊天历史与原文接口均通过；公网源码抽屉截图保存在私有运维目录 |
+
+体验作答确实更新正式学习数据，不能称为“无业务写入”或真实学习效果提升。
+没有清空历史 Memory、修改原有正式计划、提权、删号或发起支付。
+钱包检查为 20.0000 → 14.8770 元，期间包括 PDF 增强及在线体验调用，不能把全部差额归因于一次问答。
+仅验证了 Memory 读取/预览，未对原有唯一 Memory 再做删除/纠正试验。
+
+### 实际测试命令
+
+```bash
+cd /home/shunw/eduagents/apps/web
+npm run test:unit -- lib/__tests__/katex.test.ts lib/__tests__/math-text.test.tsx \
+  components/chat/__tests__/model-markdown.test.tsx \
+  components/chat/__tests__/context-drawer.test.tsx \
+  components/chat/__tests__/citations-panel.test.tsx
+npx tsc --noEmit
+npx eslint lib/katex.tsx components/chat/citations-panel.tsx \
+  components/chat/context-drawer.tsx components/chat/__tests__/citations-panel.test.tsx
+
+cd /home/shunw/eduagents
+PY=/home/shunw/miniforge3/envs/eduagents/bin/python
+"$PY" -m pytest tests/unit/test_document_recognition.py tests/unit/test_chunking.py -q
+"$PY" -m pytest tests/integration/test_pdf_recognition_ingestion.py -q
+"$PY" -m ruff check packages/core/src/eduagents_core/document_recognition \
+  tests/unit/test_document_recognition.py apps/worker/src/eduagents_worker/enrichment.py
+"$PY" scripts/check_docs.py
+git diff --check
+```
+
+前端 **68 passed**，3.92 秒；PDF/分块 **37 passed**，2.04 秒；TypeScript、相关 ESLint 和 Ruff 通过。
+PDF 入库集成命令 **1 skipped**，本机未设置集成环境，不能计为通过；实际 PostgreSQL/Milvus/ARQ
+入库、重建、版本发布与来源验证使用服务器真实两份 PDF 完成。
+修复前的新增用例复现 2 项前端失败（长定界符和不支持命令）、3 项 PDF 路由失败。
+上轮关于 softmax 和引用切片的失败记录也保留，未用 Mock 成功替代公网验证。
+
+### 部署与保留边界
+
+代码提交：`cf6eb73907e9a5e914d7201303452a3bc578557f`、
+`51c50839ab26b7b6863ec4017bb96b6d187434fd`、
+`3efc6218a2f20024aff5475c0ec30fc681c45d48`、
+`0a197b86d98d8beeca9509ac6a994ba0619c3819`、
+`0f9cc3cffd751f68570de698b4cfe60f57f8173f`，均已推送 origin/course-learning。
+API/Worker 镜像 `suwen-ai-backend:0a197b86d98d`；最后一项只修改 Web，使用
+`suwen-ai-web:0f9cc3cffd75`，不因引用卡片补修重启后台入库。
+首轮 API+Web 构建 132.98 秒，Web 补修构建 31.58 秒，均 exit_code=0。
+发布使用版本化目录、验证端口及保留的旧镜像/配置，不操作原有数据库 Schema，head 保持 0052。
+首轮切换前后 12 组业务表和 32 条 Harness archive/state/pending 哈希完全一致；之后仅按用户授权
+新增体验数据、重建两份新 PDF。没有给 API/Worker/Web 或 MinerU 增加 CPU/内存硬配额。
+
+回执、脚本和不含认证信息的测试结果位于本机
+`/home/shunw/.local/share/eduagents-migration/native-live-deploy/`。
+服务器每次发布父目录保存 `release.json`、`web-build-result.json`、`deployment.json`、
+`compose.rollback.json`；共享原文件仍在 `/home/ubuntu/suwen-ai-app/objects`。
+应用回滚只使用对应旧版本镜像与配置，绝不清空数据库或 Milvus：
+
+```bash
+SUWEN_PREVIOUS=/home/ubuntu/suwen-ai-app/releases/native-0a197b86d98d/suwen-course-learning
+SUWEN_RECEIPT=/home/ubuntu/suwen-ai-app/releases/native-0f9cc3cffd75
+docker compose -p suwen-ai-app -f "$SUWEN_PREVIOUS/compose.app.yml" \
+  -f "$SUWEN_RECEIPT/compose.rollback.json" up -d --no-build web
+curl --fail http://127.0.0.1:13000/login
+```
+
+全应用回滚可使用 `native-0a197b86d98d/compose.rollback.json` 与原
+`native-054859c78f0e/suwen-course-learning` 的 compose 文件；先等待已接收任务完成，
+再切换服务并原子恢复 current。未对该最后一轮应用回滚再做实跑演练。
+两份 PDF 的 v2 已正常发布，此回滚不会恢复旧分块或降级文档版本。
+
+运维失败也如实保留：一次历史构建器字符串替换误伤变量名，启动前 SyntaxError，旧服务不受影响；
+SSH 断连或 35 秒传输超时后先读取回执，再执行幂等重试。浏览器直连偶有网络变更/TLS 失败，
+经已有 SOCKS 传输完成真实登录和原文交互，不将运输失败计作业务成功。
+一个临时浏览器诊断异常曾带出测试 Authorization header，该测试会话已通过标准 logout 撤销，
+之后错误日志做首行与 Bearer 脱敏；未将令牌写入 Git。
+
+保留的问题：两份 PDF 的知识增强曾因语义 KC 覆盖不足失败，发布原文仍可检索；没有绕过覆盖门槛。
+OCR 可能产生“语法合法、语义错误”的表达式，KaTeX 不能证明数学或 OCR 正确，仍需对照原始 PDF；
+不支持的 TeX 展示完整源码。已重建的历史分块 ID 不保证永久可打开，最新来源验证使用 v2 的有效 ID。
+没有重新运行全部业务测试、完整教材 qrels 评测、长时间负载或流式撤销测试，也不声称所有任意输入均可恢复。
