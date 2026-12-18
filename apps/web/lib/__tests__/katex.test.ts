@@ -214,3 +214,9 @@ it("keeps textbook equation IDs readable without rewriting code examples", () =>
   const example = `\`\`\`text\n${role}\n\`\`\``;
   expect(normalizeMarkdownMath(example)).toBe(example);
 });
+
+
+it("preserves ordinary English currency while accepting named mathematical variables", () => {
+  expect(normalizeMarkdownMath("Books cost $100 and $200 respectively.")).toBe("Books cost \\$100 and \\$200 respectively.");
+  expect(normalizeMarkdownMath("$$posterior=prior*likelihood$$")).toBe("$$\nposterior=prior*likelihood\n$$");
+});

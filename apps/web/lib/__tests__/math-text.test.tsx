@@ -67,3 +67,32 @@ describe("textbook attention formula", () => {
     expect(container).toHaveTextContent("eq_softmax_QK_V");
   });
 });
+
+
+describe("general TeX rendering in shared material and exercise views", () => {
+  it.each([
+    String.raw`\mathrm{logsumexp}(x)=\log\sum_i e^{x_i}`,
+    String.raw`\mathsf{LayerNorm}(x)=\frac{x-\mu}{\sigma}`,
+    String.raw`\texttt{likelihood}(x)=\prod_i p(x_i)`,
+    String.raw`\mathbf{Embedding}(x)\in\mathbb{R}^{n\times d}`,
+    String.raw`\frac{\text{已经{嵌套}的说明}}{n}`,
+    String.raw`\underbrace{x+y}_{\text{总和}}`,
+    String.raw`\begin{pmatrix}1&0\\0&\mathrm{activation}(x)\end{pmatrix}`,
+    String.raw`P(\mathrm{Evidence}\mid H)=\frac{P(H\mid\mathrm{Evidence})P(\mathrm{Evidence})}{P(H)}`,
+  ])("preserves the entire expression %s", (expression) => {
+    const { container } = render(<MathText text={`$$${expression}$$`} />);
+    expect(container.querySelectorAll(".katex")).toHaveLength(1);
+    expect(container.querySelector("annotation")?.textContent?.trim()).toBe(expression);
+    expect(container.querySelector(".katex-error")).not.toBeInTheDocument();
+  });
+
+  it("renders a valid long aligned derivation without discarding its delimiters", () => {
+    const rows = Array.from({ length: 130 }, (_, i) => String.raw`x_{${i}} &= \frac{a_{${i}}+b_{${i}}}{\sqrt{d}}`);
+    const expression = String.raw`\begin{aligned}` + rows.join(String.raw`\\`) + String.raw`\end{aligned}`;
+    expect(expression.length).toBeGreaterThan(4000);
+    const { container } = render(<MathText text={`$$${expression}$$`} />);
+    expect(container.querySelectorAll(".katex")).toHaveLength(1);
+    expect(container.querySelector("annotation")?.textContent?.trim()).toBe(expression);
+    expect(container.querySelector(".katex-error")).not.toBeInTheDocument();
+  });
+});

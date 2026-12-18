@@ -16,8 +16,34 @@ const TEX_COMMAND_RE = /\\[A-Za-z]+\*?/;
 const CJK_RE = /[\u3400-\u9fff]/;
 const PROTECTED_MARKDOWN_TOKEN_RE = /\u0000MATH-PROTECTED-(\d+)\u0000/g;
 const PROTECTED_MATH_TEXT_TOKEN_RE = /\u0000MATH-TEXT-PROTECTED-(\d+)\u0000/g;
-const TEXT_COMMAND_CONTENT_RE = /\\(?:text|textrm|textsf|texttt|textbf|textit|operatorname\*?|mathrm|mathsf|mathtt|mathit|mathbf|mathnormal|boldsymbol)\{[^{}]*\}/g;
 const TRAILING_PROSE_PUNCTUATION_RE = /[，。！？；、,.!?;]+$/u;
+
+/** Classify prose outside balanced TeX command arguments; never rewrite the source. */
+function proseOutsideTexArguments(value: string): string {
+  const text = value.replace(/(?<!\\)%[^\n]*/g, "");
+  const characters = text.split("");
+  const commands = /\\[A-Za-z]+\*?/g;
+  for (let command = commands.exec(text); command; command = commands.exec(text)) {
+    let cursor = command.index + command[0].length;
+    while (cursor < text.length) {
+      while (/\s/.test(text[cursor] ?? "")) cursor += 1;
+      if (text[cursor] !== "{") break;
+      const start = cursor;
+      let depth = 1;
+      cursor += 1;
+      while (cursor < text.length && depth > 0) {
+        if (text[cursor] === "\\") { cursor += 2; continue; }
+        if (text[cursor] === "{") depth += 1;
+        else if (text[cursor] === "}") depth -= 1;
+        cursor += 1;
+      }
+      if (depth !== 0) break;
+      for (let index = start + 1; index < cursor - 1; index += 1) characters[index] = " ";
+    }
+    commands.lastIndex = Math.max(commands.lastIndex, cursor);
+  }
+  return characters.join("");
+}
 
 export type BareInlineMathSegment =
   | { type: "text"; content: string }
@@ -25,10 +51,9 @@ export type BareInlineMathSegment =
 
 function isBareInlineMathCandidate(value: string): boolean {
   const candidate = value.trim();
-  const withoutText = candidate.replace(TEXT_COMMAND_CONTENT_RE, "");
+  const withoutText = proseOutsideTexArguments(candidate);
   if (
     !candidate
-    || candidate.length > 1000
     || candidate.includes("\n")
     || candidate.includes("$")
     || candidate.includes("`")
@@ -46,14 +71,18 @@ function isBareInlineMathCandidate(value: string): boolean {
 
 function looksLikeDelimitedMath(value: string): boolean {
   const candidate = value.trim();
-  if (!candidate || candidate.length > 4000) return false;
-  const withoutText = candidate.replace(TEXT_COMMAND_CONTENT_RE, "");
+  if (!candidate) return false;
+  const withoutText = proseOutsideTexArguments(candidate);
   if (CJK_RE.test(withoutText)) return false;
   const withoutCommands = withoutText
     .replace(/\\(?:begin|end)\{[^{}]+\}/g, "")
     .replace(/\\operatorname\*?\{[^{}]*\}/g, "")
     .replace(/\\[A-Za-z]+\*?/g, "");
-  if (/[A-Za-z]{4,}/.test(withoutCommands)) return false;
+  // Explicit delimiters express the author's math intent. English operator and
+  // variable names are valid TeX; only clear prose/currency without math syntax
+  // should be excluded before KaTeX validation.
+  const mathIntent = TEX_COMMAND_RE.test(candidate) || /[=^_{}<>+*/]/.test(candidate);
+  if (!mathIntent && /[A-Za-z]{2,}/.test(withoutCommands) && /\s/.test(withoutCommands.trim())) return false;
   if (
     !TEX_COMMAND_RE.test(candidate)
     && !/[=^_{}<>+*/]/.test(candidate)
