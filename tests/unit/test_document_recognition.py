@@ -460,6 +460,15 @@ def test_descriptive_headings_with_math_remain_headings(text):
     assert not _is_math_fragment(text)
 
 
+@pytest.mark.parametrize("text", ["𝑄𝐾ᵀ / 𝑑", r"\mathrm{probability}(x)", r"\operatorname{rank}(A)"])
+def test_general_math_notation_routes_to_structured_pdf_parser(text):
+    from eduagents_core.document_recognition.mineru_client import page_needs_basic_mode
+
+    assert page_needs_basic_mode(
+        extraction_method="native_text", native_text=text, image_count=0, drawing_count=0
+    )
+
+
 def test_native_pdf_font_sizes_do_not_turn_a_radical_into_a_heading():
     from eduagents_core.document_recognition.pdf import _extract_lightweight_markdown
     class Page:

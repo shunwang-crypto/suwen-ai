@@ -29,7 +29,8 @@ log = get_logger("mineru_client")
 _TABLE_PIPE_RE = re.compile(r"^\|.*\|$", re.MULTILINE)
 _COMPLEX_TEXT_RE = re.compile(
     r"(\$\$"
-    r"|\\(?:frac|sum|int|prod|lim|sqrt|begin|end|matrix|bmatrix|pmatrix|partial|nabla|infty|alpha|beta|gamma|lambda|sigma|theta)\b"
+    r"|\\[A-Za-z]+(?:\*?\s*\{|\b)"
+    r"|[\U0001d400-\U0001d7ff]"
     r"|[∫∑∏√∂∇±×÷≤≥≠≈∞∈∉⊂⊆∪∩]"
     r"|\t.*\t)"
 )

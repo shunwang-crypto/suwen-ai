@@ -93,6 +93,14 @@ function looksLikeDelimitedMath(value: string): boolean {
   return tryRenderKatex(candidate, true) !== null || tryRenderKatex(candidate, false) !== null;
 }
 
+function isExplicitTexSource(value: string): boolean {
+  // Unsupported commands still belong to the author's complete expression.
+  // Preserve that boundary for literal fallback instead of rendering a suffix
+  // as though it were the full equation. Prose noise must not consume a later
+  // real delimiter.
+  return TEX_COMMAND_RE.test(value) && !CJK_RE.test(proseOutsideTexArguments(value));
+}
+
 function unescapedDoubleDollarPositions(text: string): number[] {
   const positions: number[] = [];
   for (let i = 0; i < text.length - 1; i += 1) {
@@ -118,7 +126,7 @@ function normalizeDoubleDollarDelimiters(text: string): string {
   while (token < positions.length) {
     if (token + 1 < positions.length) {
       const expr = text.slice(positions[token] + 2, positions[token + 1]);
-      if (looksLikeDelimitedMath(expr)) {
+      if (looksLikeDelimitedMath(expr) || isExplicitTexSource(expr)) {
         pairs.set(token, token + 1);
         token += 2;
         continue;
@@ -295,10 +303,10 @@ export function normalizeMarkdownMath(text: string): string {
 
   // 修复模型偶发的 `$公式$$` / `$$公式$`，避免后面的中文被吞进一个红色 KaTeX error。
   normalized = normalized
-    .replace(/(?<!\$)\$([^$\n]{1,2000}?)\$\$(?!\$)/g, (match, expr: string) => (
+    .replace(/(?<!\$)\$([^$\n]+?)\$\$(?!\$)/g, (match, expr: string) => (
       looksLikeDelimitedMath(expr) ? `$${expr.trim()}$` : match
     ))
-    .replace(/(?<!\$)\$\$([^$\n]{1,2000}?)\$(?!\$)/g, (match, expr: string) => (
+    .replace(/(?<!\$)\$\$([^$\n]+?)\$(?!\$)/g, (match, expr: string) => (
       looksLikeDelimitedMath(expr) ? `$${expr.trim()}$` : match
     ));
 

@@ -220,3 +220,16 @@ it("preserves ordinary English currency while accepting named mathematical varia
   expect(normalizeMarkdownMath("Books cost $100 and $200 respectively.")).toBe("Books cost \\$100 and \\$200 respectively.");
   expect(normalizeMarkdownMath("$$posterior=prior*likelihood$$")).toBe("$$\nposterior=prior*likelihood\n$$");
 });
+
+it("repairs long mismatched delimiters without a formula length cutoff", () => {
+  const expression = String.raw`\mathrm{expectation}=` + Array.from({ length: 500 }, (_, i) => `x_{${i}}`).join("+");
+  expect(normalizeMarkdownMath(`$${expression}$$`)).toBe(`$${expression}$`);
+  expect(normalizeMarkdownMath(`$$${expression}$`)).toBe(`$${expression}$`);
+});
+
+it("keeps unsupported explicit TeX together and preserves the next valid formula", () => {
+  const source = String.raw`$$\unsupportedOperator{x}+\frac{a}{b}$$`;
+  const rendered = renderMathInText(`${source}\n\n$y^2$`);
+  expect(rendered.replace(/\n/g, "")).toContain(source);
+  expect(rendered.match(/class="katex"/g)).toHaveLength(1);
+});
