@@ -1,5 +1,6 @@
 """Real PostgreSQL, SDK and MCP: domain reads and persistent context revocation."""
 import asyncio
+import json
 import os
 import uuid
 from dataclasses import replace
@@ -143,7 +144,9 @@ async def test_live_native_model_selects_skill_and_mcp_on_real_test_domain_data(
         pytest.skip("No platform credential")
     gateway = OpenAIGateway(settings, usage_sink=original.deps.gateway._sink,
                            budget_guard=original.deps.gateway._guard)
-    runtime = HarnessRuntime(settings, replace(original.deps, settings=settings, gateway=gateway))
+    from scripts.native_live_gateway import ObservedGateway
+    observed = ObservedGateway(gateway, lambda event: print(json.dumps(event, ensure_ascii=False), flush=True))
+    runtime = HarnessRuntime(settings, replace(original.deps, settings=settings, gateway=observed))
     await runtime.start()
     try:
         req = ChatRequest(messages=(ChatMessage("system", "你是教育助手。Skill 策略按需加载，MCP 用于读取真实业务数据。"),
