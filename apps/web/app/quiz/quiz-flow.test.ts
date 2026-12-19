@@ -53,4 +53,9 @@ describe("quiz done outcome v2", () => {
       "服务暂时不可用（错误码：QUIZ_FINALIZE_FAILED）",
     );
   });
+
+  it("explains how to recover from an unmatched course knowledge point", () => {
+    expect(quizSseErrorMessage({ code: "QUIZ_KC_REQUIRED", message: "internal" })).toContain("课程知识图");
+    expect(quizSseErrorMessage({ code: "QUIZ_KC_REQUIRED", message: "internal" })).toContain("QUIZ_KC_REQUIRED");
+  });
 });

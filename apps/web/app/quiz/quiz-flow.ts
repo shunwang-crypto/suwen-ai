@@ -20,6 +20,9 @@ export function quizOutcomeMessage(outcome: GraphDoneData["outcome"]): string {
 }
 
 export function quizSseErrorMessage(error: ErrorEventData): string {
+  if (error.code === "QUIZ_KC_REQUIRED") {
+    return "题目知识点未能匹配课程资料。请使用课程知识图中的知识点重新出题（错误码：QUIZ_KC_REQUIRED）。";
+  }
   return `服务暂时不可用（错误码：${error.code || "GRAPH_FAILED"}）`;
 }
 

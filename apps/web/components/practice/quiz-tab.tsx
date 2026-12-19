@@ -332,11 +332,13 @@ export function QuizTab({ focus }: { focus?: { from: string } }) {
               const d = msg.data as ErrorEventData;
               setFlowError(quizSseErrorMessage(d));
               const pending = Parts.readPendingQuiz(userId);
-              if (path.includes("/api/threads/") && pending?.interrupt) {
-                Parts.writePendingQuiz(userId, { ...pending, status: "await_confirm" });
-                setPhase("await_confirm");
-              } else if (pending?.requestBody) {
-                Parts.writePendingQuiz(userId, { ...pending, status: "failed" });
+              // A terminal SSE error cannot reopen a finished native task's
+              // confirmation. Retry starts from the saved request instead.
+              setInterruptData(null);
+              if (pending?.requestBody) {
+                const failed = { ...pending, status: "failed" as const };
+                delete failed.interrupt;
+                Parts.writePendingQuiz(userId, failed);
                 setPhase("idle");
               } else {
                 Parts.clearPendingQuiz(userId);

@@ -644,6 +644,7 @@ export default function SettingsPage() {
                   <button
                     type="button"
                     role="switch"
+                    aria-label="启用记忆"
                     aria-checked={memoryEnabled}
                     disabled={memoryBusy}
                     onClick={() => void toggleMemory(!memoryEnabled)}
@@ -708,7 +709,7 @@ export default function SettingsPage() {
                           busy={deletingId === item.id} onSave={(patch) => void updateMemory(item, patch)}
                           onCancel={() => setEditingId(null)} />
                       ) : <div className="mt-2 text-[13px] leading-6 text-ink-secondary"><MathText text={item.text} /></div>}
-                      <p className="mt-2 text-caption text-ink-muted">{dateLabel(item.observed_at ?? item.created_at)} · {item.source === "tutor_summary" ? "辅导小结（AI 观察）" : "对话中的学生原话"}{item.source_message_id ? " · 已核对原话" : ""}</p>
+                      <p className="mt-2 text-caption text-ink-muted">{dateLabel(item.observed_at ?? item.created_at)} · {item.user_corrected ? "用户主动纠正" : item.source === "tutor_summary" ? "辅导小结（AI 观察）" : "对话中的学生原话"}{item.source_message_id && !item.user_corrected ? " · 已核对原话" : ""}</p>
                       {item.session_id && <Link href={`/chat?session=${item.session_id}`} className="mt-1 inline-block text-xs text-brand-600">查看来源会话</Link>}
                     </div>
                     <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
