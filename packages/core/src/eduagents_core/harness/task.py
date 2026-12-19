@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 
 from ..gateway.base import BudgetExceeded, ChatRequest, GatewayError, Tier
+from .cleanup import complete_cleanup
 from .gateway import HarnessGateway
 
 
@@ -100,9 +101,6 @@ class AgentTask:
                 for child in (record.state.get("team_tasks") or {}).values():
                     if child["status"] in {"failed", "cancelled"}:
                         child["status"] = "queued"
-            if record.status == "failed":
-                record.state.pop("failure_code", None)
-                record.state.pop("failure_message", None)
             incoming = dict(payload or {})
             if any(key in incoming for key in ("_prompt_bundle", "_parent_thread_id", "_agent_name", "_architecture")):
                 raise GatewayError("HARNESS_PROMPT_OVERRIDE_DENIED", "请求不能修改教学提示词版本")
@@ -117,12 +115,21 @@ class AgentTask:
             if resume is not None:
                 if record.status in {"completed", "cancelled"}:
                     return record
+                if record.status == "failed" and record.state.get("failure_code") == "HARNESS_INTERRUPTED":
+                    if record.pending is not None:
+                        record.status = "awaiting_confirmation"
+                    else:
+                        raise GatewayError("HARNESS_INTERRUPTED", "上次执行已中断，请重试该任务；已确认结果不会重复提交")
                 if record.status != "awaiting_confirmation" or record.pending is None:
                     raise GatewayError("HARNESS_NOT_PAUSED", "该任务没有等待确认的内容")
             elif record.pending is not None:
                 raise GatewayError("HARNESS_CONFIRMATION_REQUIRED", "请先确认当前任务")
             elif self.kind not in {"qa", "tutor", "chat"} and record.status == "completed":
                 return record
+
+            if record.status == "failed" or (resume is not None and record.state.get("failure_code") == "HARNESS_INTERRUPTED"):
+                record.state.pop("failure_code", None)
+                record.state.pop("failure_message", None)
 
             request_id = incoming.get("request_id")
             if request_id is None and (retry or resume is not None):
@@ -314,7 +321,9 @@ class AgentTask:
                     record.status == "failed" and bool(record.state.get("failure_code"))
                 )
                 if record.status == "running":
-                    record.status = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+                    record.status = "failed"
+                    if isinstance(exc, asyncio.CancelledError):
+                        record.state.update(failure_code="HARNESS_INTERRUPTED", failure_message="执行连接已中断，请恢复任务")
                     if isinstance(exc, GatewayError):
                         record.state.update(failure_code=exc.code, failure_message=exc.message)
                 # A checked artifact is durable even if the final model
@@ -322,10 +331,14 @@ class AgentTask:
                 if isinstance(exc, asyncio.CancelledError) or not terminal:
                     raise
             finally:
-                if collaboration is not None:
-                    await collaboration.close()
-                record.native_archive = runtime.native_archive or record.native_archive
-                await self.store.save(thread_id, record)
+                async def save_terminal():
+                    try:
+                        if collaboration is not None:
+                            await collaboration.close()
+                    finally:
+                        record.native_archive = runtime.native_archive or record.native_archive
+                        await self.store.save(thread_id, record)
+                await complete_cleanup(save_terminal())
             return record
 
     async def stream(self, thread_id, payload=None, *, resume=None, retry=False):
@@ -365,6 +378,6 @@ class AgentTask:
             for pending in (take, task):
                 if pending is not None and not pending.done():
                     pending.cancel()
-            await asyncio.gather(
-                *(p for p in (take, task) if p is not None), return_exceptions=True
-            )
+            async def reap():
+                await asyncio.gather(*(p for p in (take, task) if p is not None), return_exceptions=True)
+            await complete_cleanup(reap())

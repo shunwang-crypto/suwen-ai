@@ -20,6 +20,12 @@ export function quizOutcomeMessage(outcome: GraphDoneData["outcome"]): string {
 }
 
 export function quizSseErrorMessage(error: ErrorEventData): string {
+  if (error.code === "QUIZ_BLUEPRINT_KC_INVALID") {
+    return "蓝图中有知识点不属于本课程或本次练习范围。请选择已有知识点后重新确认。";
+  }
+  if (error.code === "HARNESS_INTERRUPTED") {
+    return "上次执行已中断，请重试；已确认并保存的结果会继续保留。";
+  }
   if (error.code === "QUIZ_KC_REQUIRED") {
     return "题目知识点未能匹配课程资料。请使用课程知识图中的知识点重新出题（错误码：QUIZ_KC_REQUIRED）。";
   }

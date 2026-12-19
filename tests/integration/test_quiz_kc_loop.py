@@ -744,3 +744,40 @@ async def test_real_stub_ingestion_bootstrap_quiz_submit_and_profile_loop(client
     profile = await client.get("/api/profile", headers=headers)
     assert profile.status_code == 200, profile.text
     assert selected_ids <= {row["kc_id"] for row in profile.json()["mastery"]}
+
+
+async def test_blueprint_catalog_uses_only_ready_authorized_course_kcs(client, monkeypatch):
+    from eduagents_api.harness_runtime import HarnessRuntime
+    from eduagents_core.config import get_settings
+    from eduagents_core.education.context import EducationDeps
+
+    from ..unit.test_native_agent_tasks import ScriptedModel
+
+    uid, headers = await _register(client, "catalog")
+    seeded = await _seed_kb(uid)
+    foreign, _ = await _register(client, "catalog-other")
+    foreign_kb = await _seed_kb(foreign)
+    model = ScriptedModel([
+        ("submit_blueprint", {"blueprint": {"items": [{"kc_name": "章节一、章节二", "type": "single", "difficulty": "mid"}]}}),
+        ("submit_blueprint", {"blueprint": {"items": [{"kc_name": "章节一", "type": "single", "difficulty": "mid"}]}}),
+        "finished",
+    ])
+    settings = get_settings().model_copy(update={"harness_native_extensions_enabled": False})
+    runtime = HarnessRuntime(settings, EducationDeps(settings, model))
+    await runtime.start()
+    app = client._transport.app
+    original = app.state.harness
+    app.state.harness = runtime
+    try:
+        response = await client.post("/api/quiz", headers=headers, json={"topic": "章节一与章节二", "kb_id": seeded["kb_id"], "num_questions": 1})
+        assert 'event: interrupt' in response.text
+        assert any('QUIZ_BLUEPRINT_KC_INVALID' in m.content for req in model.requests for m in req.messages if m.role == "tool")
+        data = json.loads(next(line[6:] for line in response.text.splitlines() if line.startswith('data: ') and 'blueprint_confirm' in line))
+        record = await runtime.load_task(data["thread_id"])
+        assert set(record.state["course_kc_names"]) == set(KC_NAMES)
+        assert record.pending["blueprint"]["items"][0]["kc_name"] == "章节一"
+        denied = await client.post("/api/quiz", headers=headers, json={"topic": "章节一", "kb_id": foreign_kb["kb_id"], "num_questions": 1})
+        assert denied.status_code == 404
+    finally:
+        app.state.harness = original
+        await runtime.stop()

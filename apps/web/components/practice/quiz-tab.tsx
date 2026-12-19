@@ -332,6 +332,12 @@ export function QuizTab({ focus }: { focus?: { from: string } }) {
               const d = msg.data as ErrorEventData;
               setFlowError(quizSseErrorMessage(d));
               const pending = Parts.readPendingQuiz(userId);
+              if (d.code === "QUIZ_BLUEPRINT_KC_INVALID" && pending?.interrupt) {
+                Parts.writePendingQuiz(userId, { ...pending, status: "await_confirm" });
+                setInterruptData(pending.interrupt);
+                setPhase("await_confirm");
+                break;
+              }
               // A terminal SSE error cannot reopen a finished native task's
               // confirmation. Retry starts from the saved request instead.
               setInterruptData(null);

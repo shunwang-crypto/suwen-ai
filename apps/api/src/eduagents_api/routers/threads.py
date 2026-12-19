@@ -292,6 +292,7 @@ async def resume_thread(
         raise HTTPException(status_code=404, detail="NOT_FOUND")  # 不泄漏存在性
     if kind not in {"plan", "quiz", "qa", "tutor", "chat"}:
         raise HTTPException(status_code=404, detail="NOT_FOUND")
+    await runtime.load_task(thread_id, check_running=True)
     if kind == "plan" and body.value.get("approved") is True:
         from ..models import PlanPublicationIntent
         from ..plan_publication import prepare_publication
@@ -299,7 +300,7 @@ async def resume_thread(
         async with tenant_session(ctx.tenant_id) as session:
             intent = await session.get(PlanPublicationIntent, uuid.UUID(_local))
         if intent is not None and intent.status == "needs_confirmation":
-            record = await runtime.load_task(thread_id)
+            record = await runtime.load_task(thread_id, check_running=True)
             await prepare_publication(ctx, _local, record.state, reaffirm_legacy=True)
     return await stream_task_run(runtime, kind, thread_id, ctx, None, resume=body.value)
 
@@ -320,7 +321,7 @@ async def task_agents(thread_id: str, request: Request, ctx: AuthContext = Depen
     if runtime is None:
         raise HTTPException(status_code=503, detail="HARNESS_UNAVAILABLE")
     kind = _owned_root(runtime, thread_id, ctx)
-    record = await runtime.load_task(thread_id)
+    record = await runtime.load_task(thread_id, check_running=True)
     if not record.state:
         raise HTTPException(status_code=404, detail="NOT_FOUND")
     fields = ("id", "name", "role", "status", "input_task_ids", "summary", "error_code", "duration_ms", "native_session_id")
@@ -373,7 +374,7 @@ async def retry_task(thread_id: str, request: Request, ctx: AuthContext = Depend
     if runtime is None:
         raise HTTPException(status_code=503, detail="HARNESS_UNAVAILABLE")
     kind = _owned_root(runtime, thread_id, ctx)
-    record = await runtime.load_task(thread_id)
+    record = await runtime.load_task(thread_id, check_running=True)
     if record.status not in {"failed", "cancelled"}:
         raise HTTPException(status_code=409, detail="TASK_NOT_FAILED")
     # Original host-admitted inputs and completed children survive; the caller

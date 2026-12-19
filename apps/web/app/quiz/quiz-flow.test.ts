@@ -54,6 +54,11 @@ describe("quiz done outcome v2", () => {
     );
   });
 
+  it("explains recoverable blueprint validation and interrupted execution", () => {
+    expect(quizSseErrorMessage({ code: "QUIZ_BLUEPRINT_KC_INVALID", message: "" })).toContain("重新确认");
+    expect(quizSseErrorMessage({ code: "HARNESS_INTERRUPTED", message: "" })).toContain("重试");
+  });
+
   it("explains how to recover from an unmatched course knowledge point", () => {
     expect(quizSseErrorMessage({ code: "QUIZ_KC_REQUIRED", message: "internal" })).toContain("课程知识图");
     expect(quizSseErrorMessage({ code: "QUIZ_KC_REQUIRED", message: "internal" })).toContain("QUIZ_KC_REQUIRED");

@@ -407,3 +407,51 @@ async def test_expired_memory_archive_rebuilds_at_admission_without_a_control_op
         assert all("SENTINEL" not in message.content for request in current_model.requests for message in request.messages)
     finally:
         await runtime.stop()
+
+
+async def test_tutor_display_survives_disable_and_never_reenters_rebuilt_sdk_context(client):
+    user, headers = await _register_login(client, "tutor-display-rebuild")
+    summary = {"misconceptions": [], "review_suggestions": [SECRET]}
+
+    class VerifiedTutor(ScriptedModel):
+        async def chat(self, req):
+            if req.feature == "tutor_verify_solution":
+                return ChatResult(json.dumps({"complete": True, "correct": True, "independent": True}),
+                                  "controlled", req.tier.value, 1, 1, 0, 0, "stub")
+            return await super().chat(req)
+
+    model = VerifiedTutor([("assess_student_turn", {"stuck_type": "unknown"}),
+        ("submit_tutor_reply", {"reply": SECRET, "summary": summary}), "finished"])
+    runtime = await runtime_for(client, None, model)
+    local = str(uuid.uuid4())
+    thread = runtime.thread_id("tutor", user, local)
+    try:
+        first = await runtime.run_task("tutor", thread, {"tenant_id": user, "user_id": user,
+            "request_id": "first", "problem": "计算 1+1", "profile_summary": SECRET,
+            "check_solution": True, "messages": [{"role": "user", "content": "1+1=2，把两个一合在一起得到二。"}]})
+        assert first.native_archive and first.state.get("session_summary") == summary
+        before = await client.get(f"/api/tutor/{local}", headers=headers)
+        assert before.status_code == 200
+        assert (await client.post("/api/preferences/personalization", headers=headers,
+                                  json={"enabled": False})).status_code == 200
+        after = await client.get(f"/api/tutor/{local}", headers=headers)
+        assert after.status_code == 200
+        assert after.json()["messages"] == before.json()["messages"]
+        assert after.json()["session_summary"] == summary
+        clean = await runtime.load_task(thread)
+        assert not clean.native_archive and clean.state["messages"] == []
+        assert clean.state["display_messages"]
+
+        fresh = ScriptedModel([("assess_student_turn", {"stuck_type": "unknown"}),
+            ("submit_tutor_reply", {"reply": "从本轮问题开始。"}), "finished"])
+        runtime.deps.gateway = fresh
+        await runtime.run_task("tutor", thread, {"request_id": "second", "check_solution": False,
+            "profile_summary": "", "messages": [{"role": "user", "content": "请从这轮重新提示。"}]})
+        assert SECRET not in json.dumps([m.to_wire() for req in fresh.requests for m in req.messages], ensure_ascii=False)
+        result = await client.get(f"/api/tutor/{local}", headers=headers)
+        assert len(result.json()["messages"]) == len(before.json()["messages"]) + 2
+        another, other_headers = await _register_login(client, "tutor-display-other")
+        assert another != user
+        assert (await client.get(f"/api/tutor/{local}", headers=other_headers)).status_code == 404
+    finally:
+        await runtime.stop()

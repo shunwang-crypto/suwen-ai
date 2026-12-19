@@ -19,6 +19,7 @@ from ..models import (
     AssessmentSubmission,
     Attempt,
     ErrorItem,
+    KnowledgeComponent,
     Question,
     Quiz,
 )
@@ -146,6 +147,26 @@ async def create_recommended_quiz(
     return await create_quiz(quiz_body, request, ctx)
 
 
+async def _course_kc_catalog(ctx, kb_id, gateway_mode):
+    if kb_id is None:
+        return None
+    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
+        readiness = await quiz_kc_readiness(
+            session, tenant_id=ctx.tenant_id, kb_id=kb_id,
+            gateway_mode=gateway_mode, org_ids=ctx.org_ids,
+        )
+        if readiness.code == "KB_NOT_FOUND":
+            raise HTTPException(status_code=404, detail="KB_NOT_FOUND")
+        if readiness.status in {"preparing", "not_ready"}:
+            raise HTTPException(status_code=409, detail=readiness.code or "QUIZ_KC_NOT_READY")
+        if readiness.status == "not_applicable":
+            return None
+        return list(await session.scalars(select(KnowledgeComponent.canonical_name).where(
+            KnowledgeComponent.kb_id == kb_id,
+            KnowledgeComponent.id.in_([uuid.UUID(value) for value in readiness.eligible_kc_ids]),
+        ).order_by(KnowledgeComponent.canonical_name)))
+
+
 @router.post("")
 async def create_quiz(
     body: QuizCreate, request: Request, ctx: AuthContext = Depends(api_rate_limited)
@@ -167,31 +188,15 @@ async def create_quiz(
     # no plan attribution is standalone even when no KB was selected; missing
     # kb_id alone must never turn it into goal-only calibration.
     plan_mode = "course_bound" if effective_kb_id is not None else QUIZ_PLAN_MODE_STANDALONE
-    # Wave 1B barrier: a KB-backed cold-start Quiz must not enter the graph
-    # while its usable KC set is still being built.  Personalized and ordinary
-    # Quiz paths share this barrier; weak-point requests must not spend
-    # generation budget before their KB can support learning evidence.
-    if effective_kb_id is not None:
-        gateway_mode = getattr(getattr(request.app.state, "settings", None), "gateway_mode", None)
-        if not isinstance(gateway_mode, str) or not gateway_mode:
-            from eduagents_core.config import get_settings
+    # Readiness and the catalog share the authorized course scope. Documentless
+    # compatibility quizzes keep their existing finalization semantics.
+    gateway_mode = getattr(getattr(request.app.state, "settings", None), "gateway_mode", None)
+    if not isinstance(gateway_mode, str) or not gateway_mode:
+        from eduagents_core.config import get_settings
 
-            gateway_mode = get_settings().gateway_mode
-        async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
-            readiness = await quiz_kc_readiness(
-                session,
-                tenant_id=ctx.tenant_id,
-                kb_id=effective_kb_id,
-                gateway_mode=gateway_mode,
-                org_ids=ctx.org_ids,
-            )
-        if readiness.code == "KB_NOT_FOUND":
-            raise HTTPException(status_code=404, detail="KB_NOT_FOUND")
-        if readiness.status in {"preparing", "not_ready"}:
-            raise HTTPException(
-                status_code=409,
-                detail=readiness.code or "QUIZ_KC_NOT_READY",
-            )
+        gateway_mode = get_settings().gateway_mode
+    catalog_kb_id = effective_kb_id
+    course_kc_names = await _course_kc_catalog(ctx, effective_kb_id, gateway_mode)
     topic = body.topic.strip()
     kc_names = list(body.kc_names)
     difficulty_mix = dict(body.difficulty_mix)
@@ -353,6 +358,8 @@ async def create_quiz(
             difficulty_reasons = []
         elif authoritative_kb_id is None or str(effective_kb_id) != authoritative_kb_id:
             raise HTTPException(status_code=409, detail="PLAN_KB_MISMATCH")
+    if effective_kb_id != catalog_kb_id:
+        course_kc_names = await _course_kc_catalog(ctx, effective_kb_id, gateway_mode)
     # 画像注入 (P1-2): 摘要已按 P2-7 脱敏 (定性词, 无题干原文), 供 generate 调整
     # 干扰项设计; 读画像失败一律降级为"无画像"继续出题, 不拖垮主链路
     profile_summary = ""
@@ -387,6 +394,8 @@ async def create_quiz(
         "profile_summary": profile_summary,
         "difficulty_reasons": difficulty_reasons,
     }
+    if course_kc_names is not None:
+        payload["course_kc_names"] = course_kc_names
     if effective_plan_id is not None and effective_task_id is not None:
         payload["plan_id"] = str(effective_plan_id)
         payload["task_id"] = effective_task_id

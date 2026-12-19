@@ -125,7 +125,6 @@ class PostgresTaskStore:
             "WHERE thread_id=:id AND user_id=:uid"
         )
         params = {"id": thread_id, "uid": user_id}
-        interrupted = False
         async with tenant_session(user_id) as session:
             row = (await session.execute(query, params)).mappings().first()
             if check_running and row and row["status"] == "running":
@@ -134,9 +133,17 @@ class PostgresTaskStore:
                     {"id": thread_id},
                 )
                 if unlocked:
-                    # The writer may have completed between the read and the probe.
+                    # Persist convergence while holding the thread transaction lock.
+                    # Merge into the current row so a Memory revocation cannot be
+                    # overwritten by the state captured before the lock probe.
+                    await session.execute(text("""
+                        UPDATE harness_sessions SET status='failed', updated_at=now(),
+                            state=state || jsonb_build_object(
+                                'failure_code','HARNESS_INTERRUPTED',
+                                'failure_message','上次执行已中断，请恢复或重试任务')
+                        WHERE thread_id=:id AND user_id=:uid AND status='running'
+                    """), params)
                     row = (await session.execute(query, params)).mappings().first()
-                    interrupted = bool(row and row["status"] == "running")
         if not row:
             return TaskRecord()
         state = dict(row["state"])
@@ -144,10 +151,8 @@ class PostgresTaskStore:
                      _memory_dependencies=dict(row["memory_dependencies"] or {}))
         if row["context_invalidated"]:
             state["_memory_context_rebuild"] = True
-        if interrupted:
-            state["failure_code"] = "HARNESS_INTERRUPTED"
         return TaskRecord(
-            state, "failed" if interrupted else row["status"], row["pending"],
+            state, row["status"], row["pending"],
             row["native_session_id"], dict(row["native_archive"]),
         )
 
@@ -249,75 +254,73 @@ class PostgresTaskStore:
 
     @asynccontextmanager
     async def _thread_lock(self, thread_id):
-        async with self.pool.connection() as connection:
-            from eduagents_core.gateway.base import GatewayError
+        from eduagents_core.gateway.base import GatewayError
+        from eduagents_core.harness.cleanup import complete_cleanup
+        from eduagents_core.logging import get_logger
+        from eduagents_core.runtime_resources import metrics
 
-            watcher = None
-            lost = asyncio.Event()
-            primary = None
-            acquired = False
-            try:
-                async with asyncio.timeout(self.lock_timeout):
-                    await connection.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (thread_id,))
-                acquired = True
-                await self._claim_thread(thread_id)
-                owner = asyncio.current_task()
+        connection = await self.pool.getconn()
+        watcher = None
+        lost = asyncio.Event()
+        primary = None
+        acquired = False
+        try:
+            async with asyncio.timeout(self.lock_timeout):
+                await connection.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (thread_id,))
+            acquired = True
+            await self._claim_thread(thread_id)
+            owner = asyncio.current_task()
 
-                async def watch_connection():
-                    try:
-                        while True:
-                            await asyncio.sleep(1)
-                            await connection.execute("SELECT 1")
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        from eduagents_core.logging import get_logger
-                        from eduagents_core.runtime_resources import metrics
-
-                        metrics.increment("thread_lock_connection_lost")
-                        get_logger("harness_runtime").warning("harness_thread_connection_lost",
-                                                              thread_id=thread_id, error=type(exc).__name__)
-                        lost.set()
-                        if owner is not None:
-                            owner.cancel()
-
-                watcher = asyncio.create_task(watch_connection())
-                yield
-            except BaseException as exc:
-                primary = exc
+            async def watch_connection():
                 try:
-                    await asyncio.shield(connection.close())
-                except BaseException:
-                    from eduagents_core.logging import get_logger
+                    while True:
+                        await asyncio.sleep(1)
+                        await connection.execute("SELECT 1")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    metrics.increment("thread_lock_connection_lost")
+                    get_logger("harness_runtime").warning("harness_thread_connection_lost",
+                                                          thread_id=thread_id, error=type(exc).__name__)
+                    lost.set()
+                    if owner is not None:
+                        owner.cancel()
 
-                    get_logger("harness_runtime").exception("harness_thread_connection_close_failed", thread_id=thread_id)
-                if isinstance(exc, TimeoutError) and not acquired:
-                    raise GatewayError("HARNESS_THREAD_LOCK_TIMEOUT", "任务锁等待超时，请稍后恢复") from exc
-                if isinstance(exc, asyncio.CancelledError) and lost.is_set():
-                    raise GatewayError("HARNESS_THREAD_LOCK_LOST", "任务执行锁连接已断开，请恢复任务") from exc
-                raise
-            finally:
-                if watcher is not None:
-                    watcher.cancel()
-                    await asyncio.gather(watcher, return_exceptions=True)
-                if not connection.closed:
+            watcher = asyncio.create_task(watch_connection())
+            yield
+        except BaseException as exc:
+            primary = exc
+            if isinstance(exc, TimeoutError) and not acquired:
+                raise GatewayError("HARNESS_THREAD_LOCK_TIMEOUT", "任务锁等待超时，请稍后恢复") from exc
+            if isinstance(exc, asyncio.CancelledError) and lost.is_set():
+                raise GatewayError("HARNESS_THREAD_LOCK_LOST", "任务执行锁连接已断开，请恢复任务") from exc
+            raise
+        finally:
+            async def release():
+                try:
+                    if watcher is not None:
+                        watcher.cancel()
+                        await asyncio.gather(watcher, return_exceptions=True)
+                    if primary is not None:
+                        # A cancelled lock acquisition can have reached PostgreSQL.
+                        # Closing also releases any lock whose reply was lost.
+                        await connection.close()
+                    elif acquired and not connection.closed:
+                        await connection.execute(
+                            "SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (thread_id,))
+                except Exception as exc:
+                    metrics.increment("thread_lock_unlock_failed")
+                    get_logger("harness_runtime").exception("harness_thread_cleanup_failed", thread_id=thread_id)
                     try:
-                        await asyncio.shield(connection.execute(
-                            "SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (thread_id,)))
-                    except BaseException as exc:
-                        from eduagents_core.logging import get_logger
-                        from eduagents_core.runtime_resources import metrics
+                        await connection.close()
+                    except Exception:
+                        get_logger("harness_runtime").exception("harness_thread_connection_close_failed", thread_id=thread_id)
+                    if primary is None:
+                        raise GatewayError("HARNESS_THREAD_LOCK_LOST", "任务执行锁已失效，请恢复任务") from exc
+                finally:
+                    await self.pool.putconn(connection)
 
-                        metrics.increment("thread_lock_unlock_failed")
-                        get_logger("harness_runtime").warning("harness_thread_unlock_failed", error=type(exc).__name__)
-                        try:
-                            await asyncio.shield(connection.close())
-                        except BaseException:
-                            from eduagents_core.logging import get_logger
-
-                            get_logger("harness_runtime").exception("harness_thread_unlock_close_failed", thread_id=thread_id)
-                        if primary is None:
-                            raise GatewayError("HARNESS_THREAD_LOCK_LOST", "任务执行锁已失效，请恢复任务") from exc
+            await complete_cleanup(release())
 
     async def _claim_thread(self, thread_id):
         from .learner_memory import lock_memory

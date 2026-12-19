@@ -103,7 +103,9 @@ async def get_tutor_session(
         if event.get("node") == "respond" and event.get("event") == "replied"
     )
     messages = []
-    for message in values.get("messages") or []:
+    # Display history is deliberately excluded from TutorTools.input(), review
+    # prompts and the native session rebuilt after a memory revocation.
+    for message in [*(values.get("display_messages") or []), *(values.get("messages") or [])]:
         role = message.get("role")
         content = message.get("content")
         if role not in {"user", "assistant"} or not isinstance(content, str):
@@ -119,7 +121,7 @@ async def get_tutor_session(
         "messages": messages,
         "hint_level": int(values.get("hint_level") or 0),
         "stuck_type": values.get("stuck_type", ""),
-        "session_summary": values.get("session_summary", ""),
+        "session_summary": values.get("session_summary") or values.get("display_summary", ""),
         "pending": record.status == "running" or record.pending is not None,
         "interrupted": values.get("failure_code") == "HARNESS_INTERRUPTED",
     }

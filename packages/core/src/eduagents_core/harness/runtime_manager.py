@@ -10,6 +10,7 @@ from pathlib import Path
 from ..gateway.base import GatewayError
 from ..logging import get_logger
 from ..runtime_resources import metrics
+from .cleanup import complete_cleanup
 from .gateway import HarnessGateway
 from .tool_policy import fingerprint, skill_digest
 
@@ -163,24 +164,24 @@ class RuntimeManager:
             yield entry.runtime
         except BaseException:
             try:
-                await entry.runtime.close()
+                await complete_cleanup(entry.runtime.close())
             except Exception as exc:
                 metrics.increment("harness_runtime_close_failed")
                 get_logger("harness_runtime").error("runtime_close_failed", error_type=type(exc).__name__)
             raise
         finally:
-            async with self.lock:
-                entry.active = False
-                entry.touched = time.monotonic()
-                entry.archive_digest = fingerprint(entry.runtime.native_archive)
-                entry.runtime.detach_turn()
-                if not entry.runtime.healthy and self.entries.get(key) is entry:
-                    self.entries.pop(key, None)
-                    # A second cancellation can interrupt a shielded close
-                    # waiter. Keep ownership/capacity until the actual close ends.
-                    closing = getattr(entry.runtime, "_close_task", None)
-                    if closing is not None and not closing.done():
-                        self._retire(key, entry)
+            async def release():
+                async with self.lock:
+                    entry.active = False
+                    entry.touched = time.monotonic()
+                    entry.archive_digest = fingerprint(entry.runtime.native_archive)
+                    entry.runtime.detach_turn()
+                    if not entry.runtime.healthy and self.entries.get(key) is entry:
+                        self.entries.pop(key, None)
+                        closing = getattr(entry.runtime, "_close_task", None)
+                        if closing is not None and not closing.done():
+                            self._retire(key, entry)
+            await complete_cleanup(release())
 
     async def close(self):
         async with self.lock:

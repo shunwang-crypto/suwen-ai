@@ -262,3 +262,40 @@ async def test_critic_budget_failure_propagates():
         await review_questions(
             EducationDeps(Settings(_env_file=None), gateway), base_state(questions=[good_q()])
         )
+
+
+async def test_course_catalog_rejects_combined_name_before_pending_and_allows_reselection():
+    tools, record = tools_for(base_state(num_questions=1, kc_names=[],
+        course_kc_names=["工具参数校验", "权限隔离", "稳定业务幂等键"]))
+    rejected = await tools.submit_blueprint({"blueprint": {"items": [
+        bp_item(kc="工具参数校验、权限隔离和稳定业务幂等键")]}})
+    assert rejected["accepted"] is False
+    assert rejected["code"] == "QUIZ_BLUEPRINT_KC_INVALID"
+    assert record.pending is None and "blueprint" not in record.state
+    accepted = await tools.submit_blueprint({"blueprint": {"items": [bp_item(kc="权限隔离")]}})
+    assert accepted["accepted"] and record.status == "awaiting_confirmation"
+    assert tools.input([])["course_kc_names"] == record.state["course_kc_names"]
+
+
+async def test_course_catalog_and_target_scope_both_apply_before_confirmation():
+    from eduagents_core.gateway.base import GatewayError
+
+    tools, record = tools_for(base_state(num_questions=1, kc_names=["加法"],
+        course_kc_names=["加法", "减法"]))
+    result = await tools.submit_blueprint({"blueprint": {"items": [bp_item(kc="减法")]}})
+    assert not result["accepted"]
+    await tools.submit_blueprint({"blueprint": {"items": [bp_item(kc="加法")]}})
+    pending = record.pending
+    with pytest.raises(GatewayError, match="QUIZ_BLUEPRINT_KC_INVALID"):
+        tools.confirm({"approved": True, "blueprint": {"items": [bp_item(kc="减法")]}})
+    assert record.pending == pending and not record.state.get("blueprint_confirmed")
+    tools.confirm({"approved": True})
+    assert record.pending is None and record.state["blueprint_confirmed"]
+
+
+async def test_catalog_normalization_and_documentless_compatibility():
+    tools, record = tools_for(base_state(num_questions=1, kc_names=[], course_kc_names=["工具调用"]))
+    result = await tools.submit_blueprint({"blueprint": {"items": [bp_item(kc=" 工具调用 ")]}})
+    assert result["accepted"]
+    legacy, _ = tools_for(base_state(num_questions=1, kc_names=[]))
+    assert (await legacy.submit_blueprint({"blueprint": {"items": [bp_item(kc="自由主题")]}}))["accepted"]

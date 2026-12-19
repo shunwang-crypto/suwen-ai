@@ -9,6 +9,7 @@ dependencies = [
     "structlog>=24.1",
     "deepseek-harness-sdk==0.2.2rc2",
     "aiohttp>=3.10",
+    "anyio>=4.5,<5",
     "mcp==1.30.0",
     "jsonschema>=4.20,<5",
     "uvicorn>=0.30",

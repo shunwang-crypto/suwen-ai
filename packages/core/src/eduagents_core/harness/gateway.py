@@ -35,6 +35,7 @@ from ..gateway.base import (
 )
 from ..gateway.capacity import estimate_messages_tokens, estimate_request_tokens
 from ..runtime_resources import metrics as resource_metrics
+from .cleanup import complete_cleanup
 from .tool_policy import (
     MCP_PREFIX,
     SKILL_NAMES,
@@ -379,9 +380,11 @@ class HarnessGateway:
             self.cleanup_errors.append(type(cleanup).__name__)
 
     async def close(self):
-        if self._close_task is None:
-            self._close_task = asyncio.create_task(self._close())
-        await asyncio.shield(self._close_task)
+        async def close_once():
+            if self._close_task is None:
+                self._close_task = asyncio.create_task(self._close())
+            return await asyncio.shield(self._close_task)
+        await complete_cleanup(close_once())
 
     async def _close(self):
         for task in list(self._tasks):

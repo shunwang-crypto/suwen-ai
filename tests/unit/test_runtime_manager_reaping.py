@@ -183,10 +183,16 @@ async def test_second_cancellation_retains_the_unfinished_runtime_slot(manager, 
     await asyncio.wait_for(runtime.started_close.wait(), 1)
     task.cancel()
     try:
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert len(manager.closing) == 1 and not manager.entries
+        await asyncio.sleep(0.02)
+        assert not task.done()
+        assert len(manager.entries) + len(manager.closing) == 1
         assert not runtime._close_task.done()
+        # Cancellation is propagated after resource shutdown, so the lock and
+        # instance slot cannot be released while the old process is still live.
+        runtime.release_close.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)
+        assert runtime._close_task.done() and not manager.entries
     finally:
         runtime.release_close.set()
         await manager.close()

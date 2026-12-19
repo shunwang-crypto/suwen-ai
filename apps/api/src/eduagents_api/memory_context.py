@@ -62,6 +62,14 @@ async def check_context(state):
 def _clean_derived_state(state, *, kind=""):
     """Keep business artifacts, but never seed a fresh model with old chat output."""
     result = dict(state)
+    if kind == "tutor":
+        # Read-only UI history survives a context rebuild. New turns accumulate
+        # in messages; only a later invalidation moves them into this history.
+        result["display_messages"] = [
+            *(state.get("display_messages") or []), *(state.get("messages") or []),
+        ]
+        if state.get("session_summary"):
+            result["display_summary"] = state["session_summary"]
     for key in ("conversation_context", "messages", "team_inputs", "profile_weak_points"):
         result[key] = []
     result["profile_summary"] = ""
