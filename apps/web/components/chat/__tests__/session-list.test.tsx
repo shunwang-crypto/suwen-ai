@@ -74,3 +74,18 @@ describe("session type and course navigation", () => {
     expect(screen.getAllByRole("button", { name: "打开会话：Java 参数问题" })).toHaveLength(1);
   });
 });
+
+it("creates a course directly from the sidebar and moves a chat without erasing history", async () => {
+  const create = vi.fn(), move = vi.fn().mockResolvedValue(undefined);
+  render(<SessionList sessions={sessions} courses={courses} userId="owner" activeId={null} loading={false}
+    indicators={{}} onSelect={() => {}} onNew={() => {}} onCreateCourse={create} onMoveCourse={move}
+    onCollapse={() => {}} onRename={async () => {}} onDelete={async () => true} />);
+  fireEvent.click(screen.getByRole("button", { name: "新建课程" }));
+  expect(create).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "打开“没有课程的交流”的操作菜单" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "移动到课程" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("保留原消息与引用");
+  fireEvent.change(screen.getByLabelText("目标课程"), { target: { value: "java" } });
+  fireEvent.click(screen.getByRole("button", { name: "移动" }));
+  expect(move).toHaveBeenCalledWith("free", "java");
+});

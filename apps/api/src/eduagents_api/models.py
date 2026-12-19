@@ -1187,6 +1187,14 @@ class ChatSession(Base):
     kind: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default="chat", default="chat"
     )
+    # User-selected workspace classification; historical retrieval scope stays
+    # on its original messages and is never rewritten by a move.
+    course_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("knowledge_bases.id", ondelete="SET NULL"), nullable=True
+    )
+    course_assigned: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()

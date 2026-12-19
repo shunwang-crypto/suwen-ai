@@ -44,6 +44,7 @@ from ..schemas import (
     KbCreate,
     KbOut,
     KbSummary,
+    KbUpdate,
     RetrieveDebugIn,
     UrlImportIn,
 )
@@ -289,6 +290,24 @@ async def list_kbs(ctx: AuthContext = Depends(api_rate_limited)):
             )
             for r in rows
         ]
+
+
+@router.patch("/{kb_id}", response_model=KbOut)
+async def update_kb(
+    kb_id: uuid.UUID, body: KbUpdate, ctx: AuthContext = Depends(api_rate_limited),
+):
+    kb = await _resolve_kb(ctx, kb_id)
+    _require_kb_write(ctx, kb)
+    async with tenant_session(kb.tenant_id) as session:
+        row = await session.get(KnowledgeBase, kb_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="NOT_FOUND")
+        row.name, row.subject = body.name, body.subject
+    # Names/subjects do not change the corpus, vectors, or document versions.
+    result = next((item for item in await list_kbs(ctx) if item.id == kb_id), None)
+    if result is None:
+        raise HTTPException(status_code=404, detail="NOT_FOUND")
+    return result
 
 
 @router.delete("/{kb_id}", status_code=204)

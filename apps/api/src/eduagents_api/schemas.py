@@ -280,6 +280,11 @@ class SessionOut(BaseModel):
     kind: str = "chat"
     courses: list[SessionCourseOut] = Field(default_factory=list)
     current_kb_ids: list[uuid.UUID] = Field(default_factory=list)
+    course_assigned: bool = False
+
+
+class SessionCourseUpdate(BaseModel):
+    kb_id: uuid.UUID | None
 
 
 class SessionRename(BaseModel):
@@ -299,6 +304,18 @@ class MessageOut(BaseModel):
 class KbCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     subject: str = Field(default="general", max_length=64)
+
+    @field_validator("name", "subject")
+    @classmethod
+    def normalize_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("不能为空")
+        return value
+
+
+class KbUpdate(KbCreate):
+    subject: str = Field(max_length=64, min_length=1)
 
 
 class KbSummary(BaseModel):

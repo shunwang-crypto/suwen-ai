@@ -5,12 +5,16 @@
 import {
   Fragment,
   useEffect,
+  useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
 import { createPortal } from "react-dom";
 
+import { CourseActions, coursePinsCodec, EMPTY_COURSE_PINS, type CourseChoice } from "@/components/courses/course-actions";
+import { MoveCourseDialog } from "@/components/chat/move-course-dialog";
+import { pinnedCoursesKey } from "@/lib/course-workspaces";
 import { MathText } from "@/lib/katex";
 import { filterChatSessions, sessionDateGroup, type SessionKindFilter } from "@/lib/chat-session-filters";
 import type { SessionOut } from "@/lib/types";
@@ -41,6 +45,9 @@ export function SessionList({
   onNew,
   courses = [],
   onNewWithCourse,
+  onCreateCourse,
+  onMoveCourse,
+  userId,
   onNewTutor,
   onCollapse,
   onRename,
@@ -52,7 +59,10 @@ export function SessionList({
   indicators: Record<string, "running" | "completed">;
   onSelect: (id: string) => void;
   onNew: () => void;
-  courses?: Array<{ id: string; name: string }>;
+  courses?: CourseChoice[];
+  userId?: string;
+  onCreateCourse?: () => void;
+  onMoveCourse?: (id: string, courseId: string | null) => Promise<void>;
   onNewWithCourse?: (id: string) => void;
   /** 新建辅导会话（阶段 6：辅导是对话页里的一种会话类型） */
   onNewTutor?: () => void;
@@ -73,6 +83,9 @@ export function SessionList({
     EMPTY_PINNED_SESSIONS,
     pinnedSessionsCodec,
   );
+  const [coursePins] = useHydratedLocalStorage(pinnedCoursesKey(userId ?? "anonymous"), EMPTY_COURSE_PINS, coursePinsCodec);
+  const [moveTarget, setMoveTarget] = useState<SessionOut | null>(null);
+  const menuTrigger = useRef<HTMLButtonElement | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionOut | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [menu, setMenu] = useState<{
@@ -119,9 +132,9 @@ export function SessionList({
 
   const pinnedSet = new Set(pinnedIds);
   const visibleSessions = filterChatSessions(sessions, kind, "all", query);
-  const courseChoices = Array.from(new Map([
-    ...courses, ...sessions.flatMap((session) => session.courses ?? []),
-  ].map((item) => [item.id, item])).values());
+  const courseChoices = Array.from(new Map<string, CourseChoice>([
+    ...sessions.flatMap((session) => session.courses ?? []), ...courses,
+  ].map((item) => [item.id, item])).values()).sort((a, b) => Number(coursePins.includes(b.id)) - Number(coursePins.includes(a.id)));
   const pinnedSessions = visibleSessions.filter((session) => pinnedSet.has(session.id));
   const recentSessions = visibleSessions.filter((session) => !pinnedSet.has(session.id) && !session.courses?.length);
   const activeCourses = sessions.find((session) => session.id === activeId)?.courses ?? [];
@@ -140,6 +153,7 @@ export function SessionList({
 
   const openMenu = (event: MouseEvent<HTMLButtonElement>, id: string) => {
     event.stopPropagation();
+    menuTrigger.current = event.currentTarget;
     const rect = event.currentTarget.getBoundingClientRect();
     const menuWidth = 176;
     const menuHeight = 132;
@@ -264,7 +278,7 @@ export function SessionList({
                 )}
               </span>
             </button>
-            <span className="absolute right-1.5 top-1/2 hidden -translate-y-1/2 group-hover:block">
+            <span className="absolute right-1.5 top-1/2 block -translate-y-1/2 md:hidden md:group-hover:block md:focus-within:block">
               <button
                 type="button"
                 title="会话操作"
@@ -381,10 +395,12 @@ export function SessionList({
         </section>}
 
         <section aria-label="课程会话" className="mb-4">
-          <button type="button" aria-expanded={coursesOpen} onClick={() => setCoursesOpen((value) => !value)}
+          <div className="flex items-center px-2.5"><button type="button" aria-expanded={coursesOpen} onClick={() => setCoursesOpen((value) => !value)}
             className="flex w-full items-center gap-1.5 px-2.5 pb-2 pt-3 text-left text-xs text-ink-muted">
-            <span aria-hidden>{coursesOpen ? "⌄" : "›"}</span>课程
+            <span aria-hidden>{coursesOpen ? "⌄" : "›"}</span>课程项目
           </button>
+          {onCreateCourse && <button type="button" aria-label="新建课程" onClick={onCreateCourse} className="ml-auto flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:bg-surface-muted"><span aria-hidden>+</span></button>}
+          </div>
           {coursesOpen && <ul className="space-y-1">
             {courseChoices.map((item) => {
               const entries = filterChatSessions(visibleSessions, "all", item.id, "").filter((session) => !pinnedSet.has(session.id));
@@ -399,6 +415,7 @@ export function SessionList({
                     }} className={`flex h-9 min-w-0 flex-1 items-center gap-2 px-2.5 text-left text-[13px] ${course === item.id ? "text-ink" : "text-ink-secondary"}`}>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-[18px] w-[18px] shrink-0" aria-hidden><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z" /></svg>
                     <span className="min-w-0 flex-1 truncate" title={item.name}>{item.name}</span>
+                    {coursePins.includes(item.id) && <span aria-label="已置顶课程" className="text-ink-muted">⌖</span>}
                     <span aria-hidden className="text-ink-muted">{expanded ? "⌄" : "›"}</span>
                   </button>
                   {onNewWithCourse && <button type="button" aria-label={`在${item.name}中新聊天`} onClick={() => {
@@ -406,10 +423,12 @@ export function SessionList({
                   }} className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-line focus-visible:bg-line md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100">
                     <span aria-hidden>+</span>
                   </button>}
+                  <CourseActions course={item} userId={userId} />
                 </div>
                 {expanded && <div id={`course-sessions-${item.id}`} role="group" aria-label={`${item.name}内会话`} className="ml-4 border-l border-line pl-2">
                   {entries.length ? <ul className="space-y-0.5">{entries.map(renderSession)}</ul>
                     : <p className="px-2.5 py-2 text-xs text-ink-muted">暂无{kind === "tutor" ? "辅导讲解" : "会话"}</p>}
+                  <a href={`/courses/${item.id}?tab=chats`} className="block px-2.5 py-2 text-xs text-ink-muted hover:text-brand-700">查看课程全部对话 →</a>
                 </div>}
               </li>;
             })}
@@ -484,6 +503,7 @@ export function SessionList({
               </svg>
               重命名
             </button>
+            {onMoveCourse && <button type="button" role="menuitem" onClick={() => { setMenu(null); setMoveTarget(menuSession); }} className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-ink-secondary hover:bg-surface-muted">移动到课程</button>}
             <button
               type="button"
               role="menuitem"
@@ -508,6 +528,10 @@ export function SessionList({
           document.body,
         )}
 
+      {moveTarget && onMoveCourse && <MoveCourseDialog session={moveTarget} courses={courseChoices} onMove={async (id, courseId) => {
+        await onMoveCourse(id, courseId);
+        if (courseId) setOpenCourses((previous) => ({ ...previous, [courseId]: true }));
+      }} onClose={() => { setMoveTarget(null); if (menuTrigger.current?.isConnected) menuTrigger.current.focus(); }} />}
       {deleteTarget &&
         createPortal(
           <div className="fixed inset-0 z-[90] flex items-center justify-center px-4">

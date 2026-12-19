@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import delete, select, text
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import String, and_, cast, delete, or_, select, text
 
 from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited, status_poll_rate_limited
 from ..models import ChatAttachment, ChatMessage, ChatSession, HarnessSession, KnowledgeBase, Plan
-from ..schemas import MessageOut, SessionCourseOut, SessionOut, SessionRename
+from ..schemas import MessageOut, SessionCourseOut, SessionCourseUpdate, SessionOut, SessionRename
 from .chat_support import _active_runs, _session_runs
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -70,12 +71,19 @@ async def session_courses(session, ctx: AuthContext, rows: list[ChatSession]):
                     for sid in plan_scopes[pid]:
                         ids[sid].add(kb)
                         current[sid].add(kb)
-    all_ids = set().union(*ids.values())
+    for row in rows:
+        if row.course_assigned:
+            ids[row.id] = {row.course_id} if row.course_id else set()
+    # Retrieval defaults still describe the actual last source selection, not
+    # the folder chosen for organization. Both mappings use current grants.
+    all_ids = set().union(*ids.values(), *current.values())
     visible = list(await session.scalars(select(KnowledgeBase).where(KnowledgeBase.id.in_(all_ids)))) if all_ids else []
     # Current RLS/organization membership controls both IDs and names.
     visible.sort(key=lambda kb: (kb.name, str(kb.id)))
+    assignments = {row.id: row.course_assigned for row in rows}
     return {sid: {"courses": [SessionCourseOut(id=kb.id, name=kb.name) for kb in visible if kb.id in courses],
-                  "current_kb_ids": [kb.id for kb in visible if kb.id in current[sid]]}
+                  "current_kb_ids": [kb.id for kb in visible if kb.id in current[sid]],
+                  "course_assigned": assignments[sid]}
             for sid, courses in ids.items()}
 
 
@@ -106,14 +114,44 @@ async def stop_chat_run(run_id: str, ctx: AuthContext = Depends(api_rate_limited
 
 
 @router.get("/sessions", response_model=list[SessionOut])
-async def list_sessions(ctx: AuthContext = Depends(api_rate_limited)):
+async def list_sessions(
+    ctx: AuthContext = Depends(api_rate_limited),
+    course_id: uuid.UUID | None = None,
+    limit: int = Query(100, ge=1, le=200),
+    before: datetime | None = None,
+    before_id: uuid.UUID | None = None,
+):
     async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
+        query = select(ChatSession).where(ChatSession.user_id == ctx.user_id)
+        if (before is None) != (before_id is None):
+            raise HTTPException(status_code=422, detail="SESSION_CURSOR_INVALID")
+        if before is not None:
+            query = query.where(or_(ChatSession.updated_at < before,
+                                   and_(ChatSession.updated_at == before, ChatSession.id < before_id)))
+        if course_id is not None:
+            if await session.get(KnowledgeBase, course_id) is None:
+                raise HTTPException(status_code=404, detail="KB_NOT_FOUND")
+            key = str(course_id)
+            messages = select(ChatMessage.id).where(
+                ChatMessage.session_id == ChatSession.id, ChatMessage.role == "user",
+                or_(ChatMessage.meta_json["kb_ids"].contains([key]), ChatMessage.meta_json["kb_id"].astext == key),
+            ).exists()
+            plans = select(Plan.id).where(
+                Plan.user_id == ctx.user_id, Plan.kb_id == course_id,
+                cast(Plan.id, String) == HarnessSession.state["plan_id"].astext,
+            ).exists()
+            tutor = select(HarnessSession.thread_id).where(
+                HarnessSession.user_id == ctx.user_id,
+                HarnessSession.thread_id == f"tutor:{ctx.user_id}:" + cast(ChatSession.id, String),
+                or_(HarnessSession.state["kb_ids"].contains([key]), HarnessSession.state["kb_id"].astext == key, plans),
+            ).exists()
+            query = query.where(or_(
+                and_(ChatSession.course_assigned.is_(True), ChatSession.course_id == course_id),
+                and_(ChatSession.course_assigned.is_(False), or_(messages, tutor)),
+            ))
         rows = (
             await session.scalars(
-                select(ChatSession)
-                .where(ChatSession.user_id == ctx.user_id)
-                .order_by(ChatSession.updated_at.desc())
-                .limit(100)
+                query.order_by(ChatSession.updated_at.desc(), ChatSession.id.desc()).limit(limit)
             )
         ).all()
         courses = await session_courses(session, ctx, rows)
@@ -128,6 +166,17 @@ async def list_sessions(ctx: AuthContext = Depends(api_rate_limited)):
             )
             for r in rows
         ]
+
+
+@router.get("/sessions/{session_id}", response_model=SessionOut)
+async def get_session(session_id: uuid.UUID, ctx: AuthContext = Depends(api_rate_limited)):
+    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
+        row = await session.get(ChatSession, session_id)
+        if row is None or row.user_id != ctx.user_id:
+            raise HTTPException(status_code=404, detail="NOT_FOUND")
+        courses = await session_courses(session, ctx, [row])
+        return SessionOut(id=row.id, title=row.title, created_at=row.created_at,
+                          updated_at=row.updated_at, kind=row.kind, **courses.get(row.id, {}))
 
 
 @router.get("/sessions/{session_id}/messages", response_model=list[MessageOut])
@@ -169,6 +218,28 @@ async def rename_session(
         await session.flush()
         # PostgreSQL computes updated_at; explicitly load it inside the async
         # transaction instead of triggering lazy I/O while building the response.
+        await session.refresh(row, attribute_names=["updated_at"])
+        courses = await session_courses(session, ctx, [row])
+        return SessionOut(id=row.id, title=row.title, created_at=row.created_at,
+                          updated_at=row.updated_at, kind=row.kind, **courses.get(row.id, {}))
+
+
+@router.patch("/sessions/{session_id}/course", response_model=SessionOut)
+async def move_session(
+    session_id: uuid.UUID,
+    body: SessionCourseUpdate,
+    ctx: AuthContext = Depends(api_rate_limited),
+):
+    """Organize an owned conversation without altering its evidence or runtime."""
+    async with tenant_session(ctx.tenant_id, org_ids=ctx.org_ids) as session:
+        row = await session.get(ChatSession, session_id)
+        if row is None or row.user_id != ctx.user_id:
+            raise HTTPException(status_code=404, detail="NOT_FOUND")
+        if body.kb_id is not None and await session.scalar(select(KnowledgeBase.id).where(
+            KnowledgeBase.id == body.kb_id).with_for_update(read=True, key_share=True)) is None:
+            raise HTTPException(status_code=404, detail="KB_NOT_FOUND")
+        row.course_id, row.course_assigned = body.kb_id, True
+        await session.flush()
         await session.refresh(row, attribute_names=["updated_at"])
         courses = await session_courses(session, ctx, [row])
         return SessionOut(id=row.id, title=row.title, created_at=row.created_at,

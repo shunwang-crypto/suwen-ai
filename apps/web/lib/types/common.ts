@@ -103,6 +103,7 @@ export interface SessionOut {
   kind?: "chat" | "tutor";
   courses?: Array<{ id: string; name: string }>;
   current_kb_ids?: string[];
+  course_assigned?: boolean;
 }
 
 export interface MessageOut {

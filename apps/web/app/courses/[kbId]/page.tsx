@@ -10,6 +10,9 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 
+import { CourseActions } from "@/components/courses/course-actions";
+import { CourseChatsTab } from "@/components/courses/course-chats-tab";
+import { COURSES_CHANGED_EVENT } from "@/lib/course-workspaces";
 import { CourseMaterialsTab } from "@/components/courses/course-materials-tab";
 import { Card, EmptyState, ErrorBanner, SkeletonList } from "@/components/common";
 import { KcGraphPanel } from "@/components/kb/kc-graph-panel";
@@ -22,6 +25,7 @@ import { returnLabel, safeInternalPath } from "@/lib/safe-internal-path";
 import type { KbOut, PlanListItem } from "@/lib/types";
 
 const TABS = [
+  { key: "chats", label: "对话" },
   { key: "materials", label: "资料" },
   { key: "guide", label: "指南" },
   { key: "graph", label: "知识图" },
@@ -139,7 +143,7 @@ function CourseWorkspaceView() {
   const requestedPlanId = searchParams.get("plan_id");
   const requestedTaskId = searchParams.get("task_id");
   const tab: TabKey =
-    rawTab === "guide" || rawTab === "plan" || rawTab === "graph" ? rawTab : "materials";
+    rawTab === "chats" || rawTab === "guide" || rawTab === "plan" || rawTab === "graph" ? rawTab : "materials";
   const backTo = safeInternalPath(searchParams.get("from"), "/courses");
   const coursePath = `/courses/${kbId}`;
   const originParams = new URLSearchParams(searchParams.toString());
@@ -174,6 +178,18 @@ function CourseWorkspaceView() {
         // 静默：概览刷新失败不打断勾选；下次进页或手动刷新即对
       });
   }, [kbId]);
+
+  useEffect(() => {
+    const changed = () => {
+      void apiJson<KbOut[]>("/api/kb").then((list) => {
+        if (kbIdRef.current !== kbId) return;
+        if (!list.some((item) => item.id === kbId)) router.push("/courses");
+        else refreshSummary();
+      }).catch(() => setKbError("课程刷新失败，请重新打开"));
+    };
+    window.addEventListener(COURSES_CHANGED_EVENT, changed);
+    return () => window.removeEventListener(COURSES_CHANGED_EVENT, changed);
+  }, [kbId, refreshSummary, router]);
 
   /* eslint-disable react-hooks/set-state-in-effect -- dynamic route switch must clear the previous course before its replacement resolves */
   useEffect(() => {
@@ -240,6 +256,7 @@ function CourseWorkspaceView() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {kb && <CourseActions course={kb} userId={user?.id} />}
           <Link href={`/plans?create=1&mode=course_bound&kb=${encodeURIComponent(kbId)}&from=${from}`} className="h-9 rounded-control border border-line-strong bg-white px-4 text-body-sm font-medium leading-9 text-ink-secondary hover:border-brand-300 hover:text-brand-700">制定课程计划</Link>
           <Link href={`/chat?new=1&kb=${encodeURIComponent(kbId)}&from=${from}`} className="h-9 rounded-control bg-brand-600 px-4 text-body-sm font-medium leading-9 text-white hover:bg-brand-800">问这门课</Link>
         </div>
@@ -278,6 +295,7 @@ function CourseWorkspaceView() {
         })}
       </div>
 
+      {tab === "chats" && <CourseChatsTab kbId={kbId} />}
       {tab === "materials" &&
         (kb ? (
           <CourseMaterialsTab kb={kb} onCourseChanged={refreshSummary} />

@@ -6,6 +6,9 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import {Suspense, useCallback, useEffect, useMemo, useRef, useState, KeyboardEvent} from "react";
 
+import { CourseEditor } from "@/components/courses/course-editor";
+import { COURSES_CHANGED_EVENT } from "@/lib/course-workspaces";
+import { useAuth } from "@/lib/auth-context";
 import { ChatToolbar } from "@/components/chat/chat-toolbar";
 import { clearTutorTurnLocation } from "@/components/tutor/tutor-session";
 import { TutorWorkspace } from "@/components/tutor/tutor-workspace";
@@ -50,6 +53,8 @@ import {
  */
 function ChatView() {
   const router = useRouter();
+  const { user } = useAuth();
+  const [createCourseOpen, setCreateCourseOpen] = useState(false);
   const searchParams = useSearchParams();
   const from = safeInternalPath(searchParams.get("from"), "");
   const chatPath = from ? `/chat?from=${encodeURIComponent(from)}` : "/chat";
@@ -152,6 +157,12 @@ function ChatView() {
   const attachmentRes = useApiResource<ChatAttachmentCapabilities>(
     "/api/chat/attachments/capabilities",
   );
+  const reloadCourses = kbListRes.reload;
+  useEffect(() => {
+    const reload = () => { reloadCourses(); void loadSessions(); };
+    window.addEventListener(COURSES_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(COURSES_CHANGED_EVENT, reload);
+  }, [reloadCourses, loadSessions]);
   const kbs = useMemo(() => kbListRes.data ?? [], [kbListRes.data]);
   const attachmentCapabilities = attachmentRes.data ?? null;
 
@@ -232,7 +243,7 @@ function ChatView() {
     setComposerMultiline(nextHeight > 28);
   }, [input]);
 
-  const selectSession = useCallback(async (id: string) => {
+  const selectSession = useCallback(async (id: string, metadata?: SessionOut) => {
     clearTutorTurnLocation();
     discardPendingAttachments();
     detachCurrentStream();
@@ -240,7 +251,7 @@ function ChatView() {
     setActiveSessionId(id);
     // 辅导会话（阶段 6）：中栏渲染 TutorWorkspace（GET /api/tutor/{id} 恢复现场），
     // 不走消息/run 拉取路径。
-    const target = sessions.find((session) => session.id === id);
+    const target = metadata ?? sessions.find((session) => session.id === id);
     if (target?.kind === "tutor") {
       setTutorNewOpen(false);
       setActiveTutorThreadId(id);
@@ -281,7 +292,7 @@ function ChatView() {
       const history = await apiJson<MessageOut[]>(`/api/chat/sessions/${id}/messages`);
       if (!isCurrent()) return;
       const restoredMessages = historyToMessages(history);
-      setKbIds(sessions.find((session) => session.id === id)?.current_kb_ids ?? []);
+      setKbIds(target?.current_kb_ids ?? []);
       // 回答方式是会话上下文的一部分；切换或刷新后从最后一条历史消息恢复，
       // 避免深度思考/联网模式在界面上错误回落为“极速”。
       setChatMode(restoredMessages.at(-1)?.chatMode ?? "fast");
@@ -371,8 +382,14 @@ function ChatView() {
       return;
     }
     if (!sessions.some((session) => session.id === queued)) {
-      router.replace(chatPath);
-      return;
+      let current = true;
+      void apiJson<SessionOut>(`/api/chat/sessions/${encodeURIComponent(queued)}`).then((item) => {
+        if (!current) return;
+        setSessions((previous) => previous.some((row) => row.id === item.id) ? previous : [...previous, item]);
+        router.replace(chatPath);
+        void selectSession(queued, item);
+      }).catch(() => { if (current) { setBanner("会话不存在或已无权访问"); router.replace(chatPath); } });
+      return () => { current = false; };
     }
     const timer = window.setTimeout(() => {
       void selectSession(queued);
@@ -650,7 +667,13 @@ function ChatView() {
   const renderSessionList = (onCollapse: () => void) => (
     <SessionList
       sessions={sessions}
-      courses={kbs.map((kb) => ({ id: kb.id, name: kb.name }))}
+      courses={kbs}
+      userId={user?.id}
+      onCreateCourse={() => setCreateCourseOpen(true)}
+      onMoveCourse={async (id, kbId) => {
+        await apiJson(`/api/chat/sessions/${id}/course`, { method: "PATCH", body: { kb_id: kbId } });
+        await loadSessions();
+      }}
       activeId={activeSessionId}
       loading={sessionsLoading}
       indicators={sessionIndicators}
@@ -689,6 +712,9 @@ function ChatView() {
       )}
 
       {/* 左：会话列表（移动端抽屉） */}
+      {createCourseOpen && <CourseEditor onClose={() => setCreateCourseOpen(false)} onSaved={(course) => {
+        setCreateCourseOpen(false); router.push(`/courses/${course.id}?tab=chats`);
+      }} />}
       {sessionsOpen && (
         <div className="fixed inset-0 z-40 md:hidden">
           <button
