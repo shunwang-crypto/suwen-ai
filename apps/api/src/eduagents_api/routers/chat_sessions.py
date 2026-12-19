@@ -167,6 +167,9 @@ async def rename_session(
             raise HTTPException(status_code=404, detail="NOT_FOUND")
         row.title = body.title
         await session.flush()
+        # PostgreSQL computes updated_at; explicitly load it inside the async
+        # transaction instead of triggering lazy I/O while building the response.
+        await session.refresh(row, attribute_names=["updated_at"])
         courses = await session_courses(session, ctx, [row])
         return SessionOut(id=row.id, title=row.title, created_at=row.created_at,
                           updated_at=row.updated_at, kind=row.kind, **courses.get(row.id, {}))

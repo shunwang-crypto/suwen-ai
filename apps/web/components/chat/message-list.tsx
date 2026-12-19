@@ -122,7 +122,7 @@ export function MessageList(props: MessageListProps) {
                   style={{ "--fx-delay": `${120 + i * 90}ms` } as CSSProperties}
                   className="fx-chip-in rounded-control border border-line bg-white px-3 py-1.5 text-xs text-ink-muted transition-colors hover:border-brand-300 hover:text-brand-700"
                 >
-                  {q}
+                  <MathText text={q} />
                 </button>
               ))}
             </div>
