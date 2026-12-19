@@ -5,6 +5,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import String, and_, cast, delete, or_, select, text
+from sqlalchemy.exc import IntegrityError
 
 from ..db import tenant_session
 from ..deps import AuthContext, api_rate_limited, status_poll_rate_limited
@@ -235,11 +236,18 @@ async def move_session(
         row = await session.get(ChatSession, session_id)
         if row is None or row.user_id != ctx.user_id:
             raise HTTPException(status_code=404, detail="NOT_FOUND")
-        if body.kb_id is not None and await session.scalar(select(KnowledgeBase.id).where(
-            KnowledgeBase.id == body.kb_id).with_for_update(read=True, key_share=True)) is None:
+        # A row-locking SELECT also applies UPDATE RLS and would reject org
+        # readers. Normal SELECT checks their grant; the FK protects the move
+        # if course deletion races this short transaction.
+        if body.kb_id is not None and await session.get(KnowledgeBase, body.kb_id) is None:
             raise HTTPException(status_code=404, detail="KB_NOT_FOUND")
         row.course_id, row.course_assigned = body.kb_id, True
-        await session.flush()
+        try:
+            await session.flush()
+        except IntegrityError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "23503":
+                raise
+            raise HTTPException(status_code=409, detail="COURSE_UNAVAILABLE") from exc
         await session.refresh(row, attribute_names=["updated_at"])
         courses = await session_courses(session, ctx, [row])
         return SessionOut(id=row.id, title=row.title, created_at=row.created_at,
