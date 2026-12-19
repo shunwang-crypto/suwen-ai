@@ -480,3 +480,101 @@ curl --fail http://127.0.0.1:13000/login
 
 回滚只恢复应用版本，不恢复已按用户授权删除的测试记录。全部运维回执及不含原文的汇总仍在
 `/home/shunw/.local/share/eduagents-migration/native-live-deploy/`；最终源码 ZIP 排除私有凭据及测试日志。
+
+
+## 同账号全流程验收及追加修复
+
+
+本轮在 `https://suwen.adfgt.xyz` 使用现有唯一学习者账号，以 Chromium / Playwright 操作真实页面。没有 Mock API、替代用户或付费新服务，模型使用现有授权的 DeepSeek。浏览器通过已有 SOCKS 网络连接公网 HTTPS。
+
+## 已完成的用户操作
+
+| 流程 | 实际操作与观察 | 状态 |
+| --- | --- | --- |
+| 登录恢复 | 正常 refresh cookie 恢复，`refresh`、`me` 返回 200；一次 Access Token 过期后自动刷新重发 | 通过；本轮未再次重设密码 |
+| 今日 | 打开主要到期复习入口、现有计划任务详情，查看目标、步骤、关联资料；未虚假勾选任务完成 | 通过 |
+| 到期复习 | 打开 5 道已有错题队列，检查选项、提交入口与退出确认；保留已有 FSRS 排程 | 通过读取与退出；未替原始用户作答 |
+| 课程 | 通过导航打开资料、指南、知识图、正式计划；AI Agent 11 份资料、102 个知识点可见 | 通过 |
+| 上传 | 在精确记录 ID 的临时课程上传 Markdown，等待解析、向量化和知识增强；1 份资料就绪、21 个知识点可见 | 通过 |
+| 课程对话 | 5 轮自然连续对话，讨论参数校验、权限、幂等与检查点，回答有 8/5/3/3/3 条教材引用；点击引用打开对应原文 200 | 通过本次案例；不是完整 QA 质量评测 |
+| 对话恢复 | 退出到成长、设置后重新进入，恢复原会话及课程范围 | 通过 |
+| Memory 提取 | 第 5 轮后后台生成 5 条带来源观察，旧困惑过时、新理解有效；记录真实消息 ID | 通过 |
+| Memory 纠正 | 网页纠正检查点观察并改为已经理解，Revision 从 1 更新为 2 | 通过 |
+| Memory 依赖 | 计划预取记录检查点 Memory ID；纠正后计划代际 1→2、旧归档失效；无关聊天代际仍为 1、归档保留 | 通过本次真实 PostgreSQL 状态核验 |
+| 学习计划 | 每天 20 分钟、2 天的课程草案生成，离页后恢复 awaiting_confirmation；纠正记忆后草案仍可查看；返回修改目标取消，原正式计划保留 | 通过草案与恢复；未覆盖原正式计划 |
+| 辅导 | 从“辅导讲解”新建、输入导数题、校对确认、获得真实引导；提交推导，老师核对并生成“已解决”复盘 | 通过本次案例 |
+| 成长 | 当前状态和历史趋势；后台更新替换旧诊断，统计显示 8 次作答、50% 正确率 | 通过；这些是既有学习记录，并非本轮伪造成绩 |
+| 额度 | 查看余额和本轮真实调用流水；没有充值、退款或改写账单 | 通过 |
+
+## 实际修复
+
+1. 练习与复习选项重复 `A.A.`：只在显示时去掉匹配选项位置的原编号，保留原数据与判分字母；题目资料和辅导共用。8 选项使用 G/H，不再发送 7/8。
+2. 课程元数据尚未返回时，已选课程却提示“未绑定”：提示当前选中范围，资料到达后显示课程名与就绪数量。
+3. 终止出题 SSE 错误仍恢复老蓝图：清除失效 interrupt，保留发起请求用于新任务重试；不反复确认已终止线程。知识点匹配失败明确提示使用课程已有知识点。
+4. 用户纠正后的内容仍标“已核对原话”：改为“用户主动纠正”，不把新文字当成原始消息原文。个性化开关补充可访问名称。
+5. 导数撇号、Unicode prime 漏识别：修正共用 KaTeX 输入识别和显示规范化；同时验证英文缩写、金额、代码、引用和完整公式边界。未修改教材、Memory 或原始题干。
+6. 辅导消息提示显示第 0 层、侧栏显示第 1 层：统一用户看到的层级，从第 1 层开始。
+
+## 未通过的实际案例
+
+- 绑定课程询问“我之前哪些理解、哪些困惑”：Memory 工具已检索到合法历史观察，最终回答仍被教材证据审核拒答。原因在 QA 事实来源校验只接纳教材/网页来源，个人学习历史不能直接充当教材引文；本轮没有绕过来源校验，列为端到端失败。要区分个人学习历史答复与教材知识断言的证据契约。
+- 自定义复合主题的蓝图把多个概念合成一个未存在的 KC，生成末尾报 `QUIZ_KC_REQUIRED`。没有放宽课程隔离或制造 KC。本轮修复恢复循环和错误说明，自动选点质量仍需处理。
+- 一次出题确认后离页，公网 SSE 断开；服务器记录 `harness_thread_connection_close_failed`。实际日志显示 AnyIO cancel scope 在最终 Save/连接清理中再次取消，线程留在 running，重确认报 `HARNESS_NOT_PAUSED`。本轮修复前端退出死循环，后台取消落盘与断线继续执行边界仍未修复；不算原生恢复通过。
+- 模型的幂等示例用 `exists → insert` 简化了实现，缺少明确的并发唯一约束；应按教材补足事务和唯一约束。20 分钟建议总时长为 20 分钟，但文字开头的概述与细分时长存在小幅不一致。
+
+本报告区分浏览器操作、数据库状态核验及前端回归；不以接口 200 代替回答质量，也不将浏览器选择器失败算成产品故障。Next.js 导航取消的预取请求单独记录；业务 SSE 不完整属于实际断线案例。
+
+## 补充验收结果
+
+普通出题在临时课程“权限隔离”主题下成功生成 1 道单选题，并在网页实际提交：故意选越权访问选项 A，判错并给出参考答案 B，掌握度 0.30→0.24；点击“重练本次错题”改选 B，判对，0.24→0.67。两次作答均只涉及临时课程知识点，原计划的结构哈希保持不变。未替用户提交已有的 5 道复习题；复习页实际观察到日队列 5 道、额外 1 道排队，没有伪造 FSRS 作答结果。
+
+关闭个性化后，在新建的通用对话询问历史困惑，模型读取 Memory 工具的 disabled 状态，说明没有可读取的匹配记录，没有注入此前 Memory。之后已恢复开关。单条删除的数据库对照：使用该 Memory 的新聊天代际 1→2、Archive 清空；未使用它的原聊天代际仍为 1、Archive 保留。
+
+另有真实失效边界未解决：关闭个性化后，重新从历史列表打开此前辅导，题干仍在，但对话与复盘为空；`GET /api/tutor/<本轮线程>` 返回 `messages=[]`。源码 `_clean_derived_state()` 清空 `messages/session_summary`，而 Tutor 又把它们当作业务历史存储。界面“历史仍保留”说明与该行为不一致，需要把展示历史和重建模型上下文分离。本轮没有重构 Harness 或绕过撤销保护，不算辅导关闭个性化后的历史恢复通过。
+
+公式修复已真实发布并重新从侧栏打开相同题目：标题、题干和侧栏共 9 处 KaTeX 公式，错误数 0。这里证明完整数学标记与导数记号的前端显示；不承诺任意未标记的自然语言、OCR 损坏公式均可自动恢复。编辑输入框保留源码，用户步骤本来已经调用 MathText，未标记的代数推导仍作为普通文字显示。
+
+手机视口 390×844 已检查输入区、推荐公式和课程历史抽屉；可打开“打开会话列表”，清理后的列表显示 0 个会话，3 个原有课程保留。
+
+## 实际命令与结果
+
+```bash
+cd /home/shunw/eduagents/apps/web
+npm run test:unit -- --reporter=dot
+npx tsc --noEmit
+npx eslint lib/katex.tsx lib/__tests__/katex.test.ts \
+  components/chat/__tests__/model-markdown.test.tsx \
+  components/chat/chat-toolbar.tsx components/chat/__tests__/chat-toolbar.test.tsx \
+  components/tutor/tutor-workspace.tsx
+```
+
+最终前端回归 **42 个文件、242 项通过**，约 25.32 秒；TypeScript 与上述 ESLint 返回 0。期间新增导数回归曾发现英文缩写闭合 `$` 被错配，已修复并重跑；报告只记录最终通过，不隐藏中间失败。出题错误恢复、来源说明等更早批次 ESLint/TypeScript 同样通过。没有把过去的 PostgreSQL/Harness 集成测试当成本轮重跑结果。
+
+真实浏览器操作由私有运维脚本 `app_user_driver.js` 执行，命令及 HTTP/SSE 回执写入私有文件；没有将 Token、密钥或完整 Memory 文本提交 Git。生产数据库核验由 `remote_stdin.py verify_app_user_cleanup.py --container suwen-ai-app-api-1 --timeout 45` 执行，断言原 Plan 哈希及数量，并查询真实 Milvus 的临时课程点位。
+
+## 调用链与部署
+
+- 普通对话：Composer → `/api/chat` → 原生 Chat/Harness → Memory 工具或按课程检索 → 授权资料与答案校验 → ChatMessage/HarnessSession 保存。
+- 反思：第 5 轮触发 ARQ → 按来源消息范围提取 → LearnerInsight/head/cursor → 异步 Memory 向量预计算；控制 API 使用用户事务锁与版本检查。
+- 计划：网页表单 → `/api/plans` → Guided Plan 预取 Memory、教材研究、原生运行 → awaiting_confirmation → 页面恢复与取消；本轮未替换正式 Plan。
+- 出题：QuizForm → `/api/quiz` → 原生蓝图确认 → `/api/threads/<id>/resume` → 题目校验/落库 → `/api/quiz/<id>/attempts` → 实际判分与学习证据。
+- 辅导：网页新题 → manual draft → confirm → Tutor turns 202 → ARQ/原生 Harness → 持续轮询 200 → 解答核对与复盘。
+- 展示：MathText 和 ModelMarkdown 共用 KaTeX 规范化；ChatToolbar 现在也接入 MathText；源码编辑控件保留原字符串。
+
+代码提交：`acad85683622f26ce16926badd705a69f2237eab`、`c881c5b9855bb75ae563c42122e15150911a6574`、`b79d1bb84f1fa253819e7ce862812a58751a59a9`。Web 已实际发布 `suwen-ai-web:b79d1bb84f1f`；API/Worker 保持 `suwen-ai-backend:e338eb9d6e2b`。PostgreSQL Schema 未修改，仍为 0052，没有执行数据结构迁移或添加资源配额。
+
+ARM64 cpu1 的 Web 镜像真实 `docker compose build web`、TypeScript 和静态页面生成均完成，发布后登录页 200。发布目录 `/home/ubuntu/suwen-ai-app/releases/native-b79d1bb84f1f/suwen-course-learning`，原文件仍共用 objects 目录。可用该 release 上级的 `compose.rollback.json` 和 deployment 记录回到上一个 Web 版本，回滚不恢复已授权清理的测试数据。
+
+## 调用成本与口径
+
+本轮用量表 92 行：90 行 actual、2 行 unknown。90 个有延迟的实际物理模型请求，P50 911.5 ms、P95 3628 ms（nearest rank）；这些是跨功能的供应商调用延迟，**不是完整检索或网页端到端 P95**。没有实施同条件顺序/并发检索性能评测，因此不声称性能提升。
+
+记录模型成本合计 1.593882 CNY，余额从 11.5087 到 6.7269，实际额度变化 4.7818，按现有 3 倍规则与逐笔舍入入账。两个 unknown 请求未冒充零消耗成功结果。日志、账单保留实际成本，没有退款、充值或删除用量记录。样本涵盖课程 QA、审核、反思、知识增强、计划、出题、辅导与普通聊天，正常浏览器操作期间最多同时推进独立后台任务，没有压测或无界并发。
+
+## 测试数据清理
+
+本轮精确清理 4 个测试会话、5 条测试 Memory、1 个临时课程与上传文件、1 份临时 Quiz/1 道 Question/2 次 Attempt/1 道 ErrorItem、临时知识点及其掌握度、1 个已确认手工 Tutor 草稿，以及本轮 5 个计划/出题 Harness 线程。聊天与 Memory 优先走本人正式删除 API；不存在 Quiz 删除 API，按本轮 UUID、tenant、kb 校验后在事务中清理，未修改产品的删除权限。
+
+清理后真实数据库：3 门原课程、36 份原文档、2 份原 Quiz、10 道原题、5 次原 Attempt、5 道原 ErrorItem、2 条原掌握度；ChatSession、ChatMessage、LearnerInsight、提取 Cursor 均为 0。原 Plan 仍 active，结构哈希 `37f4783e6d9da1514e6464818eed4ce621fb31aa18bb5cbf2f6946a2b7cae94a`，个性化开关恢复 true。真实 Milvus 查询本轮 kb 的 `count(*)=0`，清理 Outbox 已完成且没有错误。
+
+撤销边界保留无原文的 head/revision/审计记录，容器历史日志与原生 SDK 临时状态仍受原有生命周期约束；不承诺删除测试会话后抹除所有历史日志、WAL 或供应商记录。私有浏览器原始回执在形成不含记忆正文的报告后移除，只保留必要的匿名状态、成本摘要与界面验收截图。
