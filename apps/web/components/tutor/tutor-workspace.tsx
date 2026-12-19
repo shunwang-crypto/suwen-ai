@@ -102,7 +102,7 @@ function HintBadge({ level }: { level: number }) {
     <span
       className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption font-medium ${HINT_BADGE_STYLES[idx]}`}
     >
-      第 {idx} 层 · {HINT_LEVELS[idx]}
+      第 {idx + 1} 层 · {HINT_LEVELS[idx]}
     </span>
   );
 }

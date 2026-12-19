@@ -5,6 +5,7 @@
 // 引用入口（移动与窄屏，桌面由右侧常驻面板承担）。
 
 import Link from "next/link";
+import { MathText } from "@/lib/katex";
 import { returnLabel } from "@/lib/safe-internal-path";
 
 export function ChatToolbar({
@@ -61,7 +62,7 @@ export function ChatToolbar({
       </button>
 
       <h1 className="min-w-0 truncate text-sm font-semibold text-ink">
-        {title}
+        <MathText text={title} singleLine />
       </h1>
 
       <span className="flex-1" />

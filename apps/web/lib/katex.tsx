@@ -81,11 +81,14 @@ function looksLikeDelimitedMath(value: string): boolean {
   // Explicit delimiters express the author's math intent. English operator and
   // variable names are valid TeX; only clear prose/currency without math syntax
   // should be excluded before KaTeX validation.
-  const mathIntent = TEX_COMMAND_RE.test(candidate) || /[=^_{}<>+*/]/.test(candidate);
+  if (!TEX_COMMAND_RE.test(candidate) && !/[=^_{}<>+*/]/.test(candidate)
+    && /\b[A-Za-z]{2,}['’][A-Za-z]+/.test(candidate)) return false;
+  const mathIntent = TEX_COMMAND_RE.test(candidate) || /[=^_{}<>+*/]/.test(candidate)
+    || /[A-Za-z)\]}]['′″]+/.test(candidate);
+  if (!mathIntent && /['′″]/.test(candidate)) return false;
   if (!mathIntent && /[A-Za-z]{2,}/.test(withoutCommands) && /\s/.test(withoutCommands.trim())) return false;
   if (
-    !TEX_COMMAND_RE.test(candidate)
-    && !/[=^_{}<>+*/]/.test(candidate)
+    !mathIntent
     && !/^[\dA-Za-z.,()[\]|!?:;\s+-]+$/.test(candidate)
   ) {
     return false;
@@ -200,6 +203,14 @@ function normalizeSingleDollarLine(line: string): string {
       const expr = line.slice(positions[token] + 1, positions[token + 1]);
       if (looksLikeDelimitedMath(expr)) {
         pairs.set(token, token + 1);
+        token += 2;
+        continue;
+      }
+      if (/^\s*[A-Za-z]{2,}['’][A-Za-z]+\s*$/.test(expr)) {
+        // Keep both literal boundaries; do not pair their closing dollar with
+        // the next opening dollar and turn intervening prose into a formula.
+        orphans.add(token);
+        orphans.add(token + 1);
         token += 2;
         continue;
       }
@@ -622,7 +633,7 @@ function tryRenderKatex(
   output: "htmlAndMathml" | "mathml" = "htmlAndMathml",
 ): string | null {
   try {
-    return katex.renderToString(expr, {
+    return katex.renderToString(expr.replace(/′/g, "'").replace(/″/g, "''"), {
       displayMode: display,
       output,
       throwOnError: true,

@@ -198,3 +198,10 @@ it("preserves complete named mathematical operators in textbook display equation
   expect(container.querySelector(".katex-html")).toHaveTextContent("softmax");
   expect(container.querySelector(".katex-error")).not.toBeInTheDocument();
 });
+
+it("renders derivative primes in answers while preserving apostrophes in prose", () => {
+  const { container } = render(<ModelMarkdown text={"求 $f'(x)$ 和 $f''(1)$。Don't change the function."} />);
+  expect(container.querySelectorAll(".katex")).toHaveLength(2);
+  expect(container.querySelector(".katex-error")).not.toBeInTheDocument();
+  expect(container).toHaveTextContent("Don't change the function.");
+});

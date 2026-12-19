@@ -240,3 +240,12 @@ it("does not complete truncated TeX bracket notation in citation excerpts", () =
   expect(completeMathExcerpt(String.raw`代码 \`$x^2$\`，公式 $\sqrt{`)).toContain("…");
   expect(completeMathExcerpt("价格 $5.00")).toBe("价格 $5.00");
 });
+
+it("recognizes delimited derivatives and Unicode prime notation without treating English as math", () => {
+  const text = "求 $f'(x)$、$f''(1)$、$x′$ 和 $f″(x)$。";
+  expect(normalizeMarkdownMath(text)).toBe(text);
+  expect(tokenizeMathDisplay(text).filter((part) => part.type === "math")).toHaveLength(4);
+  expect(renderMathInText(text).match(/class="katex"/g)).toHaveLength(4);
+  expect(normalizeMarkdownMath("Quoted $don't$ and $it's$ are prose. Price $5.00."))
+    .toBe("Quoted \\$don't\\$ and \\$it's\\$ are prose. Price \\$5.00.");
+});
