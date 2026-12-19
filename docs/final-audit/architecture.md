@@ -2,6 +2,12 @@
 
 当前 cpu1 部署源码与在线实测见 [native-live-deployment.md](native-live-deployment.md)。
 
+会话导航复用既有 `ChatSession.kind`。API 从本人会话的用户消息 `kb_ids`/`kb_id` 和辅导
+Harness 的小范围字段提取课程 ID，再通过当前 RLS/机构授权获取课程名；不读取原生归档或从标题推测归属。
+`SessionOut.courses` 表示该会话涉及的授权课程，`current_kb_ids` 表示最后一轮的合法资料范围。
+前端按课程文件夹展开会话，置顶单独显示，未关联课程的会话进入最近列表；类型选择支持普通对话与辅导讲解。
+恢复时使用 `current_kb_ids`，新建课程聊天使用已有 `kb_ids` 契约。无需 Schema 变更或另一套运行时。
+
 教材展示仍走原 Harness 与 Milvus 调用链。PDF 原始文本检查把数学/表格页面交给 MinerU Basic，
 按页元素进入父子分块；检索结果经权限与文档发布版本复核后形成引用。
 回答使用 `ModelMarkdown`，非 Markdown 教学视图使用共享 `MathText`；两者共用 TeX 边界修复。

@@ -342,3 +342,141 @@ SSH 断连或 35 秒传输超时后先读取回执，再执行幂等重试。浏
 OCR 可能产生“语法合法、语义错误”的表达式，KaTeX 不能证明数学或 OCR 正确，仍需对照原始 PDF；
 不支持的 TeX 展示完整源码。已重建的历史分块 ID 不保证永久可打开，最新来源验证使用 v2 的有效 ID。
 没有重新运行全部业务测试、完整教材 qrels 评测、长时间负载或流式撤销测试，也不声称所有任意输入均可恢复。
+
+## 会话分类、公式入口与测试数据收尾
+
+本轮完成原先未上线的会话导航，并按用户提供的 ChatGPT 侧栏样式改为
+**新聊天 / 会话类型入口 → 置顶 → 可展开的课程文件夹 → 最近会话**。
+普通对话与辅导讲解可以单独查看；课程文件夹直接展示对应会话，支持展开、收起和课程内新建。
+未关联课程的会话放在最近列表；置顶会话独立展示，不在课程内重复列出。
+多课程会话可出现在其实际涉及的多个课程中，仍使用同一个 Session ID。
+搜索会展开匹配的课程；时间分组使用实际日历日期，不再把全部记录写成“最近 7 天”。
+长标题不能挤掉辅导标签。没有新增项目、资料空间、插件或另一套 Agent Runtime。
+
+### 源码与修复
+
+当前链路：`GET /api/chat/sessions` → 当前用户会话与消息中的资料范围
+→ 辅导任务的课程/正式 Plan 关联 → 当前 PG RLS 和机构权限过滤 → `SessionOut`
+→ 前端类型选择与课程文件夹 → 既有 `/chat?session=`、TutorWorkspace 和原生 Harness 恢复。
+课程名称、标题不是分类或权限的推测依据；没有直接解析 Native Archive。
+累计课程 `courses` 与最近一轮 `current_kb_ids` 分开，前者用于归类，后者用于恢复发送范围。
+
+关键源码：
+
+- [chat_sessions.py](../../apps/api/src/eduagents_api/routers/chat_sessions.py)：
+  `course_ids_from_metadata`、`session_courses`、`list_sessions`、`rename_session`。
+- [schemas.py](../../apps/api/src/eduagents_api/schemas.py)：`SessionCourseOut`、`SessionOut` 的
+  `courses` / `current_kb_ids`；兼容字段缺省为空。
+- [session-list.tsx](../../apps/web/components/chat/session-list.tsx)：课程树、类型入口、置顶/最近、
+  新聊天、菜单和删除确认；[chat-session-filters.ts](../../apps/web/lib/chat-session-filters.ts)：类型/课程/搜索与日历分组。
+- [chat/page.tsx](../../apps/web/app/chat/page.tsx)：恢复最近资料范围、课程内新建；
+  [recent-sessions.tsx](../../apps/web/components/nav/recent-sessions.tsx)：最近入口的辅导与课程标签。
+- [message-list.tsx](../../apps/web/components/chat/message-list.tsx)：空态推荐问题用共享 `MathText` 渲染，
+  点击仍发送原始 `SAMPLE_QUESTIONS` 文本。
+
+截图中 `$e^x$`、`$y=ax^2+bx+c$` 原文本身正确；漏掉的是推荐按钮的展示入口。
+此次补上该入口，数学内容不回写或被替换。
+真实 PostgreSQL 回归还复现重命名 500：`flush` 后访问服务端计算的 `updated_at` 引发
+异步 ORM 隐式 I/O / `MissingGreenlet`。现在在事务中 `await session.refresh(..., ["updated_at"])`，
+返回辅导类型和合法课程关联；不改数据库 Schema。
+
+业务代码依次已推送 `ef1b0fa274908823050c16c16dbef675806b1f05`、
+`ea353fe6a907abc95ce02c7a1421b99d2cb003fc`、
+`e338eb9d6e2bbc14f6beb586bebbd919f704588f`、
+`ed0f34595c1a631a0ca6c4c320f03081e3419a26`；最终布局以最后一项为准。
+
+### 测试与实际体验
+
+```bash
+cd /home/shunw/eduagents/apps/web
+npm run test:unit
+npx tsc --noEmit
+npx eslint components/chat/session-list.tsx components/chat/message-list.tsx \
+  components/chat/__tests__/session-list.test.tsx components/chat/__tests__/message-list.test.tsx \
+  components/nav/recent-sessions.tsx app/chat/page.tsx lib/chat-session-filters.ts
+
+cd /home/shunw/eduagents
+PY=/home/shunw/miniforge3/envs/eduagents/bin/python
+"$PY" -m pytest tests/unit/test_chat_session_courses.py -q
+"$PY" -m ruff check apps/api/src/eduagents_api/routers/chat_sessions.py \
+  apps/api/src/eduagents_api/schemas.py tests/unit/test_chat_session_courses.py \
+  tests/integration/test_chat_session_courses.py
+"$PY" scripts/check_docs.py
+git diff --check
+
+# cpu1 独立临时 PG18、独立 Redis、独立 Milvus collection、stub 网关容器内：
+python -m pytest tests/integration/test_chat_session_courses.py \
+  tests/integration/test_tenant_isolation.py tests/integration/test_task_memory.py -q --tb=short
+```
+
+| 验证 | 实际结果 |
+| --- | --- |
+| 全量前端 | **232 passed** / 39 files，20.14 秒；TypeScript 与相关 ESLint 通过 |
+| 课程树交互 | 6 项包含展开/收起、类型隔离、课程内新建、搜索自动展开、置顶去重 |
+| 推荐问题公式 | 2 个完整 KaTeX 表达式；点击发送原始问题，非展示字符串 |
+| 课程范围单元 | **1 passed**，1.44 秒；非法 ID、标题推测被排除 |
+| 隔离 PG18 / Redis / Milvus 回归 | **9 passed**、8 warnings，36.41 秒；总容器任务 43.27 秒 |
+| 修复前真实 PG | **1 failed / 8 passed**：辅导重命名实际 500；修复后同组全部通过 |
+| 同账号上线后课程聊天 | 11482 ms、3 引用；重命名 200，课程与最近范围均为 AI Agent 应用开发 |
+| 同会话追问 | 7147 ms、1 引用，保留同一 Session ID；临时测试随后删除 |
+
+在线 Memory 体验使用现有唯一账号、现有 DeepSeek Flash，没有直接伪造 Memory：
+
+| 阶段 | 实际结果 |
+| --- | --- |
+| 五轮真实课程对话 | 15137 / 15007 / 6543 / 6881 / 10304 ms；同一会话，前四轮正常回答 |
+| 第五轮总结 | 返回“当前资料无法支持这个回答”，保存 `refused=true`；保留为实际失败样本 |
+| ARQ 自动提取 | 产生 2 条 confused 观察，来源消息 ID 均属于本人该会话 |
+| 课程隔离召回 | AI Agent 范围 2 条，深度学习范围 0 条 |
+| 同会话跟进 | 11478 ms，成功；更明确的自然问法复测 9493 ms、2 引用，未修改检索门槛 |
+| 新会话历史记忆召回 | 5840 ms，实际调用 `search_learning_memories`，准确读取两条历史困惑 |
+| 删除后继续原召回会话 | 5012 ms，检索返回空；持久化 generation=2、dependencies={}、审计 reason=memory_changed |
+
+这验证来源、课程隔离与撤销后的继续执行，不代表所有提取或问答质量都通过。
+Memory 没有修改 BKT 掌握度；没有以召回结果直接完成正式计划任务。
+新版本真实浏览器已确认推荐公式完整显示、会话恢复正确绑定课程、课程导航可点击。
+最后的文件夹布局也已在真实浏览器验证：展开 AI Agent 课程、课程内新聊天正确绑定资料范围，
+切到辅导讲解并打开题目入口；`/api/tutor/entrypoints` 为 200，已有正式任务/错题入口正常加载。
+账号和密码沿用此前授权的账号，没有再次重设密码或新建线上用户。
+
+对有 request_id 回执的 10 个在线聊天/Memory 请求，PG UsageLog 记录 **47 次物理调用、
+1.029812 元供应商用量成本**。此统计不含无法用这组请求 ID 关联的 ARQ 反思、其他体验或增强请求，
+不能与整个钱包差额等同。用量账本保留，不通过删除聊天抹掉真实消费记录。
+
+隔离测试启动器的早期失败已记录：一次错误把整数 SMTP_PORT 置空，一次遗漏项目的
+pytest `asyncio_mode=auto`，一次继承了正式注册/限流配置，另一次临时 PG 在重启窗口尚未就绪。
+这些是测试环境启动问题；最终使用白名单环境、独立 PG、完整项目 pytest 配置后执行上述 9 项。
+没有在真实用户数据库注册测试用户，临时 PG/Redis/collection 随测试清理。
+
+### 测试数据清理与部署
+
+用户已明确要求删除测试对话及其记忆。清理按源脚本、回执、消息 ID 和会话 ID，
+不是按主题或日期批量判断：27 条旧会话均有测试来源，其中 12 条带明确评测批次标记；
+另有本轮 Memory 验证的 2 条、上线后课程验证的 1 条，共 **30 条测试会话**。
+用标准 DELETE 接口清理其消息、附件、对应 Harness 归档和 Tutor 收据；
+**3 条测试记忆**先通过正式 Memory 控制接口撤销，再删除。
+还删除 **1 份无资源附件且已确认属于测试辅导的草案**，不改变正式接口对已确认草案的保护语义。
+
+清理复核：测试会话、消息、Memory、提取游标及关联归档均为 0；无关正式任务保留。
+普通产品语义仍区分删除聊天与删除长期记忆；本次是用户明确授权同时清理测试内容。
+课程、原文件、两份新 PDF、正式 Plan、已有正式学情记录均未因清理被删除。
+记忆删除边界保留无原文的 receipt/head/审计，避免旧观察恢复；不承诺供应商、WAL 或外部历史备份同步消失。
+
+API/Worker 镜像 `suwen-ai-backend:e338eb9d6e2b`，Web 课程树镜像 `suwen-ai-web:ed0f34595c1a`。
+API+Web 构建 129.85 秒，exit_code=0；最后布局 Web 构建 32.83 秒、exit_code=0，仅切换 Web，后台业务不重启。
+当前发布目录 `/home/ubuntu/suwen-ai-app/releases/native-ed0f34595c1a/suwen-course-learning`。
+公网 `/api/health/ready` 200，各检查 ok；Schema head 仍 0052，CPU/内存硬配额仍为 0。
+首轮切换前后 12 组业务表和 6 条保留 Harness 任务哈希完全一致。
+
+服务器发布目录保留 `deployment.json`、`compose.rollback.json`；最后 Web 可回到此前版本：
+
+```bash
+SUWEN_PREVIOUS=/home/ubuntu/suwen-ai-app/releases/native-e338eb9d6e2b/suwen-course-learning
+SUWEN_RECEIPT=/home/ubuntu/suwen-ai-app/releases/native-ed0f34595c1a
+docker compose -p suwen-ai-app -f "$SUWEN_PREVIOUS/compose.app.yml" \
+  -f "$SUWEN_RECEIPT/compose.rollback.json" up -d --no-build web
+curl --fail http://127.0.0.1:13000/login
+```
+
+回滚只恢复应用版本，不恢复已按用户授权删除的测试记录。全部运维回执及不含原文的汇总仍在
+`/home/shunw/.local/share/eduagents-migration/native-live-deploy/`；最终源码 ZIP 排除私有凭据及测试日志。
