@@ -4,9 +4,8 @@
 // multi 的作答值序列化为 "A,C" 式字母组合，与后端 grade_objective 对齐。
 
 import { MathText } from "@/lib/katex";
+import { optionDisplayText, optionLetter } from "@/lib/question-options";
 import type { QuizQuestion } from "@/lib/types";
-
-const LETTERS = ["A", "B", "C", "D", "E", "F"];
 
 export const TYPE_LABELS: Record<string, string> = {
   single: "单选",
@@ -47,7 +46,7 @@ export function QuestionAnswer({
     return (
       <div className="space-y-1.5">
         {options.map((opt, i) => {
-          const letter = LETTERS[i] ?? String(i + 1);
+          const letter = optionLetter(i);
           const checked = value.trim().toUpperCase() === letter;
           return (
             <label
@@ -68,7 +67,7 @@ export function QuestionAnswer({
               />
               <span className="min-w-0">
                 <span className="mr-1.5 font-semibold">{letter}.</span>
-                <MathText text={opt} />
+                <MathText text={optionDisplayText(opt, i)} />
               </span>
             </label>
           );
@@ -88,7 +87,7 @@ export function QuestionAnswer({
     return (
       <div className="space-y-1.5">
         {options.map((opt, i) => {
-          const letter = LETTERS[i] ?? String(i + 1);
+          const letter = optionLetter(i);
           const checked = selected.has(letter);
           return (
             <label
@@ -108,7 +107,7 @@ export function QuestionAnswer({
               />
               <span className="min-w-0">
                 <span className="mr-1.5 font-semibold">{letter}.</span>
-                <MathText text={opt} />
+                <MathText text={optionDisplayText(opt, i)} />
               </span>
             </label>
           );

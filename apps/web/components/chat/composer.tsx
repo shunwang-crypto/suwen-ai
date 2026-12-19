@@ -79,7 +79,9 @@ export function Composer(props: ComposerProps) {
     chatMode === "web" || chatMode === "research"
       ? "网页搜索 · 不使用课程资料"
       : scopedKbs.length === 0
-        ? "通用回答 · 未绑定课程资料"
+        ? kbIds.length > 0
+          ? `已选择 ${kbIds.length} 个课程范围 · 等待资料状态`
+          : "通用回答 · 未绑定课程资料"
         : scopedKbs.length === 1
           ? `基于：${scopedKbs[0].name} · ${scopedKbs[0].summary.source_ready} 份资料就绪`
           : `基于：${scopedKbs.length} 个课程范围 · 联合检索`;
