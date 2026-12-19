@@ -644,3 +644,22 @@ Quiz/Review 用 Idempotency-Key 关联一次真实作答；无 key 仍视为新�
 GET /api/quiz/{quiz_id}/submissions/{submission_id} 与 GET /api/reviews/{error_item_id}/submissions/{submission_id} 返回本人该来源的评分状态；没有模型调用或业务写入。grading_in_progress表明认领处理中，前端可查看进度；grading_error表示题目/复习状态变化，需要核对原作答，retry_available=false。重复请求在PG事务外等待至现有gateway_request_timeout_seconds预算，超时保留pending状态；评分认领15分钟租约用于崩溃恢复，不限制模型上下文或输出。
 
 评分、错因分类和申诉使用System规则与结构化User数据分离。真实资源测评的用户核验维持原契约，不称教师权威评分。申诉只接受live模式的合法0–1分数；未知/非法输出返回202待人工复核。一次跨及格线纠正重放BKT有效观察并更新LearningEvent投影，未复习的原错题归档，已有FSRS复习与确认Plan保留。重复相同纠正不增加证据；再次相反纠正返回409需人工复核。历史观察无法确认顺序/判定时返回409，不猜测、不覆盖当前掌握度。
+
+
+## 课程项目工作区
+
+课程作为学习项目管理，沿用知识库/文档权限与现有资料、指南、知识图和计划功能。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| PATCH | /api/kb/{kb_id} | 编辑名称与学科；仅个人所有者或机构管理员可写。元数据修改保持 kb_version、教材版本和向量不变 |
+| GET | /api/chat/sessions/{session_id} | 读取本人会话元数据，用于从课程页打开不在全局最近列表中的旧会话；他人统一 404 |
+| PATCH | /api/chat/sessions/{session_id}/course | `{kb_id: UUID或null}`，设置或移除本人会话的课程归类；目标课程必须当前可读 |
+| GET | /api/chat/sessions?course_id=UUID&limit=51 | 按当前授权课程读取会话；支持成对的 before（updated_at）和 before_id 游标，limit 为 1–200 |
+
+明确归类优先于历史检索课程推断。归类不修改原消息、引用、当前检索来源、Tutor 收据或 Harness 归档；
+移除归类后不会被旧消息里的课程 ID 自动拉回。课程删除后，显式归类解除而对话保留。
+当前检索来源仍由对话顶部选择，课程内新对话默认选择该课程。
+
+课程创建、编辑、删除后的导航与课程名称同步更新。课程置顶属于当前浏览器中按用户隔离的偏好，
+不宣称跨设备同步。会话归类持久化到 PostgreSQL，跨设备读取一致。已有未归类会话继续沿用历史来源推断。

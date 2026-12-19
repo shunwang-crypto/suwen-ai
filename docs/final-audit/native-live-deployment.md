@@ -670,3 +670,110 @@ PYCODE
 ```
 
 回滚恢复上一版 API/Worker/Web，不能恢复已经按授权删除的测试数据，也会恢复上一版的三项已知边界。没有备份包含 Memory 的旧 archive。私有运维目录只保留必要的匿名状态/成本/测试回执；原生日志、数据库 WAL 和供应商记录仍遵循其原有生命周期。
+
+
+## 课程作为学习项目的界面实现
+
+参考 [OpenAI 官方 Projects 说明](https://help.openai.com/en/articles/10169521-using-projects-in-chatgpt)，借鉴侧栏创建、项目菜单、资料与对话聚合、重命名、置顶与会话移入/移出。按用户选择，复用现有课程作为学习项目，不增加独立项目数据库或另一套 Agent Runtime。项目自定义系统指令、共享对话等功能不在本轮范围。
+
+新增课程编辑对话框，复用于对话侧栏、课程卡片和课程工作区。提供创建、编辑名称/学科、打开工作区、课程内新对话、当前浏览器置顶、确认删除。只读机构课程不显示编辑/删除；后端仍核验所有者/机构管理员。新建后进入课程对话页，资料、指南、知识图与正式计划沿用既有入口。
+
+新增课程对话 tab 和本人会话归类。移动保留原消息、引用、Tutor 收据及 Harness 归档；当前检索来源仍由对话顶部选择，防止把旧教材证据改写为新课程来源。归类、当前检索来源是不同字段，界面移入对话框明确说明。归类持久化于 PostgreSQL，移出后不会被旧消息自动重新归入。
+
+课程对话从服务端按课程过滤，并用 updated_at / id 游标分页读取。它不只筛选全局最近 100 条，较早课程记录可继续加载；按 ID 打开旧会话先读取授权元数据。课程名称变更同步刷新侧栏、卡片、工作区及最近课程；最近课程缓存按用户隔离，避免换账号后使用上一个用户的名称。
+
+Schema 增量 `0053_chat_course_assignment` 给 chat_sessions 增加 nullable course_id（FK 删除时 SET NULL）和 course_assigned（默认 false）。旧行继续历史来源推断；只改变显式移动的记录。迁移适配 0001 使用当前 ORM metadata 的实际行为，校验已有列与 FK、统一约束名，不重写已发布的初始迁移。旧应用写入原有字段仍可继续，回滚应用不需要删除新增列或归类数据。
+
+新增回归覆盖创建/编辑保存失败、置顶用户隔离、只读课程菜单、明确删除确认、对话移入、工作区过滤和分页、导航改名/换用户缓存。真实 PG 回归另覆盖旧归档/原文不变、跨用户拒绝、显式移出、课程删除保留聊天、历史课程分页、机构成员只读与退组隔离，以及模拟 0052 旧字段升级的原文/旧写入兼容。
+
+首轮真实 PG 有 22 项通过、1 项失败：移动对话的 SELECT FOR KEY SHARE 被 UPDATE RLS 过滤，导致只读机构成员收到 404。改为普通授权读取，并由 FK/23503 冲突处理课程并发删除；未放宽机构编辑权限。该失败不作为通过结果。
+
+### 本轮实际调用链与源码
+
+| 操作 | 调用链 | 关键源码 |
+| --- | --- | --- |
+| 创建、修改课程 | 侧栏 / 课程卡片 / 工作区 → CourseEditor → POST / PATCH kb → 原课程授权与 PostgreSQL → coursesChanged 刷新导航 | `components/courses/course-editor.tsx:12`、`course-actions.tsx:22`、API `routers/kb.py:154` / `:296` |
+| 课程对话列表 | CourseChatsTab → 按 course_id 的会话查询 → 授权过滤 / updated_at + id 游标 → 旧会话授权元数据 → 原聊天恢复 | `components/courses/course-chats-tab.tsx:12`、API `routers/chat_sessions.py:118` / `:173`、`app/chat/page.tsx:376` |
+| 移入、移出 | SessionList → MoveCourseDialog → PATCH session/course → 本人会话与当前可读课程 → 保存显式归类 → 更新侧栏 | `components/chat/move-course-dialog.tsx:9`、`app/chat/page.tsx:673`、API `routers/chat_sessions.py:229` |
+| 删除课程 | CourseActions → 明确确认 → 原 DELETE kb / 清理 Outbox → FK SET NULL → 保留原聊天 | `components/courses/course-actions.tsx:22`、API `routers/kb.py:314`、`models.py:1192` |
+| 置顶、最近访问 | 当前用户的 localStorage → 原存储事件 → 导航重排 / 刷新 | `lib/course-workspaces.ts`、`components/nav/recent-courses.tsx:18` |
+
+前端路径相对 `apps/web`，API 路径相对 `apps/api/src/eduagents_api`。工作区在 `app/courses/[kbId]/page.tsx:298` 挂载课程对话 tab；现有资料、指南、知识图与计划仍由原组件提供。没有引入另一套项目资料归属、系统指令、模型运行机制或向量库。
+
+### 测试命令与真实结果
+
+本轮本机执行：
+
+```bash
+cd /home/shunw/eduagents
+LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib \
+  /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/unit -q --tb=short
+python scripts/check_docs.py
+git diff --check
+cd apps/web
+npm run test:unit
+npx tsc --noEmit
+```
+
+后端 **1217 passed / 25 skipped**，175.24 秒；前端 **45 个文件 / 255 passed**，28.57 秒。TypeScript、改动文件 Ruff / ESLint、13 篇规范文档和 diff 检查通过。25 个跳过项保留原环境或显式启用条件，没有算通过；没有因最后只补报告而重复执行全部模型回归。
+
+最终 `df880882a5cb` 后端发布镜像在独立真实 PostgreSQL 18、Redis、不可绕过 RLS 的应用角色及真实 Harness SDK 上执行：
+
+```bash
+python -m pytest tests/integration/test_course_workspaces.py \
+  tests/integration/test_chat_session_courses.py \
+  tests/integration/test_memory_context.py \
+  tests/integration/test_harness_recovery.py \
+  tests/integration/test_tenant_isolation.py -q --tb=short
+```
+
+结果 **23 passed**，pytest 95.31 秒；包含安装测试依赖的整个容器命令 102.24 秒。受控模型没有使用线上密钥；真实 SDK、PG 事务、权限、确认恢复和历史迁移不是 Mock。测试依赖只安装到临时测试容器，不修改正式镜像。
+
+### 同账号公网浏览器体验
+
+真实 Chromium 访问 `https://suwen.adfgt.xyz`，使用原唯一账号的正常 Refresh Session，没有修改密码。没有拦截或替换网页 API、模型响应。完整最终流程通过：
+
+1. 从对话侧栏新建临时课程，自动进入工作区，打开资料 tab。
+2. 编辑名称与学科，工作区及导航同步；置顶后刷新，菜单显示可取消置顶。
+3. 通用模式发送一个短问题，真实 deepseek-flash 完成回答并保存两条消息。
+4. 从侧栏菜单移入临时课程，课程归类变化而 current_kb_ids 仍为空。
+5. 工作区对话列表展示该会话，点击恢复，原消息摘要哈希完全一致。
+6. 移出课程，再移入；删除临时课程后本人会话仍可读取、消息哈希不变、归类清空。
+7. 通过本人正式删除 API 清理临时聊天；最终课程重复清理返回 404，已在界面删除。
+
+保留真实中间失败：第一次移动 PATCH 发生 `net::ERR_NETWORK_CHANGED`，界面保留选择并显示错误，未算通过；第二次已移动成功，浏览器脚本的链接选择器同时匹配导航与工作区两处链接而失败，改为选择工作区链接后完整通过。最终操作没有新增运行时页面异常。导航切换仍记录若干主动取消的 ERR_ABORTED；此前公网 TLS / 网络切换问题没有被宣称彻底解决。
+
+三次实际短聊天共 **3 条 actual 物理模型调用**，模型成本合计 **0.014338 CNY**，单次供应商延迟 402–755 ms；额度 **5.9424 → 5.8995**，沿用原倍率与逐笔舍入。保留账单，没有退款或删除用量；该样本不能用于宣称系统性能提升。无新增提取 Memory，测试浏览器已关闭，最后一次测试 Refresh 令牌链通过正式 logout 撤销，私有凭据文件已移除。
+
+清理后 13 个业务表的数量及 JSON 内容哈希与本轮测试前 **全部一致**：3 KB、36 Document、5910 Chunk、1 Plan、2 Quiz、10 Question、5 Attempt、5 ErrorItem、2 MasteryRecord；ChatSession / ChatMessage / LearnerInsight / Memory Cursor 均为 0。比较使用 `md5(string_agg(to_jsonb(t)::text, E'\\n' ORDER BY to_jsonb(t)::text))`。原正式 Plan 仍 active，结构 SHA256 `37f4783e6d9da1514e6464818eed4ce621fb31aa18bb5cbf2f6946a2b7cae94a` 不变，个性化仍为 true。未修改原课程、原资料或正式学情。
+
+### 已部署 Schema 与应用回滚
+
+实现提交 `243cd5e09e0a102c7f6565b3f04ff5379a80b0c1`，迁移兼容回归 `4f43e7ff8497f90c51ed7c6e445cac157ad04bb5`，最终权限修正 / 发布源码 `df880882a5cb904205ef9a637999d50448b952c8`。报告提交在上述源码之后，不要求因报告更新重建应用镜像。
+
+cpu1 ARM64（4 vCPU / 24GB）的 API、Worker、Web 已全部部署 `df880882a5cb`。current 为 `/home/ubuntu/suwen-ai-app/releases/native-df880882a5cb/suwen-course-learning`。发布前真实构建、23 项最终镜像集成和临时 canary 就绪通过；正式 PostgreSQL、Redis、Milvus、Worker、Harness 与向量漂移检查均 ok。没有设置容器内存或 CPU 上限，临时 PG / Redis / canary 已清理。
+
+生产 Alembic 已到 **0053**，真实读库核验新增两列。首次应用角色执行迁移因不是表 owner 被拒绝；随后使用服务器已有 PG 管理员和临时 0600 配置执行同一镜像的 `alembic upgrade head` 成功。未提升应用角色权限，临时管理员文件已删除；未删除历史数据或迁移向量。
+
+0053 只新增 nullable course_id 外键及默认 false 的 course_assigned；既有记录继续按历史来源推断，未做猜测性批量归类。迁移同时兼容旧 0052 表和从零重放时 ORM 已含新列的实际建表行为。机构只读成员能将自己的会话归入当前可读课程，不能因此编辑课程。
+
+回滚恢复上一个 API / Worker / Web，保留增量列和用户归类数据。旧应用写入原字段的真实 PG 回归已通过，**不要执行 0053 downgrade 删除归类数据**：
+
+```bash
+SUWEN_OLD=/home/ubuntu/suwen-ai-app/releases/native-10eafc98dab9/suwen-course-learning
+SUWEN_RELEASE=/home/ubuntu/suwen-ai-app/releases/native-df880882a5cb
+docker compose -p suwen-ai-app -f "$SUWEN_OLD/compose.app.yml" \
+  -f "$SUWEN_RELEASE/compose.rollback.json" up -d --no-build api worker web
+curl --fail http://127.0.0.1:18000/api/health/ready
+python3 - <<'PYCODE'
+from pathlib import Path
+import os
+root = Path('/home/ubuntu/suwen-ai-app')
+link = root / 'current.rollback.next'
+link.unlink(missing_ok=True)
+link.symlink_to(root / 'releases/native-10eafc98dab9/suwen-course-learning', target_is_directory=True)
+os.replace(link, root / 'current')
+PYCODE
+```
+
+边界：置顶只在当前浏览器按用户保存；移动归类不改变原教材检索来源；本轮资料 tab 验证入口与现有文档加载，没有重新上传全套教材或跑大规模检索评测。应用回滚未在生产实际执行，依赖已保存的上一版本镜像与 release；兼容性另由真实 PG 迁移回归核验。
