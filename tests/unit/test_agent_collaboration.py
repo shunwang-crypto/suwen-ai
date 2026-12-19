@@ -133,15 +133,18 @@ async def test_team_stops_after_revision_limit_without_publishing_failed_plan():
     assert len(record.state["team_tasks"]) == 5
 
 
-async def test_cancellation_propagates_to_native_children_and_preserves_cancelled_state():
+async def test_cancellation_propagates_to_native_children_and_preserves_interrupted_state():
     model, store = TeamModel(block=True), MemoryTaskStore()
     running = asyncio.create_task(AgentTask("plan", dependencies(model), store).run("plan:offline:cancel", payload()))
     await asyncio.wait_for(model.started.wait(), 20)
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
-    assert (await store.load("plan:offline:cancel")).status == "cancelled"
-    assert all(record.status == "cancelled" for record in store.records.values())
+    interrupted = await store.load("plan:offline:cancel")
+    assert interrupted.status == "failed"
+    assert interrupted.state["failure_code"] == "HARNESS_INTERRUPTED"
+    assert all(record.status == "failed" and record.state["failure_code"] == "HARNESS_INTERRUPTED"
+               for record in store.records.values())
 
 
 async def test_failed_worker_restarts_under_same_identity_and_owner():

@@ -63,7 +63,8 @@ async def test_real_sse_disconnect_checkpoints_and_releases_pg_lock(client):
         async def send(message):
             sent.append(message)
 
-        await asyncio.wait_for(response({"type": "http", "asgi": {"version": "3.0"}}, receive, send), 20)
+        await asyncio.wait_for(response({"type": "http", "method": "POST", "path": "/resume", "headers": [],
+                                              "asgi": {"version": "3.0"}}, receive, send), 20)
         record = await runtime.load_task(thread)
         assert record.status == "failed" and record.state["failure_code"] == "HARNESS_INTERRUPTED"
         assert record.state["blueprint_confirmed"] and record.native_archive
@@ -104,7 +105,9 @@ async def test_orphaned_running_poll_is_durable_and_active_owner_is_untouched(cl
     durable = await runtime.load_task(thread)
     assert durable.status == "failed" and durable.pending == record.pending
     assert durable.native_archive == record.native_archive and durable.state["sentinel"] == "preserved"
-    # A stale owner is fenced even after polling converted the interrupted row.
+    # Polling fences the previous owner before a new execution starts.
+    with pytest.raises(GatewayError, match="HARNESS_THREAD_LOCK_LOST"):
+        await runtime._store.save(thread, record)
     stale = copy.deepcopy(durable)
     async with runtime._store.lock(thread):
         current = await runtime.load_task(thread)
@@ -113,6 +116,9 @@ async def test_orphaned_running_poll_is_durable_and_active_owner_is_untouched(cl
     with pytest.raises(GatewayError, match="HARNESS_THREAD_LOCK_LOST"):
         await runtime._store.save(thread, stale)
     assert (await runtime.load_task(thread)).state["sentinel"] == "new-owner"
+    cancelled = await client.post(f"/api/threads/{thread}/cancel", headers=headers)
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+    assert not (await runtime.load_task(thread)).state.get("failure_code")
 
 
 async def test_interrupted_pending_can_confirm_existing_native_blueprint(client):

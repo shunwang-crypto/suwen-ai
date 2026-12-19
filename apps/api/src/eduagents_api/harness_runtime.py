@@ -140,9 +140,10 @@ class PostgresTaskStore:
                         UPDATE harness_sessions SET status='failed', updated_at=now(),
                             state=state || jsonb_build_object(
                                 'failure_code','HARNESS_INTERRUPTED',
-                                'failure_message','上次执行已中断，请恢复或重试任务')
+                                'failure_message','上次执行已中断，请恢复或重试任务',
+                                '_thread_lock_owner',CAST(:recovery_owner AS text))
                         WHERE thread_id=:id AND user_id=:uid AND status='running'
-                    """), params)
+                    """), {**params, "recovery_owner": uuid.uuid4().hex})
                     row = (await session.execute(query, params)).mappings().first()
         if not row:
             return TaskRecord()
@@ -318,7 +319,12 @@ class PostgresTaskStore:
                     if primary is None:
                         raise GatewayError("HARNESS_THREAD_LOCK_LOST", "任务执行锁已失效，请恢复任务") from exc
                 finally:
-                    await self.pool.putconn(connection)
+                    try:
+                        await self.pool.putconn(connection)
+                    except Exception:
+                        get_logger("harness_runtime").exception("harness_thread_pool_return_failed", thread_id=thread_id)
+                        if primary is None:
+                            raise
 
             await complete_cleanup(release())
 
@@ -449,6 +455,9 @@ class HarnessRuntime:
             record = await self._store.load(thread_id)
             if record.status not in {"completed", "cancelled"}:
                 record.status, record.pending = "cancelled", None
+                if record.state.get("failure_code") == "HARNESS_INTERRUPTED":
+                    record.state.pop("failure_code", None)
+                    record.state.pop("failure_message", None)
                 await self._store.save(thread_id, record)
             return record
 

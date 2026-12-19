@@ -429,7 +429,7 @@ async def test_tutor_display_survives_disable_and_never_reenters_rebuilt_sdk_con
         first = await runtime.run_task("tutor", thread, {"tenant_id": user, "user_id": user,
             "request_id": "first", "problem": "计算 1+1", "profile_summary": SECRET,
             "check_solution": True, "messages": [{"role": "user", "content": "1+1=2，把两个一合在一起得到二。"}]})
-        assert first.native_archive and first.state.get("session_summary") == summary
+        assert first.native_archive and json.loads(first.state["session_summary"]) == summary
         before = await client.get(f"/api/tutor/{local}", headers=headers)
         assert before.status_code == 200
         assert (await client.post("/api/preferences/personalization", headers=headers,
@@ -437,7 +437,7 @@ async def test_tutor_display_survives_disable_and_never_reenters_rebuilt_sdk_con
         after = await client.get(f"/api/tutor/{local}", headers=headers)
         assert after.status_code == 200
         assert after.json()["messages"] == before.json()["messages"]
-        assert after.json()["session_summary"] == summary
+        assert json.loads(after.json()["session_summary"]) == summary
         clean = await runtime.load_task(thread)
         assert not clean.native_archive and clean.state["messages"] == []
         assert clean.state["display_messages"]
