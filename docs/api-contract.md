@@ -609,6 +609,21 @@ SSE 首先发送 `task_started {thread_id,status}`，使界面在中断前即可
 AI 运行错误支持 `HARNESS_TIMEOUT`、`HARNESS_STEP_LIMIT`、`HARNESS_PHASE_LIMIT`、
 `HARNESS_TOOL_DENIED`、`HARNESS_PROTOCOL_ERROR`、`HARNESS_NOT_PAUSED` 和
 `HARNESS_CONFIRMATION_REQUIRED`，均有中文提示；预算/BYOK 的既有错误码继续保留。
+连接断开与用户主动取消分开处理。GET `/api/threads/{thread_id}/agents`、resume 和 retry
+会检查 PostgreSQL 任务锁；无执行者的 `running` 原子收敛为 `failed/HARNESS_INTERRUPTED`，
+同时撤销旧执行者的写入令牌。仍有待确认草案时可以继续 resume；已经确认而执行中断时，
+使用原线程 retry。completed 的 resume 重放相同业务结果，cancel 保持用户主动取消语义。
+出题页面离页会终止其 SSE；重新打开后读取权威任务状态，不把已确认任务误当成未确认草案。
+
+课程出题蓝图在生成题目前核对服务器读取的可用知识点目录，以及本次更窄的 `kc_names`。
+模型提交不匹配名称时返回 `accepted=false/QUIZ_BLUEPRINT_KC_INVALID`，让原生循环重新选择；
+用户编辑的确认稿不匹配时保留原待确认草案，返回同一错误码。最终落库仍再次核验知识点。
+文档为空的历史兼容课程不因该目录校验改变原有行为。
+
+Tutor 的 GET 历史和复盘用于展示。关闭个性化或依赖记忆失效时，历史转入只读展示字段，
+新的原生模型会话不读取这些字段。此前版本已经清除的历史不能由此自动恢复；
+关闭个性化也不等于删除用户可见的辅导历史。
+
 平台供应商返回余额不足时使用 `MODEL_BALANCE_INSUFFICIENT`，与应用钱包和请求格式错误区分；
 充值后才能继续真实模型请求，不能用开发桩替代成功结果。
 历史 `GRAPHS_UNAVAILABLE` 错误码为 API 兼容继续保留，表示 AI 运行服务不可用。

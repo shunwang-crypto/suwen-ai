@@ -578,3 +578,95 @@ ARM64 cpu1 的 Web 镜像真实 `docker compose build web`、TypeScript 和静�
 清理后真实数据库：3 门原课程、36 份原文档、2 份原 Quiz、10 道原题、5 次原 Attempt、5 道原 ErrorItem、2 条原掌握度；ChatSession、ChatMessage、LearnerInsight、提取 Cursor 均为 0。原 Plan 仍 active，结构哈希 `37f4783e6d9da1514e6464818eed4ce621fb31aa18bb5cbf2f6946a2b7cae94a`，个性化开关恢复 true。真实 Milvus 查询本轮 kb 的 `count(*)=0`，清理 Outbox 已完成且没有错误。
 
 撤销边界保留无原文的 head/revision/审计记录，容器历史日志与原生 SDK 临时状态仍受原有生命周期约束；不承诺删除测试会话后抹除所有历史日志、WAL 或供应商记录。私有浏览器原始回执在形成不含记忆正文的报告后移除，只保留必要的匿名状态、成本摘要与界面验收截图。
+
+## 三项体验边界收尾补丁
+
+本轮按方案 B 修复 Tutor 展示历史、SSE 断连恢复和蓝图知识点校验。课程 QA 的教材来源核验保持原有要求，没有把个人 Memory 当作教材事实依据。未修改数据库 Schema、Harness 原生执行机制、模型、向量库或资源配额。
+
+| 项目 | 实际改动 | 验证 |
+| --- | --- | --- |
+| Tutor 历史与模型上下文 | `_clean_derived_state(kind="tutor")` 将当代 `messages/session_summary` 转存至 `display_messages/display_summary`；GET 拼接展示历史与新轮次，新模型输入仍只读取当前消息。重复失效不重复追加已转存轮次 | 单元回归；真实 PostgreSQL、真实 SDK、受控模型验证关个性化后历史与复盘不变、重新执行的实际 messages 不含旧 sentinel、另一用户读取 404 |
+| SSE 终态与连接清理 | `complete_cleanup` 使用 AnyIO shield scope、独立 asyncio 清理任务和 shield，保护终态保存、SDK 关闭、池租约与 PG 连接归还；仅短期清理脱离取消范围 | 实际 EventSourceResponse 的 `http.disconnect`、真实原生模型阻塞、真实 PG 锁释放与重试；重复 asyncio cancellation；原生协作取消回归 |
+| 孤立 running 恢复 | `PostgresTaskStore.load(check_running=True)` 在获得线程事务锁后原子更新当前 JSON 状态及错误码，并更换旧写入令牌；权限、generation、pending、native archive 不被复制覆盖 | 活跃持锁任务不误判；无锁任务持久化收敛；迟到旧 owner 的 save 被拒绝；pending 可确认；completed 重复确认返回同一题卷 |
+| 浏览器离页恢复 | QuizTab 离页取消当前 HTTP stream；重开后查询 `/agents`，保留未确认草案、以原线程 retry 中断任务、resume 重放已完成结果；每轮最多一个状态请求 | React 组件回归覆盖上述三种状态及卸载取消，不使用新的后台 Agent Producer |
+| 出题蓝图知识点 | 课程就绪事务读取可用 KC 的规范名称，放入独立 `course_kc_names` 数据字段；蓝图同时遵守目录与本次指定范围，组合不存在的名称在生成前拒绝；用户错误编辑不丢原草案 | 中文复合错误名称→重新选择、跨课程目录隔离、目标范围、规范化、文档为空兼容；最终落库继续核验真实 KC |
+
+核心调用链与位置：
+
+- Memory 控制 → `memory_context.invalidate_contexts/_invalidate_row/_clean_derived_state` → Tutor GET 展示只读历史；`TutorTools.input/_turn_context` 只使用当前代际数据。
+- `threads.stream_task_run` → `HarnessRuntime.stream_task` → `AgentTask.stream/run` → 原生 `HarnessGateway`；断连后 `complete_cleanup` 完成 checkpoint 与资源释放，再向上传播取消。
+- `/agents`、resume、retry → `PostgresTaskStore.load(check_running=True)` → PG 线程锁探测与条件更新；执行仍经原有 `_thread_lock`、用户事务锁、owner 和 context_generation fencing。
+- QuizForm → `routers.quiz.create_quiz/_course_kc_catalog` → 原生模型的结构化任务输入 → `QuizTools.submit_blueprint/_blueprint_errors` → 用户 confirm → 生成/审查 → `finalize_quiz` 再次核验与幂等落库。
+
+关键源码：`apps/api/src/eduagents_api/memory_context.py:62`、`routers/tutor.py:85`、`harness_runtime.py:121` 与 `:257`、`routers/quiz.py:150`、`packages/core/src/eduagents_core/harness/cleanup.py:8`、`harness/task.py:91`、`education/quiz.py:322`、`apps/web/components/practice/quiz-tab.tsx`。
+
+实际本机命令：
+
+```bash
+cd /home/shunw/eduagents
+LD_LIBRARY_PATH=/home/shunw/miniforge3/envs/eduagents/lib \
+  /home/shunw/miniforge3/envs/eduagents/bin/python -m pytest tests/unit -q --tb=short
+python scripts/check_docs.py
+cd apps/web
+npm run test:unit
+npx tsc --noEmit
+npx eslint components/practice/quiz-tab.tsx components/quiz/quiz-parts.tsx \
+  components/practice/__tests__/quiz-recovery.test.tsx app/quiz/quiz-flow.ts app/quiz/quiz-flow.test.ts
+```
+
+后端全量 **1217 passed、25 skipped**，168.29 秒；前端 **43 个文件、247 passed**，27.11 秒；TypeScript、改动文件 Ruff/ESLint、git diff 检查与 13 篇规范文档检查通过。25 个跳过项保留各自的真实环境/显式启用条件，不能算通过。
+
+服务器集成测试使用临时 PG18 容器、唯一测试数据库、非超级用户且不可绕过 RLS 的应用角色，以及独立 Redis。模型使用可控 Gateway，执行仍为真实 `deepseek-harness-sdk/runtime-bin 0.2.2rc2`；测试镜像只获得白名单测试环境，不携带在线模型密钥。执行：
+
+```bash
+python -m pytest tests/integration/test_memory_context.py \
+  tests/integration/test_harness_disconnect.py tests/integration/test_harness_recovery.py \
+  tests/integration/test_quiz_kc_loop.py tests/integration/test_tutor_async.py -q --tb=short
+```
+
+`a697a3c` 后端镜像实跑 **31 passed**，123.48 秒。最终 Web 发布镜像重新构建导致 image ID 与此前镜像不同，第一次发布检查在任何服务替换前拒绝继续；最终整套发布镜像 `10eafc98dab9` 另行实跑同一集成命令，**31 passed**，121.10 秒，以该镜像的最终结果作为发布依据。
+
+中间失败已保留：旧协作取消用例期待 cancelled，改为区分连接中断与用户取消后通过；一个旧控件关闭测试在清理完成前等待 cancellation，调整为先核验槽位保留再允许关闭；新增 ASGI 测试第一次遗漏 method，补全实际 POST scope 后通过；新增前端测试有两处 TypeScript 类型错误，修正后全量检查通过。没有把这些失败记作模型质量提升或通过结果。
+
+尚存边界：此前版本已经物理清空的 Tutor 历史无法由新字段恢复；已流出的文字无法撤回；断连采用可恢复中断而非保证继续后台生成；个人学情回顾仍不能绕过教材 QA 的来源要求；字段改动不代表删除全部日志、原始聊天、WAL 或供应商记录。关闭个性化保留可见历史，与删除聊天是不同操作。
+
+
+### 本轮公网验证、部署与保留数据
+
+`10eafc98dab9b1f1e9c2b89f3d3c74272f1c5392` 已推送并部署。API、Worker 和 Web 均为该提交的镜像，current 为 `/home/ubuntu/suwen-ai-app/releases/native-10eafc98dab9/suwen-course-learning`。发布前最终镜像实跑 31 项 PG/SDK 测试；正式服务就绪检查通过，Schema 仍为 0052。没有增加内存/CPU 配额，没有迁移或重建向量索引。
+
+原账号的真实 Chromium 页面完成两轮辅导：手工确认题目、获得提示、提交自己的 `1+1=2` 解答、独立核验及生成复盘。随后浏览器补测出现 TLS、静态资源请求超时/连接重置；临时 SSH 隧道同样中断。这些浏览器补测未算通过。公网 HTTPS 的 curl 客户端继续使用同一账号的正常 Refresh/Access Session 完成以下验证，没有使用 Mock 路由或更换账号：
+
+- 关闭个性化后，GET Tutor 的 **4 条消息与复盘完全一致**。真实 PG 显示 generation 从 1 到 2、native archive 清空、模型 messages 为 0、display_messages 为 4、display_summary 保留；原有其余六个 Harness 任务的已记录状态/代际/归档信息不变。开关已恢复开启。
+- 复合主题“工具参数校验、权限隔离和稳定业务幂等键”成功产生三项合法蓝图，名称为“工具参数与执行 / 工具错误与幂等 / 工具错误与幂等”；未将复合主题当成新增 KC。
+- 确认后主动关闭公网 SSE（curl 3 秒连接截止，退出码 28），任务实际收敛为 **failed / HARNESS_INTERRUPTED**。第一次状态读取遇到 TLS EOF，重试读取后恢复；没有重新创建蓝图。
+- 原线程 retry 成功保存 **3 道题**；再次 resume 返回同一 Quiz ID `17e7a5b0-2034-4507-b3ae-bbb2ffe6e216` 和三道题，未产生第二份题卷。
+
+这轮不能宣称完整浏览器重开流程在公网通过；该状态恢复另有四项 React 组件回归及真实 PG/SDK 回归。公网 API 的成功也不代表网络问题已解决或所有课程问题都能生成高质量题目。
+
+本轮产生 16 条 actual 物理模型用量记录，模型均为 deepseek-flash，记录成本合计 **0.261450 CNY**；额度从 **6.7269 到 5.9424**，按原有倍率和逐笔舍入扣账。未删除用量、充值或退款。这不是性能对比评测。
+
+测试会话通过本人 Chat 删除 API 清理；无新增长期 Memory。精确清理本次 1 个 Quiz / 3 道 Question、对应 Harness 任务、1 个已确认手工 Tutor draft；Chat 删除已清理对应 Tutor receipts，额外移除 2 个该测试任务的 ARQ 缓存键。未修改产品的草稿锁定或删除权限，未删除历史业务数据。
+
+清理后 **13 个业务表的数量和整表 JSON 内容哈希与测试前全部一致**：3 KB、36 Document、5910 Chunk、1 Plan、2 Quiz、10 Question、5 Attempt、5 ErrorItem、2 MasteryRecord；ChatSession / ChatMessage / LearnerInsight / Memory Cursor 均为 0。原 Plan 仍 active，结构 SHA256 `37f4783e6d9da1514e6464818eed4ce621fb31aa18bb5cbf2f6946a2b7cae94a` 不变。个性化恢复 true。临时测试数据库、Redis 和 canary 容器由各自启动/fixture 清理；临时本机浏览器与 SSH 端口转发已关闭。
+
+应用回滚不涉及 Schema 或用户数据恢复：
+
+```bash
+SUWEN_OLD=/home/ubuntu/suwen-ai-app/releases/native-b79d1bb84f1f/suwen-course-learning
+SUWEN_RELEASE=/home/ubuntu/suwen-ai-app/releases/native-10eafc98dab9
+docker compose -p suwen-ai-app -f "$SUWEN_OLD/compose.app.yml" \
+  -f "$SUWEN_RELEASE/compose.rollback.json" up -d --no-build api worker web
+curl --fail http://127.0.0.1:18000/api/health/ready
+python3 - <<'PYCODE'
+from pathlib import Path
+import os
+root = Path('/home/ubuntu/suwen-ai-app')
+link = root / 'current.rollback.next'
+link.unlink(missing_ok=True)
+link.symlink_to(root / 'releases/native-b79d1bb84f1f/suwen-course-learning', target_is_directory=True)
+os.replace(link, root / 'current')
+PYCODE
+```
+
+回滚恢复上一版 API/Worker/Web，不能恢复已经按授权删除的测试数据，也会恢复上一版的三项已知边界。没有备份包含 Memory 的旧 archive。私有运维目录只保留必要的匿名状态/成本/测试回执；原生日志、数据库 WAL 和供应商记录仍遵循其原有生命周期。
