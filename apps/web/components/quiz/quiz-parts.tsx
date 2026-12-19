@@ -20,6 +20,7 @@ export interface PendingQuizDraft {
   requestBody?: Record<string, unknown>;
   requestPath?: string;
   failureOutcome?: GraphDoneData["outcome"];
+  recoveryThreadId?: string;
 }
 
 export function pendingQuizKey(userId: string): string {

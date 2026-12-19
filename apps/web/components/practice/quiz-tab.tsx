@@ -110,6 +110,7 @@ export function QuizTab({ focus }: { focus?: { from: string } }) {
   const [notice, setNotice] = useState<string | null>(null);
   const topicRef = useRef("");
   const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   // 作答
   const [quiz, setQuiz] = useState<Parts.ActiveQuiz | null>(null);
@@ -342,8 +343,11 @@ export function QuizTab({ focus }: { focus?: { from: string } }) {
               // confirmation. Retry starts from the saved request instead.
               setInterruptData(null);
               if (pending?.requestBody) {
-                const failed = { ...pending, status: "failed" as const };
+                const failed = { ...pending, status: "failed" as const,
+                  ...(d.code === "HARNESS_INTERRUPTED" && pending.interrupt
+                    ? { recoveryThreadId: pending.interrupt.thread_id } : {}) };
                 delete failed.interrupt;
+                if (d.code === "HARNESS_INTERRUPTED") setNotice("上次出题已中断，可使用原任务重试。");
                 Parts.writePendingQuiz(userId, failed);
                 setPhase("idle");
               } else {
@@ -367,8 +371,9 @@ export function QuizTab({ focus }: { focus?: { from: string } }) {
         );
         const pending = Parts.readPendingQuiz(userId);
         if (path.includes("/api/threads/") && pending?.interrupt) {
-          Parts.writePendingQuiz(userId, { ...pending, status: "await_confirm" });
-          setPhase("await_confirm");
+          // Confirmation may already have committed; recover from the server.
+          Parts.writePendingQuiz(userId, { ...pending, status: "resuming" });
+          setPhase("resuming");
         } else if (pending?.requestBody) {
           Parts.writePendingQuiz(userId, { ...pending, status: "failed" });
           setPhase("idle");
@@ -379,11 +384,53 @@ export function QuizTab({ focus }: { focus?: { from: string } }) {
       } finally {
         abortRef.current = null;
         // 流意外结束（无 done/interrupt）时兜底回到空闲态
-        setPhase((p) => (p === "await_confirm" ? p : "idle"));
+        setPhase((p) => (p === "await_confirm" || Parts.readPendingQuiz(userId)?.status === "resuming" ? p : "idle"));
       }
     },
     [loadQuizzes, loadRecommendation, userId],
   );
+
+  useEffect(() => {
+    if (phase !== "resuming" && phase !== "streaming") return;
+    let active = true;
+    let checking = false;
+    const timer = window.setInterval(async () => {
+      const pending = Parts.readPendingQuiz(userId);
+      const thread = pending?.interrupt?.thread_id || pending?.recoveryThreadId;
+      if (!active || checking || abortRef.current || !pending || !thread) return;
+      checking = true;
+      try {
+        const task = await apiJson<{ status: string; failure_code?: string;
+          pending?: { blueprint?: Blueprint } | null }>(`/api/threads/${encodeURIComponent(thread)}/agents`);
+        if (!active) return;
+        if (task.pending?.blueprint && ["awaiting_confirmation", "failed"].includes(task.status)) {
+          const interrupt: GraphInterruptData = { kind: "blueprint_confirm", thread_id: thread,
+            resume_url: `/api/threads/${encodeURIComponent(thread)}/resume`,
+            ...pending.interrupt, blueprint: task.pending.blueprint };
+          Parts.writePendingQuiz(userId, { ...pending, status: "await_confirm", interrupt });
+          setInterruptData(interrupt);
+          setPhase("await_confirm");
+        } else if (task.status === "completed") {
+          // Replay finalizes/delivers the same checked result, without generation.
+          await consume(pending.interrupt?.resume_url || `/api/threads/${encodeURIComponent(thread)}/resume`,
+            { value: { approved: true } });
+        } else if (task.status === "failed" || task.status === "cancelled") {
+          const failed = { ...pending, status: "failed" as const, recoveryThreadId: thread };
+          delete failed.interrupt;
+          Parts.writePendingQuiz(userId, failed);
+          setInterruptData(null);
+          setNotice(task.status === "cancelled" ? "已取消本次出题。" : "上次出题已中断，可使用原任务重试。");
+          if (task.status === "failed") setFlowError(quizSseErrorMessage({ code: task.failure_code || "HARNESS_INTERRUPTED", message: "" }));
+          setPhase("idle");
+        }
+      } catch (error) {
+        if (active) setFlowError(error instanceof Error ? error.message : "任务恢复失败，请稍后重试");
+      } finally {
+        checking = false;
+      }
+    }, 1000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [phase, consume, userId]);
 
   const startQuiz = useCallback(
     (value: QuizFormValue) => {
@@ -471,7 +518,9 @@ export function QuizTab({ focus }: { focus?: { from: string } }) {
     setNotice(null);
     setFlowError(null);
     setPhase("streaming");
-      void consume(pending.requestPath || "/api/quiz", pending.requestBody);
+    void consume(pending.recoveryThreadId
+      ? `/api/threads/${encodeURIComponent(pending.recoveryThreadId)}/retry`
+      : pending.requestPath || "/api/quiz", pending.recoveryThreadId ? {} : pending.requestBody);
   }, [consume, userId]);
 
   /** 画像定向出题：kc_names 与难度分布都由后端按掌握度计算；前端只声明意图。 */
