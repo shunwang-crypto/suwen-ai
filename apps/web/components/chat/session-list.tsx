@@ -66,6 +66,7 @@ export function SessionList({
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<SessionKindFilter>("all");
   const [course, setCourse] = useState("all");
+  const [openCourses, setOpenCourses] = useState<Record<string, boolean>>({});
   const [coursesOpen, setCoursesOpen] = useState(true);
   const [pinnedIds, setPinnedIds] = useHydratedLocalStorage(
     PINNED_SESSIONS_KEY,
@@ -117,13 +118,14 @@ export function SessionList({
   }, [deleteTarget, deleting]);
 
   const pinnedSet = new Set(pinnedIds);
-  const visibleSessions = filterChatSessions(sessions, kind, course, query);
+  const visibleSessions = filterChatSessions(sessions, kind, "all", query);
   const courseChoices = Array.from(new Map([
     ...courses, ...sessions.flatMap((session) => session.courses ?? []),
   ].map((item) => [item.id, item])).values());
-  const orderedSessions = [...visibleSessions].sort(
-    (a, b) => Number(pinnedSet.has(b.id)) - Number(pinnedSet.has(a.id)),
-  );
+  const pinnedSessions = visibleSessions.filter((session) => pinnedSet.has(session.id));
+  const recentSessions = visibleSessions.filter((session) => !pinnedSet.has(session.id) && !session.courses?.length);
+  const activeCourses = sessions.find((session) => session.id === activeId)?.courses ?? [];
+
 
   const commitRename = async (id: string) => {
     const title = draft.trim();
@@ -190,10 +192,109 @@ export function SessionList({
     ? sessions.find((session) => session.id === menu.id)
     : undefined;
 
+  const renderSession = (s: SessionOut) => {
+    const active = s.id === activeId;
+    const indicator = indicators[s.id];
+    const pinned = pinnedSet.has(s.id);
+    return (
+      <li key={s.id} className="group relative">
+        {editingId === s.id ? (
+          <input
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={() => void commitRename(s.id)}
+            onKeyDown={(e) => handleKey(e, s.id)}
+            maxLength={255}
+            className="h-9 w-full rounded-lg border border-line-strong bg-white px-2.5 text-xs text-ink outline-none"
+          />
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => onSelect(s.id)}
+              aria-label={`打开会话：${s.title || "未命名会话"}`}
+              className={`flex h-9 w-full items-center gap-2 rounded-lg pl-2.5 pr-2 text-left text-body-sm transition-[background-color,color,padding] group-hover:pr-9 ${
+                active
+                  ? "bg-surface-muted font-medium text-ink"
+                  : "text-ink-secondary hover:bg-surface-muted hover:text-ink"
+              }`}
+            >
+              {pinned && (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+                  aria-label="已置顶"
+                >
+                  <path d="M12 17v5M5 3h14M7 3l1 7-3 4h14l-3-4 1-7" />
+                </svg>
+              )}
+              <span
+                title={s.title || "未命名会话"}
+                className="min-w-0 flex-1 truncate"
+              >
+                <MathText text={s.title || "未命名会话"} singleLine />
+              </span>
+              {s.kind === "tutor" && (
+                <span className="shrink-0 rounded-full bg-brand-50 px-1.5 py-0.5 text-caption font-medium text-brand-700">
+                  辅导讲解
+                </span>
+              )}
+              <span className="flex shrink-0 items-center gap-1.5 group-hover:hidden">
+                {indicator === "running" && (
+                  <span
+                    role="status"
+                    aria-label="正在生成回答"
+                    title="正在生成回答"
+                    className="h-3 w-3 animate-spin rounded-full border-2 border-brand-100 border-t-brand-600"
+                  />
+                )}
+                {indicator === "completed" && (
+                  <span
+                    role="status"
+                    aria-label="回答已完成"
+                    title="回答已完成"
+                    className="h-2 w-2 rounded-full bg-sky-500"
+                  />
+                )}
+              </span>
+            </button>
+            <span className="absolute right-1.5 top-1/2 hidden -translate-y-1/2 group-hover:block">
+              <button
+                type="button"
+                title="会话操作"
+                aria-label={`打开“${s.title || "未命名会话"}”的操作菜单`}
+                data-session-menu-root
+                onClick={(event) => openMenu(event, s.id)}
+                className="rounded-control p-1 text-ink-muted hover:bg-surface-muted hover:text-ink-secondary"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  className="h-3.5 w-3.5"
+                  aria-hidden
+                >
+                  <circle cx="5" cy="12" r="1.8" />
+                  <circle cx="12" cy="12" r="1.8" />
+                  <circle cx="19" cy="12" r="1.8" />
+                </svg>
+              </button>
+            </span>
+          </>
+        )}
+      </li>
+    );
+  };
+
   return (
     <div className="flex h-full flex-col bg-surface">
       <div className="flex h-14 shrink-0 items-center gap-1 px-3">
-        <h2 className="text-sm font-semibold text-ink">会话</h2>
+        <h2 className="text-sm font-semibold text-ink">对话</h2>
         <span className="flex-1" />
         <button
           type="button"
@@ -250,182 +351,87 @@ export function SessionList({
         </div>
       )}
 
-      <div className="px-3 pb-3">
-        <button
-          type="button"
-          onClick={() => {
-            if (kind === "tutor" && onNewTutor) {
-              setCourse("all");
-              onNewTutor();
-              return;
-            }
-            setKind("chat");
-            if (course !== "all" && course !== "unassigned" && onNewWithCourse) onNewWithCourse(course);
-            else onNew();
-          }}
-          className="flex h-10 w-full items-center justify-center gap-2 rounded-full border border-line bg-white text-[13px] font-medium text-ink shadow-sm transition-colors hover:border-line-strong hover:bg-surface-muted"
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-[17px] w-[17px]" aria-hidden>
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 8v8M8 12h8" />
-          </svg>
-          {kind === "tutor" ? "开启辅导讲解" : "开启新对话"}
+      <div className="px-2.5 pb-2">
+        <button type="button" onClick={() => {
+          if (kind === "tutor" && onNewTutor) { setCourse("all"); onNewTutor(); return; }
+          setKind("chat");
+          if (course !== "all" && onNewWithCourse) onNewWithCourse(course);
+          else onNew();
+        }} className="flex h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-ink hover:bg-surface-muted">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-[18px] w-[18px] shrink-0" aria-hidden><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M16 3l5 5M9 15l1-5L19 1l4 4-9 9Z" /></svg>
+          {kind === "tutor" ? "新辅导讲解" : "新聊天"}
         </button>
-      </div>
-
-      <div role="group" aria-label="会话类型" className="mx-3 mb-3 flex rounded-lg bg-surface-muted/70 p-1">
-        {([["all", "全部"], ["chat", "对话"], ["tutor", "辅导讲解"]] as const).map(([value, label]) => (
-          <button key={value} type="button" aria-pressed={kind === value} onClick={() => setKind(value)}
-            className={`min-w-0 flex-1 rounded-md px-1.5 py-1.5 text-xs transition-colors ${kind === value ? "bg-white font-medium text-ink shadow-sm" : "text-ink-muted hover:text-ink"}`}>
-            {label}
-          </button>
-        ))}
-      </div>
-
-      <div className="px-3 pb-2">
-        <button type="button" aria-expanded={coursesOpen} onClick={() => setCoursesOpen((value) => !value)}
-          className="flex w-full items-center gap-1.5 py-1.5 text-xs text-ink-muted">
-          <span aria-hidden>{coursesOpen ? "⌄" : "›"}</span>按课程
-        </button>
-        {coursesOpen && <div role="group" aria-label="课程分类" className="max-h-44 space-y-0.5 overflow-y-auto">
-          {[{ id: "all", name: "全部课程" }, ...courseChoices, { id: "unassigned", name: "未关联课程" }].map((item) => (
-            <button key={item.id} type="button" aria-pressed={course === item.id} onClick={() => setCourse(item.id)}
-              className={`flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs ${course === item.id ? "bg-surface-muted font-medium text-ink" : "text-ink-secondary hover:bg-surface-muted"}`}>
-              <svg aria-hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-4 w-4 shrink-0"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z" /></svg>
-              <span className="min-w-0 flex-1 truncate" title={item.name}>{item.name}</span>
-              <span className="text-ink-muted">{filterChatSessions(sessions, kind, item.id, "").length}</span>
+        <div role="group" aria-label="会话类型" className="mt-1 space-y-0.5">
+          {([["all", "全部会话"], ["chat", "对话"], ["tutor", "辅导讲解"]] as const).map(([value, label]) => (
+            <button key={value} type="button" aria-pressed={kind === value} onClick={() => setKind(value)}
+              className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] ${kind === value ? "bg-surface-muted text-ink" : "text-ink-secondary hover:bg-surface-muted"}`}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-[18px] w-[18px] shrink-0" aria-hidden>
+                {value === "tutor" ? <path d="m2 8 10-5 10 5-10 5ZM6 10v6c0 3 12 3 12 0v-6" /> : <path d="M5 3h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8l-5 3V5a2 2 0 0 1 2-2Z" />}
+              </svg>
+              {label}
             </button>
           ))}
-        </div>}
+        </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
-        {loading ? (
-          <p className="px-3 py-2 text-sm text-ink-muted">加载中…</p>
-        ) : sessions.length === 0 ? (
-          <p className="px-3 py-2 text-sm text-ink-muted">暂无会话</p>
-        ) : orderedSessions.length === 0 ? (
-          <p className="px-3 py-4 text-center text-xs text-ink-muted">{query.trim() ? "没有找到匹配的会话" : "这个分类还没有会话"}</p>
-        ) : (
-          <ul className="space-y-0.5">
-            {orderedSessions.map((s, index) => {
-              const active = s.id === activeId;
-              const indicator = indicators[s.id];
-              const pinned = pinnedSet.has(s.id);
-              const previousPinned =
-                index > 0 && pinnedSet.has(orderedSessions[index - 1].id);
-              return (
-                <Fragment key={s.id}>
-                  {index === 0 && pinned && (
-                    <li className="px-1.5 pb-0.5 pt-1 text-caption font-normal text-ink-muted">
-                      置顶
-                    </li>
-                  )}
-                  {!pinned && (index === 0 || previousPinned || sessionDateGroup(s.updated_at) !== sessionDateGroup(orderedSessions[index - 1].updated_at)) && (
-                    <li className="px-1.5 pb-0.5 pt-2 text-caption font-normal text-ink-muted">
-                      {sessionDateGroup(s.updated_at)}
-                    </li>
-                  )}
-                  <li className="group relative">
-                    {editingId === s.id ? (
-                      <input
-                        autoFocus
-                        value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
-                        onBlur={() => void commitRename(s.id)}
-                        onKeyDown={(e) => handleKey(e, s.id)}
-                        maxLength={255}
-                        className="h-9 w-full rounded-lg border border-line-strong bg-white px-2.5 text-xs text-ink outline-none"
-                      />
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onSelect(s.id)}
-                          aria-label={`打开会话：${s.title || "未命名会话"}`}
-                          className={`flex h-9 w-full items-center gap-2 rounded-lg pl-2.5 pr-2 text-left text-body-sm transition-[background-color,color,padding] group-hover:pr-9 ${
-                            active
-                              ? "bg-surface-muted font-medium text-ink"
-                              : "text-ink-secondary hover:bg-surface-muted hover:text-ink"
-                          }`}
-                        >
-                          {pinned && (
-                            <svg
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              className="h-3.5 w-3.5 shrink-0 text-ink-muted"
-                              aria-label="已置顶"
-                            >
-                              <path d="M12 17v5M5 3h14M7 3l1 7-3 4h14l-3-4 1-7" />
-                            </svg>
-                          )}
-                          <span
-                            title={s.title || "未命名会话"}
-                            className="min-w-0 flex-1 truncate"
-                          >
-                            <MathText text={s.title || "未命名会话"} singleLine />
-                          </span>
-                          {s.kind === "tutor" && (
-                            <span className="shrink-0 rounded-full bg-brand-50 px-1.5 py-0.5 text-caption font-medium text-brand-700">
-                              辅导讲解
-                            </span>
-                          )}
-                          <span className="flex shrink-0 items-center gap-1.5 group-hover:hidden">
-                            {indicator === "running" && (
-                              <span
-                                role="status"
-                                aria-label="正在生成回答"
-                                title="正在生成回答"
-                                className="h-3 w-3 animate-spin rounded-full border-2 border-brand-100 border-t-brand-600"
-                              />
-                            )}
-                            {indicator === "completed" && (
-                              <span
-                                role="status"
-                                aria-label="回答已完成"
-                                title="回答已完成"
-                                className="h-2 w-2 rounded-full bg-sky-500"
-                              />
-                            )}
-                          </span>
-                        </button>
-                        <span className="absolute right-1.5 top-1/2 hidden -translate-y-1/2 group-hover:block">
-                          <button
-                            type="button"
-                            title="会话操作"
-                            aria-label={`打开“${s.title || "未命名会话"}”的操作菜单`}
-                            data-session-menu-root
-                            onClick={(event) => openMenu(event, s.id)}
-                            className="rounded-control p-1 text-ink-muted hover:bg-surface-muted hover:text-ink-secondary"
-                          >
-                            <svg
-                              viewBox="0 0 24 24"
-                              fill="currentColor"
-                              className="h-3.5 w-3.5"
-                              aria-hidden
-                            >
-                              <circle cx="5" cy="12" r="1.8" />
-                              <circle cx="12" cy="12" r="1.8" />
-                              <circle cx="19" cy="12" r="1.8" />
-                            </svg>
-                          </button>
-                        </span>
-                      </>
-                    )}
-                  </li>
-                </Fragment>
-              );
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
+        {!!pinnedSessions.length && <section aria-label="置顶会话" className="mb-4">
+          <h3 className="px-2.5 pb-2 pt-3 text-xs text-ink-muted">置顶</h3>
+          <ul className="space-y-0.5">{pinnedSessions.map(renderSession)}</ul>
+        </section>}
+
+        <section aria-label="课程会话" className="mb-4">
+          <button type="button" aria-expanded={coursesOpen} onClick={() => setCoursesOpen((value) => !value)}
+            className="flex w-full items-center gap-1.5 px-2.5 pb-2 pt-3 text-left text-xs text-ink-muted">
+            <span aria-hidden>{coursesOpen ? "⌄" : "›"}</span>课程
+          </button>
+          {coursesOpen && <ul className="space-y-1">
+            {courseChoices.map((item) => {
+              const entries = filterChatSessions(visibleSessions, "all", item.id, "").filter((session) => !pinnedSet.has(session.id));
+              if (query.trim() && !entries.length) return null;
+              const expanded = Boolean(query.trim()) || (openCourses[item.id] ?? activeCourses.some((active) => active.id === item.id));
+              return <li key={item.id}>
+                <div className="group flex items-center rounded-lg hover:bg-surface-muted">
+                  <button type="button" aria-expanded={expanded} aria-controls={`course-sessions-${item.id}`}
+                    aria-label={`课程：${item.name}`} onClick={() => {
+                      setOpenCourses((prev) => ({ ...prev, [item.id]: !expanded }));
+                      setCourse(expanded ? "all" : item.id);
+                    }} className={`flex h-9 min-w-0 flex-1 items-center gap-2 px-2.5 text-left text-[13px] ${course === item.id ? "text-ink" : "text-ink-secondary"}`}>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-[18px] w-[18px] shrink-0" aria-hidden><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z" /></svg>
+                    <span className="min-w-0 flex-1 truncate" title={item.name}>{item.name}</span>
+                    <span aria-hidden className="text-ink-muted">{expanded ? "⌄" : "›"}</span>
+                  </button>
+                  {onNewWithCourse && <button type="button" aria-label={`在${item.name}中新聊天`} onClick={() => {
+                    setKind("chat"); setCourse(item.id); setOpenCourses((prev) => ({ ...prev, [item.id]: true })); onNewWithCourse(item.id);
+                  }} className="mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-line focus-visible:bg-line md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100">
+                    <span aria-hidden>+</span>
+                  </button>}
+                </div>
+                {expanded && <div id={`course-sessions-${item.id}`} role="group" aria-label={`${item.name}内会话`} className="ml-4 border-l border-line pl-2">
+                  {entries.length ? <ul className="space-y-0.5">{entries.map(renderSession)}</ul>
+                    : <p className="px-2.5 py-2 text-xs text-ink-muted">暂无{kind === "tutor" ? "辅导讲解" : "会话"}</p>}
+                </div>}
+              </li>;
             })}
-          </ul>
-        )}
+            {!courseChoices.length && <li className="px-2.5 py-2 text-xs text-ink-muted">暂无课程</li>}
+          </ul>}
+        </section>
+
+        <section aria-label="最近会话">
+          <h3 className="px-2.5 pb-2 pt-3 text-xs text-ink-muted">最近</h3>
+          {loading ? <p className="px-2.5 py-2 text-sm text-ink-muted">加载中…</p>
+            : !visibleSessions.length ? <p className="px-2.5 py-2 text-xs text-ink-muted">{query.trim() ? "没有找到匹配的会话" : "暂无会话"}</p>
+              : !recentSessions.length ? <p className="px-2.5 py-2 text-xs text-ink-muted">暂无通用对话</p>
+                : <ul className="space-y-0.5">{recentSessions.map((session, index) => <Fragment key={session.id}>
+                    {(index === 0 || sessionDateGroup(session.updated_at) !== sessionDateGroup(recentSessions[index - 1].updated_at)) &&
+                      <li className="px-2.5 pb-1 pt-2 text-caption text-ink-muted">{sessionDateGroup(session.updated_at)}</li>}
+                    {renderSession(session)}
+                  </Fragment>)}</ul>}
+        </section>
       </div>
 
       <p className="shrink-0 border-t border-line px-3 py-2 text-caption text-ink-muted">
-        {course !== "all" || kind !== "all" || query.trim() ? `显示 ${orderedSessions.length} / ${sessions.length} 个会话` : `共 ${sessions.length} 个会话`} · 自动保存
+        {kind !== "all" || query.trim() ? `匹配 ${visibleSessions.length} / ${sessions.length} 个会话` : `共 ${sessions.length} 个会话`} · 自动保存
       </p>
 
       {menu &&
