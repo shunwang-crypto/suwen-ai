@@ -140,3 +140,46 @@ async def test_shared_course_reader_can_group_own_chats_but_only_admin_edits_cou
     read = await client.get(f"/api/chat/sessions/{sid}", headers=member_headers)
     assert read.status_code == 200 and read.json()["courses"] == []
     assert "新课程" not in read.text
+
+
+async def test_existing_schema_upgrade_preserves_chat_content_and_old_writer_defaults(client):
+    import importlib.util
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from eduagents_core.config import get_settings
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    _, headers, _, normal, _, _, _, _ = await seed_sessions(client)
+    engine = create_async_engine(get_settings().migration_database_url, poolclass=NullPool)
+    async with engine.connect() as connection:
+        transaction = await connection.begin()
+        try:
+            original = await connection.scalar(text("SELECT (to_jsonb(s)-'course_id'-'course_assigned')::text FROM chat_sessions s WHERE id=:id"), {"id": uuid.UUID(normal)})
+            await connection.execute(text("ALTER TABLE chat_sessions DROP CONSTRAINT fk_chat_sessions_course_id"))
+            await connection.execute(text("ALTER TABLE chat_sessions DROP COLUMN course_id, DROP COLUMN course_assigned"))
+
+            def migrate(sync_connection):
+                path = Path(__file__).parents[2] / "alembic/versions/0053_chat_course_assignment.py"
+                spec = importlib.util.spec_from_file_location("course_upgrade", path)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                with Operations.context(MigrationContext.configure(sync_connection)):
+                    module.upgrade()
+
+            await connection.run_sync(migrate)
+            current = await connection.scalar(text("SELECT (to_jsonb(s)-'course_id'-'course_assigned')::text FROM chat_sessions s WHERE id=:id"), {"id": uuid.UUID(normal)})
+            assert current == original
+            assert (await connection.execute(text("SELECT course_id,course_assigned FROM chat_sessions WHERE id=:id"), {"id": uuid.UUID(normal)})).one() == (None, False)
+            # The previous application can keep writing its original columns.
+            inserted = await connection.execute(text("""INSERT INTO chat_sessions (id,tenant_id,user_id,title)
+                SELECT :new_id,tenant_id,user_id,'old writer' FROM chat_sessions WHERE id=:id
+                RETURNING course_id,course_assigned"""), {"id": uuid.UUID(normal), "new_id": uuid.uuid4()})
+            assert inserted.one() == (None, False)
+        finally:
+            await transaction.rollback()
+    await engine.dispose()
+    assert (await client.get(f"/api/chat/sessions/{normal}", headers=headers)).status_code == 200
